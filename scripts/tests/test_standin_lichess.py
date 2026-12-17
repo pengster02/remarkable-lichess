@@ -73,6 +73,9 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/account")[1]["username"], "Me")
         self.assertEqual(self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]["gameId"], "StandIn1")
         self.assertEqual(self.request("GET", "/api/elsewhere")[0], 404)
+        revoke = urllib.request.Request(self.base + "/api/token", method="DELETE")
+        with urllib.request.urlopen(revoke, timeout=WAIT) as response:
+            self.assertEqual((response.status, response.read()), (204, b""), "signing out, as lila answers it")
 
     def test_a_move_is_answered_by_a_legal_reply(self):
         self.start()
@@ -121,6 +124,20 @@ class StandinLichessTest(unittest.TestCase):
         end = self.read_until(stream, lambda line: line.get("status") == "timeout")
         self.assertEqual(end.get("winner"), "white")
         self.assertEqual(self.request("GET", "/api/account/playing")[1]["nowPlaying"], [])
+
+    def test_a_draw_request_claims_a_threefold_repetition(self):
+        self.start(OPPONENT_MOVES="g8f6,f6g8,g8f6,f6g8")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        for ply, move in enumerate(["g1f3", "f3g1", "g1f3", "f3g1"], start=1):
+            if ply == 3:
+                self.assertEqual(self.request("POST", "/api/board/game/StandIn1/draw/yes")[0], 200)
+                self.assertTrue(self.read_until(stream, lambda line: line.get("wdraw"))["status"] == "started",
+                                "twice is no repetition: an offer")
+            self.request("POST", f"/api/board/game/StandIn1/move/{move}")
+            self.read_until(stream, self.played(2 * ply))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/draw/yes")[0], 200)
+        ended = self.read_until(stream, lambda line: line.get("status") != "started")
+        self.assertEqual((ended["status"], "winner" in ended, len(ended["moves"].split())), ("draw", False, 8))
 
     def test_a_draw_claim_ends_the_game_without_a_winner(self):
         self.start(OPPONENT_LEAVES="1", CLAIM_IN="0")
@@ -247,6 +264,33 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.game.moves, [], "a lost move is played only after the hang-up")
         self.read_until(stream, self.played(2))
         self.assertEqual(self.game.moves[0], "e2e4", "a lost move is played, though unanswered")
+
+    def test_a_gateway_timeout_answers_504_and_plays_the_move_later(self):
+        self.start(MOVE_FAILS="gateway", ACTION_FAILS="gateway")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        request = urllib.request.Request(self.base + "/api/board/game/StandIn1/move/e2e4", data=b"", method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as answered:
+            urllib.request.urlopen(request, timeout=WAIT)
+        self.assertEqual(answered.exception.code, 504)
+        self.assertIn(b"504 Gateway Time-out", answered.exception.read(), "the proxy's HTML, not lila's JSON")
+        self.assertEqual(self.game.moves, [], "played only after the 504")
+        self.read_until(stream, self.played(2))
+        self.assertEqual(self.game.moves[0], "e2e4", "lila took the move the gateway gave up on")
+        request = urllib.request.Request(self.base + "/api/board/game/StandIn1/resign", data=b"", method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as answered:
+            urllib.request.urlopen(request, timeout=WAIT)
+        self.assertEqual(answered.exception.code, 504)
+        self.assertEqual(self.read_until(stream, lambda line: line.get("status") != "started")["status"], "resign")
+
+        self.start(NO_GAME="1", CREATE_FAILS="gateway", PAIR_AFTER="0.1")
+        events = self.open_stream("/api/stream/event")
+        request = urllib.request.Request(self.base + "/api/challenge/Opp", data=b"clock.limit=300&clock.increment=0",
+                                         method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as answered:
+            urllib.request.urlopen(request, timeout=WAIT)
+        self.assertEqual(answered.exception.code, 504)
+        self.read_until(events, lambda line: line.get("type") == "gameStart")
 
     def test_game_actions_fail_as_moves_do(self):
         self.start(ACTION_FAILS="429,lost")
@@ -546,6 +590,36 @@ class StandinLichessTest(unittest.TestCase):
         self.request("POST", "/api/board/game/StandIn1/move/d2d4")
         ended = self.read_until(stream, lambda line: line.get("status") != "started")
         self.assertEqual((ended["status"], ended["winner"], len(ended["moves"].split())), ("resign", "white", 3))
+
+    def test_a_game_from_a_position_starts_there_and_ends_as_lila_ends_it(self):
+        fen = "7k/P7/8/8/8/8/8/K7 w - - 0 1"
+        self.start(FEN=fen, OPPONENT_MOVES="h8g7")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        full = json.loads(stream.readline())
+        self.assertEqual((full["initialFen"], full["variant"]["key"]), (fen, "fromPosition"))
+        listed = self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]
+        self.assertEqual((listed["fen"], listed["variant"]["key"]), (fen, "fromPosition"))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/e2e4")[0], 400, "no pawn on e2")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/a7a8q")[0], 200)
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/resign")
+        export = self.request("GET", "/game/export/StandIn1")[1]
+        self.assertEqual((export["variant"], export["initialFen"], export["moves"]), ("fromPosition", fen, "a8=Q+ Kg7"))
+
+        self.start(FEN="7k/8/6Q1/8/8/8/8/K7 w - - 0 1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/g6f7")
+        ended = self.read_until(stream, self.played(1))
+        self.assertEqual((ended["status"], "winner" in ended), ("stalemate", False))
+
+        self.start(FEN="7k/8/8/8/8/8/1p6/K7 w - - 0 1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/a1b2")
+        ended = self.read_until(stream, self.played(1))
+        self.assertEqual((ended["status"], "winner" in ended), ("draw", False), "bare kings")
+
+        with self.assertRaises(ValueError):
+            load_standin().Game({"FEN": "7k/8/8/8/8/8/8/K7 b - - 0 1"})
 
     def history(self, query=""):
         request = urllib.request.Request(f"{self.base}/api/games/user/Me?max=10&moves=true&lastFen=true{query}",

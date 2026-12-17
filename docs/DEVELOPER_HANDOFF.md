@@ -1813,6 +1813,11 @@ report. As on lila the clocks run once each side has moved: each move is
 charged to its side with the increment added, and a side whose time runs
 out loses on time. `OPPONENT_MOVES` scripts Opp's moves (so a mate can be
 set up either way) and `OPPONENT_RESIGNS` has Opp resign at a given ply.
+`FEN` (a position with White to move) starts the game there as lila's
+fromPosition: `gameFull`'s `initialFen`, From Position wherever the game is
+listed, and the export's `initialFen`, with stalemate and bare kings ending
+it as on lila. A New game or Rematch request's position is logged with its
+terms.
 Once its game is over it is the account's history (`/api/games/user`,
 ndjson, with the rated, color and until filters), so History and Review
 can be opened on it.
@@ -1823,7 +1828,9 @@ it starts the game on its ID; declining logs the reason sent.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
 game actions, chat lines and New game's requests treated the same way
-(`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`), and a board stream cut
+(`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`; `gateway` answers 504 as the
+proxy in front of lila does, then carries the request out all the same),
+and a board stream cut
 once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
 tablet packaging.
@@ -2001,6 +2008,52 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   ran: the board reopened its stream and the clock kept counting from
   lila's live time (2:45, then 2:25 some twenty seconds later; above a
   minute it redraws every 10 s, as `clockRefreshIntervalMs` sets).
+- Settings round trip: Confirm moves set to Never wrote `"confirm_moves":
+  "never"` to `settings.json`, and the next correspondence move went
+  straight out (`POST .../move/e2e4`, no Confirm). After an app restart
+  Settings still read Never. Board coordinates off took the files and ranks
+  off the board. With Extra resign confirmation on, resign took three taps:
+  Resign, Confirm resignation, then "Tap again to resign" (the second tap
+  sent nothing), and abort the same with "Tap again to abort". Before this
+  pass the last step kept the "Confirm …" label, so its tap changed nothing
+  on screen. With Opp slow to answer (`REPLY_AFTER=6`), d2–d4 played on
+  Opp's turn read "Premove queued · d2–d4" and went out as soon as Opp
+  moved; with Premoves off the same taps queued nothing and sent nothing.
+  With Live clock off, the player's running 3 + 2 clock stayed at 2:50,
+  marked as running, for the 25 s until the next move.
+- From Position (`FEN=7k/P7/8/8/8/8/8/K7 w - - 0 1`): Home listed "Your
+  move · Blitz · From Position" and the board "Casual Blitz • From Position
+  • 3 min + 2 sec/move". a7–a8 offered "Promote a8" with all four pieces;
+  the knight sent `a7a8n`, and king and knight against a bare king read
+  "Draw · Insufficient material". Review opened on the starting position
+  with "1. a8=N". With Auto-queen on Always the same move went out as
+  `a7a8q` with no picker, the player's material line reading +9. Qf7
+  against the lone king (`7k/8/6Q1/8/8/8/8/K7 w - - 0 1`) read "Draw ·
+  Stalemate", listed in History as "Draw · vs Opp (1580) · White · Blitz
+  3+2 · From Position · Casual · Stalemate"; its Rematch asked for the same
+  position (`180+2 from 7k/8/6Q1/…`) and, refused by the one-game stand-in,
+  opened Challenge a friend at 3+2, Black, "Starts from the last game's
+  position."
+- Threefold repetition (`OPPONENT_MOVES=g8f6,f6g8,g8f6,f6g8` against
+  Nf3, Ng1 twice): at ply 8 Game actions offered "Claim threefold
+  repetition" in place of Offer draw; Confirm draw claim sent `draw/true`,
+  which the stand-in, as lila's Drawer.yes, takes as the claim, and the
+  board read "Draw · Threefold repetition". The start-of-game greetings
+  were gone from Game actions by then, as lila offers them only in the
+  first five plies.
+- A gateway 504 (backend a8e1bb7; the stand-in's `gateway` fault answers
+  504 in HTML and carries the request out a second later): e4 read
+  "Checking whether e4 was played…", then showed once the stream had it,
+  and Opp answered. A plain 504 that nothing followed read "e4 wasn't
+  played. Lichess didn't answer in time. Try again." once the stream showed
+  the board without it, and e4 played again went through. A computer game
+  answered 504 showed "Starting game…" and opened on the game Lichess made.
+- Sign out took two taps ("Tap again to sign out"), revoked the token
+  (`DELETE /api/token`, answered 204 as lila does) and opened the QR
+  sign-in with the token file gone. Before the stand-in answered that
+  route, its 404 drew "Signed out. Lichess did not confirm the token was
+  revoked — revoke it at lichess.org/account/oauth/token.", which is the
+  app's word for any refused revoke.
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.

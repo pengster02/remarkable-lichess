@@ -13,6 +13,11 @@ Column {
     // again) -- resign/abort opt into this via BoardScreen.confirmResign / the
     // Settings "Confirm resign / abort" toggle. Off = the normal two-tap.
     property bool extraConfirm: false
+    // The label of that extra last step ("Tap again to resign"), so the tap
+    // that arms it changes what the button says: without it the second tap
+    // would leave the screen as it was and read as a missed tap. Empty keeps
+    // confirmText.
+    property string finalConfirmText: ""
     // Optional Icon.qml name shown before the action's label in every state
     // (e.g. "resign", "draw", "takeback").
     property string icon: ""
@@ -38,9 +43,11 @@ Column {
         icon.name: confirmControl.icon
         text: confirmControl.busy
             ? confirmControl.busyText
-            : (confirmControl.armed
-                ? confirmControl.confirmText
-                : confirmControl.actionText)
+            : (confirmControl.armLevel >= 2 && confirmControl.finalConfirmText !== ""
+                ? confirmControl.finalConfirmText
+                : (confirmControl.armed
+                    ? confirmControl.confirmText
+                    : confirmControl.actionText))
         highlighted: confirmControl.armed ? !confirmControl.critical : confirmControl.prominent
         critical: confirmControl.armed && confirmControl.critical
         enabled: !confirmControl.busy

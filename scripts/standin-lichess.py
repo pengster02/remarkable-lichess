@@ -3,7 +3,8 @@
 
 For a backend built with the test-only `test-endpoint` feature, pointed here
 with REMARKABLE_LICHESS_TEST_BASE_URL=http://127.0.0.1:PORT. It never talks
-to lichess.org, and any token is accepted.
+to lichess.org, and any token is accepted; signing out (DELETE /api/token)
+is answered 204, as lila answers a revoked token.
 
 One made-up account, "Me", plays one rapid game, StandIn1, as White against
 "Opp", served on the routes the router harness's `signed_in` fixture serves
@@ -14,7 +15,8 @@ anything else answers 404, as Lichess does.
 
 As on Lichess:
 - A draw offer shows as the player's flag on the stream, and Opp's next move
-  declines it.
+  declines it. In a position that has occurred three times, the same request
+  claims the repetition and ends the game drawn, as lila's Drawer.yes does.
 - A takeback proposal is answered after a pause from TAKEBACK_ANSWERS
   (comma-separated yes/no, default "no,yes", then no). An accepted one goes
   back to before the player's last move, as lila's Rewind does; against the
@@ -78,6 +80,11 @@ As on Lichess:
   moves in order, each played if legal then (otherwise Opp picks one), so
   a mate can be set up either way. OPPONENT_RESIGNS (a ply count) has Opp
   resign instead of moving once the game reaches that ply.
+- FEN (a position with White to move, such as "7k/P7/8/8/8/8/8/K7 w - - 0
+  1") starts the game there, as lila's fromPosition: gameFull's initialFen,
+  the From Position variant wherever the game is listed, and the export's
+  initialFen with its moves in SAN from that position. Stalemate and bare
+  kings end it as lila does (stalemate; draw, no winner).
 - INCOMING has Opp challenge the player on the CLOCK, Opp taking Black:
   "stay" leaves the challenge until the player answers it, and a number of
   seconds has Opp withdraw it that long after the start (challengeCanceled).
@@ -92,16 +99,21 @@ Faults, to see how the app takes them:
   a client. "drop" hangs up on the move unanswered and does not play it;
   "lost" hangs up on it too, then plays it a second later, as when the
   answer is lost on the way back. Either way the app cannot tell from the
-  answer whether the move was played.
+  answer whether the move was played. "gateway" answers 504 in HTML, as the
+  proxy in front of lila does when it stops waiting, and plays the move a
+  second later all the same, as lila may.
 - ACTION_FAILS does the same to the player's first game actions besides
   moves (draw, takeback, abort, resign and claims), one entry each; a "lost"
-  one is carried out a second after the hang-up, if it still can be.
-- CHAT_FAILS does the same to the player's first chat lines; a "lost" one
-  is still echoed on the stream a second after the hang-up.
+  or "gateway" one is carried out a second after the hang-up or 504, if it
+  still can be.
+- CHAT_FAILS does the same to the player's first chat lines; a "lost" or
+  "gateway" one is still echoed on the stream a second after the hang-up
+  or 504.
 - CREATE_FAILS does the same to New game's first requests under NO_GAME
-  (seeks, challenges and computer games). A "lost" seek or computer game
-  starts the game a second after the hang-up; a lost challenge is still
-  listed as sent, and answered as CHALLENGE_ANSWER says after PAIR_AFTER.
+  (seeks, challenges and computer games). A "lost" or "gateway" seek or
+  computer game starts the game a second after the hang-up or 504; such a
+  challenge is still listed as sent, and answered as CHALLENGE_ANSWER says
+  after PAIR_AFTER.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -179,13 +191,13 @@ def env_float(name, default):
 
 
 def failures(environ, name):
-    """Reads a MOVE_FAILS-style list: HTTP statuses, drop or lost."""
+    """Reads a MOVE_FAILS-style list: HTTP statuses, drop, lost or gateway."""
     found = []
     for failure in (environ.get(name) or "").split(","):
         failure = failure.strip()
         if failure:
-            if failure not in ("drop", "lost") and not failure.isdigit():
-                raise ValueError(f"{name}: {failure} is neither a status nor drop or lost")
+            if failure not in ("drop", "lost", "gateway") and not failure.isdigit():
+                raise ValueError(f"{name}: {failure} is neither a status nor drop, lost or gateway")
             found.append(int(failure) if failure.isdigit() else failure)
     return found
 
@@ -195,7 +207,12 @@ class Game:
 
     def __init__(self, environ=os.environ):
         self.lock = threading.Lock()
-        self.board = chess.Board()
+        # A game from a position (lila's fromPosition) when FEN is given.
+        # The player has White, so White moves first in it.
+        self.initial_fen = environ.get("FEN") or None
+        self.board = self.start_board()
+        if self.initial_fen and (self.board.turn != chess.WHITE or not self.board.is_valid()):
+            raise ValueError(f"FEN: {self.initial_fen} is no legal position with White to move")
         self.moves = []
         self.flags = {"wdraw": False, "wtakeback": False, "bdraw": False, "btakeback": False}
         self.status = "started"
@@ -275,6 +292,15 @@ class Game:
             withdrawal.start()
         self.seek_withdrawn = threading.Event()
 
+    def start_board(self):
+        return chess.Board(self.initial_fen) if self.initial_fen else chess.Board()
+
+    def variant(self):
+        """The variant as lila's game and challenge JSON name it."""
+        if self.initial_fen:
+            return {"key": "fromPosition", "name": "From Position"}
+        return {"key": "standard", "name": "Standard"}
+
     # Lines, as the Board API streams them.
     def state_line(self):
         line = {"type": "gameState", "moves": " ".join(self.moves), "wtime": self.time_left(chess.WHITE),
@@ -291,18 +317,18 @@ class Game:
         return {"daysPerTurn": self.days} if self.days else {"clock": clock}
 
     def game_full(self):
-        return {"type": "gameFull", "id": self.id, "rated": False, "variant": {"key": "standard", "name": "Standard"},
+        return {"type": "gameFull", "id": self.id, "rated": False, "variant": self.variant(),
                 "speed": self.speed, "perf": {"name": PERF_NAMES[self.speed]}, "createdAt": 1_700_000_000_000,
                 **self.terms(self.limit and {"initial": self.limit * 1000, "increment": self.increment * 1000}),
                 "white": {"id": "me", "name": "Me", "rating": 1605}, "black": self.opponent(),
-                "initialFen": "startpos", "state": self.state_line()}
+                "initialFen": self.initial_fen or "startpos", "state": self.state_line()}
 
     def opponent(self):
         """Black as gameFull names it: Opp, or the computer at its level."""
         return {"aiLevel": self.ai_level} if self.ai_level else {"id": "opp", "name": "Opp", "rating": 1580}
 
     def export(self):
-        board = chess.Board()
+        board = self.start_board()
         sans = []
         for uci in self.moves:
             move = chess.Move.from_uci(uci)
@@ -310,12 +336,14 @@ class Game:
             board.push(move)
         black = ({"aiLevel": self.ai_level} if self.ai_level
                  else {"user": {"name": "Opp", "id": "opp"}, "rating": 1580})
-        game = {"id": self.id, "rated": False, "variant": "standard", "speed": self.speed, "perf": self.speed,
+        game = {"id": self.id, "rated": False, "variant": self.variant()["key"], "speed": self.speed, "perf": self.speed,
                 "createdAt": 1_700_000_000_000, "status": self.status, "source": self.source,
                 "players": {"white": {"user": {"name": "Me", "id": "me"}, "rating": 1605}, "black": black},
                 "moves": " ".join(sans), **self.terms(self.limit and {
                     "initial": self.limit, "increment": self.increment,
                     "totalTime": self.limit + 40 * self.increment})}
+        if self.initial_fen:
+            game["initialFen"] = self.initial_fen
         if self.winner:
             game["winner"] = self.winner
         return game
@@ -335,7 +363,8 @@ class Game:
         return [row]
 
     def public_game(self):
-        return {"id": self.id, "rated": False, "variant": {"key": "standard"}, "speed": self.speed, "perf": self.speed,
+        return {"id": self.id, "rated": False, "variant": {"key": self.variant()["key"]}, "speed": self.speed,
+                "perf": self.speed,
                 "source": self.source, "status": {"id": 20, "name": "started"}, "rules": self.rules}
 
     def playing(self):
@@ -351,7 +380,7 @@ class Game:
             "gameId": self.id, "fullId": self.id + "abcd", "color": "white", "fen": self.board.fen(),
             "hasMoved": bool(self.moves), "isMyTurn": self.board.turn == chess.WHITE,
             "lastMove": self.moves[-1] if self.moves else "", "perf": self.speed, "speed": self.speed, "rated": False,
-            "secondsLeft": self.time_left(chess.WHITE) // 1000, "source": self.source, "variant": {"key": "standard", "name": "Standard"},
+            "secondsLeft": self.time_left(chess.WHITE) // 1000, "source": self.source, "variant": self.variant(),
             "opponent": opponent}
 
     def start(self, source, ai_level=None, game_id=GAME):
@@ -383,9 +412,10 @@ class Game:
         return {"id": "Invite01", "url": "http://127.0.0.1/Invite01", "status": "created",
                 "challenger": {"id": "opp", "name": "Opp", "rating": 1580, "online": True},
                 "destUser": {"id": "me", "name": "Me", "rating": 1605, "online": True},
-                "variant": {"key": "standard", "name": "Standard"}, "rated": False, "speed": self.speed,
+                "variant": self.variant(), "rated": False, "speed": self.speed,
                 "timeControl": self.clock_terms, "color": "black", "finalColor": "black",
-                "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in"}
+                "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in",
+                **({"initialFen": self.initial_fen} if self.initial_fen else {})}
 
     def withdraw_incoming(self):
         with self.lock:
@@ -500,6 +530,11 @@ class Game:
         if command in ("draw/yes", "draw/true"):
             if self.early_draw_refused():
                 return REFUSED, None
+            if self.board.is_repetition(3):
+                # lila's Drawer.yes claims a threefold repetition at once.
+                self.finish("draw")
+                print("player claims threefold repetition", flush=True)
+                return None, None
             self.flags["wdraw"] = True
             return None, None
         if command in ("draw/no", "draw/false"):
@@ -677,6 +712,16 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.connection.shutdown(socket.SHUT_RDWR)
 
+    def gateway_timeout(self):
+        """The proxy in front of lila stops waiting and answers 504 in HTML;
+        lila may take the request all the same."""
+        data = b"<html><head><title>504 Gateway Time-out</title></head></html>\n"
+        self.send_response(504)
+        self.send_header("content-type", "text/html")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def fail(self, failure, what, late):
         """Answers with a MOVE_FAILS, ACTION_FAILS or CHAT_FAILS entry; late
         carries out a lost one."""
@@ -685,6 +730,10 @@ class Handler(BaseHTTPRequestHandler):
             if failure == "lost":
                 threading.Timer(LOST_AFTER, late).start()
             return self.hang_up()
+        if failure == "gateway":
+            print(f"{what} answered 504 by the gateway, carried out later", flush=True)
+            threading.Timer(LOST_AFTER, late).start()
+            return self.gateway_timeout()
         print(f"{what} answered {failure}", flush=True)
         return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"})
 
@@ -772,10 +821,13 @@ class Handler(BaseHTTPRequestHandler):
         with game.lock:
             started = game.started
         # The clock as posted, for the log: clock.limit in seconds for a
-        # challenge, time in minutes for a seek, or days.
+        # challenge, time in minutes for a seek, or days; and the position
+        # asked for, if any.
         terms = (f"{form['clock.limit'][0]}+{form.get('clock.increment', ['0'])[0]}" if "clock.limit" in form
                  else f"{form['time'][0]}+{form.get('increment', ['0'])[0]}" if "time" in form
                  else f"{form['days'][0]} days" if "days" in form else "no clock")
+        if "fen" in form:
+            terms += f" from {form['fen'][0]}"
         if started:
             # One game per run: a second would need another ID. The log
             # still shows what was asked, such as a Rematch's terms.
@@ -809,14 +861,14 @@ class Handler(BaseHTTPRequestHandler):
                 return not self.fail(game.create_failures.pop(0), "computer game", lambda: game.start("ai", level))
             game.start("ai", level)
             return not self.reply(201, {
-                "id": game.id, "fullId": game.id + "abcd", "variant": {"key": "standard", "name": "Standard"},
-                "speed": game.speed, "perf": game.speed, "rated": False, "fen": chess.STARTING_FEN, "turns": 0,
+                "id": game.id, "fullId": game.id + "abcd", "variant": game.variant(),
+                "speed": game.speed, "perf": game.speed, "rated": False, "fen": game.start_board().fen(), "turns": 0,
                 "source": "ai", "status": {"id": 20, "name": "started"}, "createdAt": 1_700_000_000_000,
                 "player": "white"})
         if user == "open":
             return not self.reply(404, {"error": "Not found"})
         failure = game.create_failures.pop(0) if game.create_failures else None
-        if failure is not None and failure != "lost":
+        if failure is not None and failure not in ("lost", "gateway"):
             return not self.fail(failure, "challenge", lambda: None)
         with game.lock:
             challenge = game.challenge(user, form)
@@ -842,10 +894,14 @@ class Handler(BaseHTTPRequestHandler):
                     challenge, status="declined", declineReason="I'm not accepting challenges at the moment.",
                     declineReasonKey="generic")})
             return [{"done": "declined"}]
-        if failure == "lost":
+        if failure in ("lost", "gateway"):
             # Lichess holds the challenge; only its answer to the app is lost.
-            print("challenge hung up on unanswered", flush=True)
             threading.Timer(game.pair_after, lambda: challenge["id"] in game.withdrawn or answer(False)).start()
+            if failure == "gateway":
+                print("challenge answered 504 by the gateway", flush=True)
+                self.gateway_timeout()
+                return True
+            print("challenge hung up on unanswered", flush=True)
             self.hang_up()
             return True
         return not self.hold(challenge, lambda: challenge["id"] in game.withdrawn, answer, drop)
@@ -881,6 +937,11 @@ class Handler(BaseHTTPRequestHandler):
             token = body.decode().strip()
             return self.reply(200, {token: {"userId": "me", "scopes":
                                             "board:play,challenge:read,challenge:write,preference:read"}})
+        if key == "DELETE /api/token":
+            # Sign out: lila revokes the token and answers 204, no body.
+            self.send_response(204)
+            self.end_headers()
+            return
         if key == "GET /api/account/playing":
             with game.lock:
                 return self.reply(200, game.playing())
