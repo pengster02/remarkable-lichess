@@ -2142,7 +2142,11 @@ no QML warning:
   429, then reads went on at 3 s and 4 s gaps. That card never showed
   "gg": with no read as the board opened, the first read after the end is
   taken as already shown, by design, since it cannot tell a line said at
-  the end from older ones. No QML warning in either run.
+  the end from older ones. A correspondence board (`CLOCK=3d`), where Home
+  is offered mid-game, had its read limited as it opened after a restart.
+  Reopened from Home twice within the wait, it opened its stream each time
+  and read no chat; reopened after the wait, it read the chat again. No QML
+  warning in any run.
 - With backend 00e13fa, which waits for the reads to stop when the board
   is left, Home tapped on the card during the reads showed Home within
   1.5 s. No read came after it, and "still there?", typed at 9 s, was never
