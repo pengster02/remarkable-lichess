@@ -506,12 +506,15 @@ lichess.org and its opening explorer:
   board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
-  move whose answer is lost (the next waits for Lichess to show the board),
-  replies that overtake a slow move or resignation, garbled stream lines, a
-  move in a board frame not read (the stream is opened again), a move or offer
-  still on its way when the board is left, the screen reloads, the app closes,
-  or the account signs out or switches (it still reaches Lichess, with the
-  token revoked at sign-out only once it is answered, holds the next move or
+  move whose answer is lost (the next waits for the game stream to show the
+  board, its next line even a keepalive, however long that takes), a move
+  while the account's own takeback stands and the game stream is down (it
+  waits until the board shows whether the takeback was accepted), replies that
+  overtake a slow move or resignation, garbled stream lines, a move in a board
+  frame not read (the stream is opened again), a move or offer still on its
+  way when the board is left, the screen reloads, the app closes, or the
+  account signs out or switches (it still reaches Lichess, with the token
+  revoked at sign-out only once it is answered, holds the next move or
   takeback on that game until Lichess shows it, and a board opened again
   learns its answer, even one that landed with no board open: a declined draw
   (only while the board shows the offer it answered, so a later offer still

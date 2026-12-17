@@ -143,6 +143,7 @@ fn main() {
             a_removed_aborted_game_opens_as_aborted,
             a_boards_rules_are_read_from_the_game_stream,
             a_move_whose_answer_is_lost_holds_the_next,
+            a_lost_move_is_released_by_the_next_stream_line,
             a_sign_out_during_a_slow_revocation_still_signs_out,
             a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out,
             a_replaced_qr_token_is_revoked_but_not_a_pasted_one,
@@ -3312,6 +3313,48 @@ fn a_move_whose_answer_is_lost_holds_the_next() {
         "expected_game_id": "g1", "expected_position_id": board.position_id,
     }));
     lichess.wait_for_request(NEXT);
+    drop((frontend, lichess));
+}
+
+/// The hold on a lost move ends at the next line on the game stream, a
+/// keepalive too: Lichess sends a played move's frame before it. The hold
+/// keeps until then however long that takes.
+#[cfg(feature = "test-endpoint")]
+fn a_lost_move_is_released_by_the_next_stream_line() {
+    const LOST: &str = "POST /api/board/game/g1/move/e2e4";
+    const NEXT: &str = "POST /api/board/game/g1/move/d2d4";
+    let (lichess, mut frontend, board) = signed_in_board("lost-move-line", &[], human());
+    lichess.hang_up(LOST);
+    lichess.route(NEXT, 200, json!({"ok": true}));
+    let make_move = |frontend: &mut Frontend, request_id: u64, from: &str, to: &str| {
+        frontend.send(json!({
+            "type": "MakeMove", "from": from, "to": to, "request_id": request_id,
+            "expected_game_id": "g1", "expected_position_id": board.position_id,
+        }));
+    };
+    let rejection = |frontend: &mut Frontend, request_id: u64| {
+        let replies = frontend.read_until("the move's answer", |replies| {
+            replies.iter().any(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == request_id)
+        });
+        replies.into_iter().find(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == request_id).unwrap()
+    };
+    make_move(&mut frontend, 1, "e2", "e4");
+    assert_eq!(rejection(&mut frontend, 1)["outcome_unknown"], true);
+    // Well past the old five-second release, nothing has come on the stream.
+    std::thread::sleep(Duration::from_secs(6));
+    make_move(&mut frontend, 2, "d2", "d4");
+    assert_eq!(rejection(&mut frontend, 2)["reason"], "Wait for the board to show whether your move was played.");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with(NEXT)), "{:#?}", lichess.requests());
+    // A keepalive with no move frame before it: the move was not played.
+    lichess.push_raw(GAME, "");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut request_id = 3;
+    while !lichess.requests().iter().any(|request| request.starts_with(NEXT)) {
+        assert!(Instant::now() < deadline, "the keepalive never released the hold: {:#?}", lichess.requests());
+        make_move(&mut frontend, request_id, "d2", "d4");
+        std::thread::sleep(Duration::from_millis(200));
+        request_id += 1;
+    }
     drop((frontend, lichess));
 }
 

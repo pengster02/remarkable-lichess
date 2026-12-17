@@ -8368,6 +8368,11 @@ fn spawn_game_stream(
                     };
                     let Ok(Some(line)) = read else { break };
                     delivery.line(connected_at);
+                    // Any line, a keep-alive too, shows a move whose answer
+                    // was lost would have come by now.
+                    if let Some(s) = session_handle.lock().await.as_mut().filter(|s| s.game_id == game_id && s.move_outcome_unseen()) {
+                        s.note_stream_line();
+                    }
                     let parsed = parse_ndjson_line::<GameStreamMessage>(&line);
                     // A board frame not read may hold a move: unless a readable
                     // one follows, a fresh snapshot shows it.

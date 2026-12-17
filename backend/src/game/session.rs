@@ -60,9 +60,12 @@ pub struct GameSession {
     // whether a board has shown it since: the opponent's next move can clear
     // the offer before the answer arrives, as the tablet's board also counts.
     takeback_ask: Option<(usize, bool)>,
-    // When a move whose answer was lost (it may have been played) was rolled
-    // back: moves wait until Lichess shows the board.
-    move_unseen: Option<Instant>,
+    // A move whose answer was lost (it may have been played) was rolled
+    // back: moves wait until Lichess shows the board. True once the stream
+    // has brought a line since (a keep-alive will do): Lichess streams a
+    // move it played before anything later, so the stream that brought it
+    // would have shown the move.
+    move_unseen: Option<bool>,
     pub initial_fen: String,
     review_requires_initial_fen: bool,
     initial_in_check: bool,
@@ -177,9 +180,6 @@ const SILENT_CLOCK_START_MARGIN_MS: u64 = 2000;
 // How long moves wait for an answered takeback to show before Lichess is
 // taken to have dropped it, as it does an offer it cannot take, silently.
 const TAKEBACK_ECHO_WAIT: Duration = Duration::from_millis(2500);
-// How long a move whose answer was lost holds the next one while the game
-// stream is up and silent: Lichess streams a move it played at once.
-const MOVE_ECHO_WAIT: Duration = Duration::from_secs(5);
 
 // scalachess Clock.moretimeable: a player at 2 hours gets no more.
 const MORETIME_LIMIT_MS: u64 = 2 * 60 * 60 * 1000;
@@ -1010,6 +1010,10 @@ impl GameSession {
 
     pub fn mark_stream_disconnected(&mut self) {
         self.game_stream_connected = false;
+        // Only a line of the stream that comes back counts.
+        if let Some(line_since) = self.move_unseen.as_mut() {
+            *line_since = false;
+        }
         self.opponent_departure = None;
     }
 
@@ -1548,17 +1552,25 @@ impl GameSession {
     }
 
     /// A move whose answer was lost may have been played, until a board
-    /// shows the game or, the stream up, Lichess's echo would have come.
+    /// shows the game or, the stream up, a line it brings since shows that
+    /// Lichess's echo would have come. A stream that has gone quiet (half
+    /// open after a network change, say) holds it until it times out and
+    /// the reconnect's snapshot shows the board.
     pub fn move_outcome_unseen(&self) -> bool {
-        self.move_unseen.is_some_and(|at| {
-            !self.game_stream_connected || boot_clock::now().saturating_duration_since(at) < MOVE_ECHO_WAIT
-        })
+        self.move_unseen.is_some_and(|line_since| !self.game_stream_connected || !line_since)
     }
 
     /// A move whose answer was lost, rolled back: the next waits for a board
     /// from Lichess (a frame, or a reconnect's snapshot).
     pub fn mark_move_unseen(&mut self) {
-        self.move_unseen = Some(boot_clock::now());
+        self.move_unseen = Some(false);
+    }
+
+    /// The game stream brought a line, a keep-alive included.
+    pub fn note_stream_line(&mut self) {
+        if self.move_unseen.is_some() && self.game_stream_connected {
+            self.move_unseen = Some(true);
+        }
     }
 
     pub fn move_pending(&self) -> bool {
@@ -1648,6 +1660,13 @@ impl GameSession {
         // Lichess has answered a takeback its round may not have made yet.
         if self.takeback_unseen(boot_clock::now()) {
             return Err("Wait for the takeback to reach the board.");
+        }
+        // Your takeback offer stands through your moves (lila declines only
+        // the opponent's), and an accept goes back from the ply you offered
+        // it at: with the stream down, one accepted meanwhile would have the
+        // move played on the position it went back to.
+        if self.own_takeback_proposed() && !self.game_stream_connected {
+            return Err("Wait for the board to show whether your takeback was accepted.");
         }
         let found = self
             .legal
@@ -3337,6 +3356,26 @@ mod tests {
     }
 
     #[test]
+    fn your_standing_takeback_holds_moves_while_the_stream_is_down() {
+        let full = sample_full("e2e4 e7e5");
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        let frame = |wtakeback: bool| serde_json::from_value::<GameState>(serde_json::json!({
+            "moves": "e2e4 e7e5", "wtime": 600000, "btime": 600000, "winc": 0, "binc": 0,
+            "status": "started", "wtakeback": wtakeback,
+        })).unwrap();
+        session.apply_state_update(frame(true)).unwrap();
+        // Connected, an accept would show before the move could cross it.
+        assert!(session.try_move("g1", "f3", None).is_ok());
+        session.mark_stream_disconnected();
+        assert_eq!(session.try_move("g1", "f3", None), Err("Wait for the board to show whether your takeback was accepted."));
+        // With no offer of yours standing, a move goes as usual.
+        let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
+        session.apply_state_update(frame(false)).unwrap();
+        session.mark_stream_disconnected();
+        assert!(session.try_move("g1", "f3", None).is_ok());
+    }
+
+    #[test]
     fn takeback_offer_is_relative_to_your_color_when_playing_black() {
         let full = sample_full("");
         // "opponent-id" is black in sample_full(), so playing as "opponent-id" means
@@ -3736,15 +3775,18 @@ mod tests {
         session.apply_state_update(frame("e2e4 e7e5")).unwrap();
         assert!(session.try_move("g1", "f3", None).is_ok());
 
-        // A silent, connected stream: the wait ends on its own.
+        // A connected stream that brings a line (a keep-alive) since: the
+        // move would have come before it. One that stays quiet holds it.
         let (mut session, _) = GameSession::from_game_full(&full, "my-id").unwrap();
         session.mark_move_unseen();
-        session.move_unseen = session.move_unseen.map(|at| at - MOVE_ECHO_WAIT);
+        assert_eq!(session.try_move("g1", "f3", None), wait);
+        session.note_stream_line();
         assert!(session.try_move("g1", "f3", None).is_ok());
-        // A stream down keeps it until the reconnect's snapshot.
+        // A stream down keeps it until the reconnect's snapshot, whatever
+        // came before the drop.
         session.mark_move_unseen();
-        session.move_unseen = session.move_unseen.map(|at| at - MOVE_ECHO_WAIT);
         session.mark_stream_disconnected();
+        session.note_stream_line();
         assert_eq!(session.try_move("g1", "f3", None), wait);
         let (mut reconnected, mut board) = GameSession::from_game_full(&full, "my-id").unwrap();
         reconnected.inherit_pending_requests(&mut session, &mut board);

@@ -104,6 +104,11 @@ impl MockLichess {
 
     /// Writes one NDJSON line to the open stream, waiting for the router to open it.
     pub fn push(&self, path: &str, line: serde_json::Value) {
+        self.push_raw(path, &line.to_string());
+    }
+
+    /// Writes a raw line, such as the blank keepalive Lichess sends.
+    pub fn push_raw(&self, path: &str, line: &str) {
         let key = stream_key(path);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
