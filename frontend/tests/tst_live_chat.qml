@@ -676,9 +676,10 @@ TestCase {
     // The end presets cover the status band while the result card shows,
     // so the opponent's line, said as the game ends or after it, reads on
     // the card: one plain elided line in full ink, uncovered, on one page,
-    // on every canvas, in a line the card kept for it, so the card neither
-    // moves nor grows, with a notice on it too. Show board hands the line
-    // back to the status band.
+    // on every canvas, with a notice on it too. Where the dock has room, the
+    // card kept the line for it, so the card neither moves nor grows; a kept
+    // line never moves the dock. Show board hands the line back to the
+    // status band.
     function test_theOpponentsLineAtTheEndReadsOnTheResultCard_data() {
         var rows = []
         for (var size of [[954, 1696], [1404, 1872], [1620, 2160], [1696, 954], [1872, 1404], [2160, 1620]]) {
@@ -710,13 +711,22 @@ TestCase {
         var panel = findChild(result.item, "dialogPanel")
         var cardRect = rectIn(panel, board)
         var pages = findChild(result.item, "dialogPager").pageCount
+        var kept = board.resultChatLineFits
         if (!data.before) {
             compare(shown.text, "")
-            verify(shown.visible && shown.height > 0, "the line is kept before anything is said")
+            compare(shown.visible, kept)
+            if (kept) verify(shown.height > 0, "the line is kept before anything is said")
+            // The card docks where it would with no line kept.
+            compare(cardTop, board.resultDockTopFor(result.item.heightWithoutChatLine))
             chatLine("gg")
         }
         verify(waitForRendering(result.item))
-        compare(rectIn(panel, board), cardRect)
+        if (data.before || kept) {
+            compare(rectIn(panel, board), cardRect)
+        } else {
+            cardTop = result.y
+            cardRect = rectIn(panel, board)
+        }
         compare(shown.text, "Rival: gg")
         verify(shown.visible && !shown.truncated)
         compare(shown.textFormat, Text.PlainText)
@@ -751,6 +761,61 @@ TestCase {
         board.finalPositionUnavailable = false
         board.showGameOverDialog = false
         compare(status.text, "Rival: Thanks for the game, " + "that was a very close one ".repeat(6))
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
+    // A blank line kept for the opponent never moves the result card: not
+    // up over the board under it, nor beside it onto the cards' place, which
+    // would take the end presets' band, nor onto a second page where the
+    // dock can move no further. A line that comes still reads there, and
+    // where it moves the card, the card's buttons wait again before taking
+    // taps, as a tap aimed before the move would land on another button.
+    function test_aKeptChatLineNeverMovesTheResultDock_data() {
+        return [{tag: "Move landscape, two notices", width: 1696, height: 954, finalPosition: true, refusal: true},
+                {tag: "Move portrait, final position notice", width: 954, height: 1696, finalPosition: true,
+                 refusal: false},
+                {tag: "short landscape, rematch refusal", width: 1696, height: 620, finalPosition: false,
+                 refusal: true}]
+    }
+
+    function test_aKeptChatLineNeverMovesTheResultDock(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        open()
+        endpoint.finishGame("chat", "black", "Resignation")
+        board.finalPositionUnavailable = data.finalPosition
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        if (data.refusal) {
+            board.showRematchRefusal("Lichess is limiting challenge responses. Try again shortly.", false, "")
+            verify(waitForRendering(result.item))
+        }
+        compare(result.y, board.resultDockTopFor(result.item.heightWithoutChatLine))
+        var pager = findChild(result.item, "dialogPager")
+        compare(pager.pageCount, 1)
+        var presets = findChild(board, "resultChatPresets")
+        if (board.sideLayout) {
+            if (data.height === 954) verify(presets.visible, "the end presets keep their band")
+        } else {
+            var square = rectIn(findChild(board, "boardSquare-h1"), board)
+            verify(result.y >= square.y + square.h - 0.5,
+                   "dock " + result.y + " over the board, which ends at " + (square.y + square.h))
+        }
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        var cardTop = result.y
+        chatLine("gg")
+        verify(waitForRendering(result.item))
+        var shown = findChild(result.item, "gameOverChatLine")
+        verify(shown.visible && !shown.truncated)
+        compare(shown.text, "Rival: gg")
+        // Where no device's screen is as short, a line that comes may still
+        // page the card, as any line did before one was kept for it.
+        if (data.height !== 620) compare(pager.pageCount, 1)
+        if (result.y !== cardTop) {
+            verify(!board.resultActionsArmed, "the moved card took taps at once")
+            tryVerify(function() { return board.resultActionsArmed }, 3000)
+        }
         testCase.width = 954
         testCase.height = 1696
     }

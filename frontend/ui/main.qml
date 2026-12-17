@@ -282,8 +282,10 @@ Rectangle {
     // The chat and game-action waits are each account's own, as the backend
     // keeps them (Lichess limits each user): another account signs in to
     // neither, and one back again, through a sign-out too, finds its own
-    // with the time it had left, less the time since as the clock shows it
-    // (a clock set back adds none). The backend sends neither again at a
+    // with the time it had left, less the time since as the clock shows it.
+    // A clock set back meanwhile leaves that time unknown, and the wait is
+    // dropped rather than kept too long: the backend still holds it, and its
+    // refusal names the time left. The backend sends neither again at a
     // sign-in, so a reloaded screen learns an account's own wait from its
     // next refusal. On a reload it replays the action wait before any
     // sign-in, signed in or not: one replayed to a screen that has named no
@@ -301,10 +303,10 @@ Rectangle {
             var waits = [chatCooldown, gameActionCooldown]
             kept[root.gameWaitsAccount] = waits.map(function(wait) {
                 var now = wait.wallClock()
-                // No more than the time awake it has left: its deadline reads
-                // late on a clock set back since it was read.
-                var left = Math.min(wait.retryAt - now, wait.longestLeft())
-                return wait.running && left > 0 ? {left: left, savedAt: now, unavailable: wait.unavailable} : null
+                // The time awake it has left as far as the clock can tell; its
+                // deadline reads late on a clock set back since it was read.
+                var left = wait.running ? wait.knownLeft() : 0
+                return left > 0 ? {left: left, savedAt: now, unavailable: wait.unavailable} : null
             })
             var restored = kept[account] || []
             delete kept[account]
@@ -312,7 +314,8 @@ Rectangle {
             waits.forEach(function(wait, index) {
                 var held = restored[index]
                 var now = wait.wallClock()
-                var left = held ? held.left - Math.max(0, now - held.savedAt) : 0
+                var away = held ? now - held.savedAt : -1
+                var left = away >= 0 ? held.left - away : 0
                 // Written at once, so a wait that goes on is never seen ending.
                 wait.retryAt = left > 0 ? now + left : 0
                 wait.unavailable = left > 0 && held.unavailable === true

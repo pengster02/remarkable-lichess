@@ -9935,10 +9935,15 @@ TestCase {
     }
 
     function test_aClockSetBackNeverLengthensAnAccountsWait_data() {
-        return [{tag: "set back while the account is away", away: true},
-                {tag: "set back before the account leaves", away: false}]
+        return [{tag: "no set-back", setBack: ""},
+                {tag: "set back before the account leaves", setBack: "before"},
+                {tag: "set back while the account is away", setBack: "away"}]
     }
 
+    // Each wait keeps the time awake it had left as far as the clock can
+    // tell. A clock set back leaves that unknown, and the wait goes rather
+    // than outlasting itself: the backend still holds it and names the time
+    // left at the next try.
     function test_aClockSetBackNeverLengthensAnAccountsWait(data) {
         var chatWait = findChild(app, "chatCooldown")
         var actionWait = findChild(app, "gameActionCooldown")
@@ -9950,22 +9955,30 @@ TestCase {
         compare(chatWait.retryAt, clock + 60000)
         compare(actionWait.retryAt, clock + 90000)
 
-        if (!data.away) clock -= 3600000
+        // Time goes by before any count ticks again.
+        clock += 1500
+        if (data.setBack === "before") clock -= 3600000
         endpoint.reply({type: "TokenVerified", username: "other"})
         verify(!chatWait.running && !actionWait.running)
-        if (data.away) clock -= 3600000
+        clock += 20000
+        if (data.setBack === "away") clock -= 120000
         endpoint.reply({type: "TokenVerified", username: "player"})
-        // The time each had left, not its old deadline an hour ahead.
-        compare(chatWait.retryAt, clock + 60000)
-        compare(actionWait.retryAt, clock + 90000)
+        if (data.setBack !== "") {
+            verify(!chatWait.running && !actionWait.running)
+            verify(!actionWait.unavailable)
+            return
+        }
+        // The time each had left, less the time away.
+        compare(chatWait.retryAt, clock + 38500)
+        compare(actionWait.retryAt, clock + 68500)
         verify(actionWait.unavailable)
 
-        // Time away as the clock shows it counts.
+        // A clock set back while the waits run, found when the account
+        // leaves, drops them as well.
+        clock -= 3600000
         endpoint.reply({type: "TokenVerified", username: "other"})
-        clock += 20000
         endpoint.reply({type: "TokenVerified", username: "player"})
-        compare(chatWait.retryAt, clock + 40000)
-        compare(actionWait.retryAt, clock + 70000)
+        verify(!chatWait.running && !actionWait.running)
     }
 
     function test_aWaitReplayedToAReloadedScreenIsOnlyTheSignedInAccounts_data() {
