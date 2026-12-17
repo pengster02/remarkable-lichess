@@ -1937,8 +1937,9 @@ stays (`stay`) or is withdrawn that many seconds after the start. Accepting
 it starts the game on its ID; declining logs the reason sent.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
-game actions, chat lines, New game's requests and Review's lookups treated
-the same way (`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`, `LOOKUP_FAILS`;
+game actions, chat lines, New game's requests, Review's lookups and chat
+reads treated the same way (`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`,
+`LOOKUP_FAILS`, `CHAT_READ_FAILS`;
 `gateway` answers 504 as the
 proxy in front of lila does, then carries the request out all the same),
 and a board stream cut
@@ -2130,6 +2131,18 @@ no QML warning:
   message names, where such a board took no line of the first read
   after the end as new. With 498477b "gg", in that first read, showed as
   "Opp: gg" on the card. No QML warning.
+- A limited chat read, with backend 740797c and `CHAT_READ_FAILS=429
+  REPLY_AFTER=2 OPPONENT_RESIGNS=3 "OPPONENT_SAYS_AFTER=0:gg"` (lila's 429
+  names no wait, so the backend waits its minute). On a board there from
+  the start, the first read after the end was answered 429 and the next
+  came 60.1 s later. The card had no line 12 s after the end and read "Opp:
+  gg" after that read; before 740797c the reads gave up at the 429. On a
+  board opened mid-game after a restart, the read as it opened was answered
+  429. The game ended 6 s later, and the next read came 60.1 s after the
+  429, then reads went on at 3 s and 4 s gaps. That card never showed
+  "gg": with no read as the board opened, the first read after the end is
+  taken as already shown, by design, since it cannot tell a line said at
+  the end from older ones. No QML warning in either run.
 - With backend 00e13fa, which waits for the reads to stop when the board
   is left, Home tapped on the card during the reads showed Home within
   1.5 s. No read came after it, and "still there?", typed at 9 s, was never

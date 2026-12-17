@@ -465,6 +465,24 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(say("You too!")[0], 200, "the faults are spent")
         self.assertEqual(self.read_until(stream, chat)["text"], "You too!")
 
+    def test_chat_reads_fail_as_told_the_games_and_one_overs(self):
+        # CHAT_READ_FAILS answers the first chat reads, whichever game they
+        # read; a lost read carries nothing out.
+        self.start(CHAT_READ_FAILS="429,drop,503", GAMES="2", OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
+        read = lambda game_id: self.request("GET", f"/api/board/game/{game_id}/chat")
+        self.assertEqual(read("StandIn1"), (429, {"error": "Too many requests"}))
+        with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+            read("StandIn1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        sent = self.post_stream("/api/challenge/Opp", {"rated": "false", "keepAliveStream": "true"})
+        next_id = json.loads(sent.readline())["id"]
+        self.assertEqual(self.lines(sent), [{"done": "accepted"}])
+        self.assertEqual(read("StandIn1")[0], 503, "the game over's read takes the next fault")
+        self.assertEqual(read("StandIn1"), (200, []), "the faults are spent")
+        self.assertEqual(read(next_id), (200, []))
+
     def test_a_line_lilas_flood_rule_drops_is_answered_and_never_echoed(self):
         # lila's security.Flood: a line near either of the last two taken is
         # dropped, presets aside, and so is a sixth within 10 s of the fifth

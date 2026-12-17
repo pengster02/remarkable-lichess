@@ -171,6 +171,9 @@ Faults, to see how the app takes them:
   after PAIR_AFTER.
 - LOOKUP_FAILS does the same to the first cloud evaluations and opening
   explorer reads; a "lost" or "gateway" one is a read, so nothing follows.
+- CHAT_READ_FAILS does the same to the first chat reads (GET .../chat),
+  the game's or one over's; a "lost" or "gateway" one is a read, so nothing
+  follows. Lichess's 429 names no wait, so the app waits its minute.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -442,6 +445,7 @@ class Game:
         self.flood = Flood()
         self.create_failures = failures(environ, "CREATE_FAILS")
         self.lookup_failures = failures(environ, "LOOKUP_FAILS")
+        self.chat_read_failures = failures(environ, "CHAT_READ_FAILS")
         cloud = environ.get("CLOUD_EVAL") or "all"
         self.cloud_up_to = None if cloud == "all" else 0 if cloud == "none" else int(cloud)
         self.explorer_empty = environ.get("EXPLORER") == "none"
@@ -1159,8 +1163,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def fail(self, failure, what, late):
-        """Answers with a MOVE_FAILS, ACTION_FAILS or CHAT_FAILS entry; late
-        carries out a lost one."""
+        """Answers with a MOVE_FAILS-style entry (ACTION_FAILS, CHAT_FAILS
+        and the rest); late carries out a lost one."""
         if failure in ("drop", "lost"):
             print(f"{what} hung up on unanswered", flush=True)
             if failure == "lost":
@@ -1402,7 +1406,10 @@ class Handler(BaseHTTPRequestHandler):
                 # As lila's for a game over: its gameFull, then the end.
                 self.reply_lines([past["full"]])
             elif key == f"GET /api/board/game/{ids[0]}/chat":
-                self.reply(200, list(past["chat_log"]))
+                if game.chat_read_failures:
+                    self.fail(game.chat_read_failures.pop(0), path, lambda: None)
+                else:
+                    self.reply(200, list(past["chat_log"]))
             elif key == f"GET /api/stream/game/{ids[0]}":
                 self.reply_lines([past["public"]])
             elif key == f"GET /game/export/{ids[0]}":
@@ -1449,6 +1456,8 @@ class Handler(BaseHTTPRequestHandler):
         if key == f"GET /api/board/game/{game.id}/chat":
             # lila's PlayApi chat read: the player room's visible lines.
             with game.lock:
+                if game.chat_read_failures:
+                    return self.fail(game.chat_read_failures.pop(0), path, lambda: None)
                 return self.reply(200, list(game.chat_log))
         if key == f"GET /api/stream/game/{game.id}":
             return self.stream(PUBLIC_STREAM, game.public_game)
