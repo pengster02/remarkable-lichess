@@ -9934,6 +9934,66 @@ TestCase {
         verify(!chatWait.running && !actionWait.running)
     }
 
+    function test_aClockSetBackNeverLengthensAnAccountsWait_data() {
+        return [{tag: "set back while the account is away", away: true},
+                {tag: "set back before the account leaves", away: false}]
+    }
+
+    function test_aClockSetBackNeverLengthensAnAccountsWait(data) {
+        var chatWait = findChild(app, "chatCooldown")
+        var actionWait = findChild(app, "gameActionCooldown")
+        var clock = Date.now()
+        ;[chatWait, actionWait].forEach(function(wait) { wait.wallClock = function() { return clock } })
+        endpoint.reply({type: "ChatFailed", game_id: "active", text: "Hello", message: "Wait.",
+                        retry_after_ms: 60000})
+        endpoint.reply({type: "GameActionCooldown", retry_after_ms: 90000, wait_reason: "unavailable"})
+        compare(chatWait.retryAt, clock + 60000)
+        compare(actionWait.retryAt, clock + 90000)
+
+        if (!data.away) clock -= 3600000
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(!chatWait.running && !actionWait.running)
+        if (data.away) clock -= 3600000
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        // The time each had left, not its old deadline an hour ahead.
+        compare(chatWait.retryAt, clock + 60000)
+        compare(actionWait.retryAt, clock + 90000)
+        verify(actionWait.unavailable)
+
+        // Time away as the clock shows it counts.
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        clock += 20000
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        compare(chatWait.retryAt, clock + 40000)
+        compare(actionWait.retryAt, clock + 70000)
+    }
+
+    function test_aWaitReplayedToAReloadedScreenIsOnlyTheSignedInAccounts_data() {
+        return [{tag: "signed in at the reload", signedIn: true, adopted: true},
+                {tag: "signed out at the reload", signedIn: false, adopted: false},
+                {tag: "signed out after a sign-in", signedIn: true, signOutAfter: true, adopted: true}]
+    }
+
+    function test_aWaitReplayedToAReloadedScreenIsOnlyTheSignedInAccounts(data) {
+        var reopened = createTemporaryObject(Qt.createComponent("../ui/main.qml"), this)
+        var reopenedEndpoint = findChild(reopened, "testAppLoadEndpoint")
+        var actionWait = findChild(reopened, "gameActionCooldown")
+        if (data.signOutAfter) reopenedEndpoint.reply({type: "TokenVerified", username: "player"})
+        // The backend replays the action wait before it says who is signed in.
+        reopenedEndpoint.reply({type: "GameActionCooldown", retry_after_ms: 90000, wait_reason: "unavailable"})
+        verify(actionWait.running && actionWait.unavailable)
+        if (!data.signedIn || data.signOutAfter) reopenedEndpoint.reply({type: "AuthenticationRequired"})
+        var first = data.signedIn ? "player" : "other"
+        reopenedEndpoint.reply({type: "TokenVerified", username: first})
+        compare(actionWait.running, data.adopted)
+        compare(actionWait.unavailable, data.adopted)
+        reopenedEndpoint.reply({type: "TokenVerified", username: first === "player" ? "other" : "player"})
+        verify(!actionWait.running && !actionWait.unavailable)
+        reopenedEndpoint.reply({type: "TokenVerified", username: first})
+        compare(actionWait.running, data.adopted)
+        compare(actionWait.unavailable, data.adopted)
+    }
+
     function test_setupErrorKeepsRetryVisible_data() {
         return [
             {tag: "computer rejection after a share link", width: 954, height: 1696, share: true,

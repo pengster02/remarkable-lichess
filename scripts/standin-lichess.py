@@ -48,7 +48,9 @@ As on Lichess:
   stream as lila does. OPPONENT_SAYS (PLY:text entries split by ";", such
   as "0:Hi there;2:Good luck") has Opp say a line with the move that brings
   the game to that ply; ply 0 as the board first opens; at the ply
-  OPPONENT_RESIGNS names, just before Opp resigns. A line lila's flood
+  OPPONENT_RESIGNS names, just before Opp resigns; at a ply whose move ends
+  the game, just before that move, as one said after it never arrives (see
+  below). A line lila's flood
   rule drops (security.Flood: a sixth within 10 s of the fifth before it,
   or one near either of the last two, presets aside) is answered ok and
   never echoed, as lila answers and never publishes it.
@@ -841,9 +843,13 @@ class Game:
             offer = self.offers.pop(len(self.moves), None) if self.status == "started" else None
             if offer:
                 self.flags["b" + offer] = True
-            self.push_state()
             saying = self.sayings.pop(len(self.moves), None)
-            if saying:
+            # A move that ends the game ends the stream with it, so its line
+            # goes first, typed just before the move; any other follows it.
+            if saying and self.status != "started":
+                self.push(BOARD_STREAM, self.chat_line("Opp", saying))
+            self.push_state()
+            if saying and self.status == "started":
                 self.push(BOARD_STREAM, self.chat_line("Opp", saying))
             leaving = self.leaves_after is not None and len(self.moves) >= self.leaves_after
         print(f"opponent plays {move.uci()}" + (f" and offers a {offer}" if offer else "") +

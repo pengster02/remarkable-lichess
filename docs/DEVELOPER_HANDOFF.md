@@ -845,8 +845,10 @@ Minimum emulator smoke test:
   band beside the result card, above the result dock and behind the same
   `TapGuard`, so the card keeps its rows. The opponent's line that band
   held moves onto the card under the result while the card shows
-  (`gameOverChatLine`: one plain elided line, within the dock's room, so the
-  card does not move) and back to the band on Show board. lila's board
+  (`gameOverChatLine`: one plain elided line, within the dock's room, kept
+  blank on the card from the start wherever the opponent can write, so a
+  line that comes neither grows nor moves the card) and back to the band on
+  Show board. lila's board
   stream ends with the game's final state (GameStateStream's `onGameOver`),
   so a line the opponent types before the end shows there, and one typed
   after it never arrives. A surface too short for the card
@@ -866,8 +868,14 @@ Minimum emulator smoke test:
   account's own, as the backend keeps them (Lichess limits each user) and
   sends neither again at a sign-in: main.qml's `followGameWaits` sets them
   aside when another account signs in, with or without a sign-out, and an
-  account back again finds its own still counting. The move wait stays,
-  as the backend keeps one for the tablet.
+  account back again finds its own with the time it had left, less the time
+  since on the clock (a clock set back adds none). They are kept as long as
+  the screen runs; a reloaded screen learns an account's wait again from its
+  next refusal. On a reload the backend replays the action wait before any
+  sign-in, signed in or not: the screen takes it as the wait of the account
+  that signs in, unless a sign-in is asked for first, as the account that
+  met it is gone (`dropUnownedGameWaits`). The move wait stays, as the
+  backend keeps one for the tablet.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
@@ -1820,7 +1828,9 @@ resigning and aborting, an opponent who leaves (`OPPONENT_LEAVES`) so a win
 or draw can be claimed, an opponent who offers a draw or a takeback at given
 plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`), and
 player chat: the player's lines echoed on the board stream as lila echoes
-them, and lines the opponent says at given plies (`OPPONENT_SAYS`). As
+them, and lines the opponent says at given plies (`OPPONENT_SAYS`; one at
+the ply whose move ends the game comes just before that move, as one said
+after it would never arrive). As
 lila's does, the board stream ends with the game's final state, and one
 opened on a finished game sends its `gameFull` and ends. A chat line lila's
 flood rule drops (security.Flood, per account across every chat: a sixth
@@ -2001,6 +2011,13 @@ stand-in dropping lines as lila's flood rule does, found no QML warning:
   the count can drop one; four start presets and three end presets reach it
   only in a game this short, or in quick games one after another. Good game,
   tapped as the card appeared, was held by its `TapGuard`, as designed.
+- With the backend's chat pace (720a72d), the same taps had Good game taken
+  as the fifth line and Well played refused before it was sent: its button
+  read "Not sent" with no check, and the stand-in never saw it. About eight seconds later Well played was
+  taken and showed its check.
+- With backend 428a48f, a `CLOCK=90+3` game opened as "Casual Blitz •
+  1.5 min + 3 sec/move", as Lichess writes it; the earlier passes below that
+  read "90 sec" were before it.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 

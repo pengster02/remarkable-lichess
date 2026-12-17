@@ -282,8 +282,14 @@ Rectangle {
     // The chat and game-action waits are each account's own, as the backend
     // keeps them (Lichess limits each user): another account signs in to
     // neither, and one back again, through a sign-out too, finds its own
-    // still counting. The move wait stays, as the backend keeps that one for
-    // the tablet.
+    // with the time it had left, less the time since as the clock shows it
+    // (a clock set back adds none). The backend sends neither again at a
+    // sign-in, so a reloaded screen learns an account's own wait from its
+    // next refusal. On a reload it replays the action wait before any
+    // sign-in, signed in or not: one replayed to a screen that has named no
+    // account is the account that signs in, unless a sign-in is asked for
+    // first, as the account that met it is gone. The move wait stays, as the
+    // backend keeps that one for the tablet.
     property string gameWaitsAccount: ""
     property var accountGameWaits: ({})
 
@@ -294,19 +300,35 @@ Rectangle {
             var kept = root.accountGameWaits
             var waits = [chatCooldown, gameActionCooldown]
             kept[root.gameWaitsAccount] = waits.map(function(wait) {
-                return wait.running ? {retryAt: wait.retryAt, unavailable: wait.unavailable} : null
+                var now = wait.wallClock()
+                // No more than the time awake it has left: its deadline reads
+                // late on a clock set back since it was read.
+                var left = Math.min(wait.retryAt - now, wait.longestLeft())
+                return wait.running && left > 0 ? {left: left, savedAt: now, unavailable: wait.unavailable} : null
             })
             var restored = kept[account] || []
             delete kept[account]
             root.accountGameWaits = kept
             waits.forEach(function(wait, index) {
                 var held = restored[index]
-                var retryAt = held && held.retryAt > wait.wallClock() ? held.retryAt : 0
-                wait.retryAt = retryAt
-                wait.unavailable = retryAt > 0 && held.unavailable === true
+                var now = wait.wallClock()
+                var left = held ? held.left - Math.max(0, now - held.savedAt) : 0
+                // Written at once, so a wait that goes on is never seen ending.
+                wait.retryAt = left > 0 ? now + left : 0
+                wait.unavailable = left > 0 && held.unavailable === true
             })
         }
         root.gameWaitsAccount = account
+    }
+
+    // A sign-in asked for before this screen named any account: the waits
+    // the backend replayed are an account's that is gone, not the next one's.
+    function dropUnownedGameWaits() {
+        if (root.gameWaitsAccount !== "") return
+        ;[chatCooldown, gameActionCooldown].forEach(function(wait) {
+            wait.retryAt = 0
+            wait.unavailable = false
+        })
     }
     // One timer covers both formats across navigation. Per-dialog timers miss
     // other entry points, while disabling all lookups would block the archive list.
@@ -1266,6 +1288,7 @@ Rectangle {
     }
 
     function requireAuthentication() {
+        root.dropUnownedGameWaits()
         pgnExport.reset()
         homeReadState.reset()
         // New game remembers its last setup, including a challenged username;

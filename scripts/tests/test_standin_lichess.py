@@ -370,6 +370,21 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual((full["type"], full["state"]["status"]), ("gameFull", "resign"))
         self.assertEqual(again.read().strip(), b"")
 
+    def test_a_line_at_the_ply_opps_move_ends_the_game_arrives_before_it(self):
+        # Opp mates with its second move and says "gg" at that ply: the line
+        # comes just before the final state, as the stream ends with it.
+        self.start(OPPONENT_MOVES="e7e5,d8h4", OPPONENT_SAYS="4:gg")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        self.request("POST", "/api/board/game/StandIn1/move/f2f3")
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/move/g2g4")
+        said = self.read_until(stream, lambda line: line.get("type") == "chatLine")
+        self.assertEqual(said, {"type": "chatLine", "room": "player", "username": "Opp", "text": "gg"})
+        ended = json.loads(stream.readline())
+        self.assertEqual((ended["status"], ended["winner"], len(ended["moves"].split())), ("mate", "black", 4))
+        self.assertEqual(stream.read().strip(), b"", "the stream ends with the game")
+
     def test_chat_lines_fail_as_moves_do(self):
         self.start(CHAT_FAILS="429,drop,lost")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
