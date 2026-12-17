@@ -17,7 +17,8 @@ except ImportError:
     chess = None
 
 SCRIPT = Path(__file__).resolve().parent.parent / "standin-lichess.py"
-WAIT = 5
+# Long enough for a loaded machine; a passing test never waits it out.
+WAIT = 15
 
 
 def load_standin():
@@ -696,9 +697,15 @@ class StandinLichessTest(unittest.TestCase):
         self.start(CLOCK="2+1")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
         self.assertEqual(json.loads(stream.readline())["state"]["wtime"], 1_800)
+        # White thinks 300 ms over the first move: lila charges nothing and
+        # adds no increment before ply 2. The ply-2 frame is sent as White's
+        # clock starts, so a loaded machine may take a few ms off White.
+        time.sleep(0.3)
         self.request("POST", "/api/board/game/StandIn1/move/e2e4")
         state = self.read_until(stream, self.played(2))
-        self.assertEqual((state["wtime"], state["btime"]), (1_800, 1_800), "lila starts the clocks at ply 2")
+        self.assertEqual(state["btime"], 1_800, "lila starts the clocks at ply 2")
+        self.assertGreater(state["wtime"], 1_700, "lila starts the clocks at ply 2")
+        self.assertLessEqual(state["wtime"], 1_800)
         time.sleep(0.3)
         self.request("POST", "/api/board/game/StandIn1/move/d2d4")
         state = self.read_until(stream, self.played(3))

@@ -1075,11 +1075,12 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"})
 
     def stream(self, path, first=None):
+        """Streams PATH's lines, FIRST (or what it returns) first. The
+        headers, the stream's place among those pushed to and its first
+        line all go under the game's lock, so a client that acts as soon
+        as the headers come (a move that ends the game, say) misses nothing:
+        the stream is pushed to from before its headers."""
         game = self.game
-        self.send_response(200)
-        self.send_header("content-type", "application/x-ndjson")
-        self.send_header("transfer-encoding", "chunked")
-        self.end_headers()
         gone = threading.Event()
         # Set when the game ends a board stream; wakes the loop below as an
         # app hanging up does.
@@ -1095,6 +1096,10 @@ class Handler(BaseHTTPRequestHandler):
                 wake.set()
 
         with game.lock:
+            self.send_response(200)
+            self.send_header("content-type", "application/x-ndjson")
+            self.send_header("transfer-encoding", "chunked")
+            self.end_headers()
             game.streams[path].append(write)
             if path == BOARD_STREAM:
                 game.board_ends[write] = lambda: (ended.set(), wake.set())
@@ -1339,17 +1344,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.stream(EVENT_STREAM, lambda: game.incoming and {
                 "type": "challenge", "challenge": game.incoming, "compat": {"bot": False, "board": True}})
         if key == f"GET /api/board/game/stream/{game.id}":
-            with game.lock:
-                first = game.game_full()
-            return self.stream(BOARD_STREAM, first)
+            return self.stream(BOARD_STREAM, game.game_full)
         if key == f"GET /api/board/game/{game.id}/chat":
             # lila's PlayApi chat read: the player room's visible lines.
             with game.lock:
                 return self.reply(200, list(game.chat_log))
         if key == f"GET /api/stream/game/{game.id}":
-            with game.lock:
-                first = game.public_game()
-            return self.stream(PUBLIC_STREAM, first)
+            return self.stream(PUBLIC_STREAM, game.public_game)
         if self.command == "GET" and path.lower() == "/api/games/user/me":
             with game.lock:
                 return self.reply_lines(game.history(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)))
