@@ -71,10 +71,12 @@ fn main() {
             a_start_in_seconds_reaches_lichess_in_its_own_units,
             a_chat_limit_holds_the_presets_until_it_runs,
             a_computer_game_whose_answer_was_lost_is_found,
+            a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
             a_move_slept_on_is_settled_at_the_wake,
+            a_move_the_gateway_timed_out_is_settled_when_shown,
             a_challenge_canceled_quietly_is_noticed,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
@@ -2229,6 +2231,50 @@ fn a_computer_game_whose_answer_was_lost_is_found() {
     assert_eq!(replies.into_iter().find(failed).unwrap()["message"],
         "Lichess didn't answer. The seek may be posted; a game it pairs shows on Home.");
     drop((frontend, lichess));
+}
+
+/// A computer game request is left while Lichess is slow, and the player
+/// asks again at once. The first answer is lost (a 504) after the second
+/// game started: the first request's search does not take the second
+/// game, announced after the second was sent, and so does not abort it.
+#[cfg(feature = "test-endpoint")]
+fn a_left_computer_request_leaves_the_next_game_alone() {
+    const AI: &str = "POST /api/challenge/ai";
+    const ABORT: &str = "POST /api/board/game/next0001/abort";
+    let (lichess, mut frontend) = signed_in("left-computer-request");
+    lichess.route(AI, 201, json!({"id": "next0001", "variant": {"key": "standard"}}));
+    lichess.route(ABORT, 200, json!({"ok": true}));
+    lichess.hold_next(AI);
+    let ask = |frontend: &mut Frontend, request_id: u32| frontend.send(json!({
+        "type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": request_id,
+    }));
+    ask(&mut frontend, 9340);
+    lichess.wait_for_request(AI);
+    frontend.send(json!({"type": "CancelMatch", "request_id": 9340}));
+    ask(&mut frontend, 9341);
+    let created = |reply: &Value| reply["type"] == "ComputerGameCreated" && reply["request_id"] == 9341;
+    let replies = frontend.read_until("the second game", |replies| replies.iter().any(created));
+    assert_eq!(replies.into_iter().find(created).unwrap()["game_id"], "next0001");
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "next0001", "gameId": "next0001", "fullId": "next0001abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "ai", "speed": "rapid", "rated": false, "status": {"id": 20, "name": "started"},
+        "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": null, "username": "A.I. level 4", "ai": 4},
+        "compat": {"bot": false, "board": true},
+    }}));
+    frontend.read_until("the second game announced", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameStarted" && reply["game_id"] == "next0001")
+    });
+    lichess.route_raw(AI, 504, "<html>504 Gateway Time-out</html>".into(), &[("content-type", "text/html")]);
+    lichess.release(AI);
+    // The first request's search runs its 5 seconds and finds nothing.
+    let released = Instant::now();
+    while released.elapsed() < Duration::from_secs(7) && !lichess.requests().iter().any(|request| request == ABORT) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!lichess.requests().iter().any(|request| request == ABORT), "{:#?}", lichess.requests());
+    assert_eq!(lichess.requests().iter().filter(|request| *request == AI).count(), 2, "{:#?}", lichess.requests());
 }
 
 /// A game against Stockfish: created from New game, then a takeback goes
@@ -4849,6 +4895,42 @@ fn a_move_slept_on_is_settled_at_the_wake() {
     board.read(&mut frontend, "the move Lichess played", 1);
     assert_eq!(board.sans, ["e4"]);
     assert_eq!(lichess.requests().iter().filter(|request| *request == MOVE).count(), 1, "{:#?}", lichess.requests());
+}
+
+/// The proxy in front of lila answers a move 504, having stopped waiting
+/// for lila, which may still play it: the move is reported as one whose
+/// outcome is unknown and the board settles it when Lichess shows it. A 502
+/// (lila was not there to take it) is a plain refusal.
+#[cfg(feature = "test-endpoint")]
+fn a_move_the_gateway_timed_out_is_settled_when_shown() {
+    const MOVE: &str = "POST /api/board/game/g1/move/e2e4";
+    let (lichess, mut frontend, mut board) = signed_in_board("gateway-move", &[], human());
+    let html = [("content-type", "text/html")];
+    lichess.route_raw(MOVE, 504, "<html>504 Gateway Time-out</html>".into(), &html);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e2", "to": "e4", "request_id": 1,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let answered = |id: u64| move |reply: &Value| reply["type"] == "MoveRejected" && reply["request_id"] == id;
+    let replies = frontend.read_until("the move the gateway lost", |replies| replies.iter().any(answered(1)));
+    let lost = replies.into_iter().find(answered(1)).unwrap();
+    assert_eq!((&lost["outcome_unknown"], &lost["reason"]), (&json!(true), &json!("Lichess didn't answer in time. Try again.")), "{lost}");
+    lichess.push(GAME, game_state(&["e2e4"], "started", None));
+    board.read(&mut frontend, "the move Lichess played", 1);
+    assert_eq!(board.sans, ["e4"]);
+    assert_eq!(lichess.requests().iter().filter(|request| *request == MOVE).count(), 1, "{:#?}", lichess.requests());
+
+    lichess.push(GAME, game_state(&["e2e4", "d7d5"], "started", None));
+    board.read(&mut frontend, "the opponent's reply", 2);
+    lichess.route_raw("POST /api/board/game/g1/move/e4d5", 502, "<html>502 Bad Gateway</html>".into(), &html);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e4", "to": "d5", "request_id": 2,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let replies = frontend.read_until("the move lila never took", |replies| replies.iter().any(answered(2)));
+    let refused = replies.into_iter().find(answered(2)).unwrap();
+    assert_eq!((refused.get("outcome_unknown"), &refused["reason"]),
+        (None, &json!("Lichess is having trouble. Try again shortly.")), "{refused}");
 }
 
 /// Lichess cancels a sent challenge in its store without a word on the

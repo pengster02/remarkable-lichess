@@ -1005,6 +1005,11 @@ struct ChallengeList {
     // the level and when (boot clock), newest last: a computer game whose
     // creation answer was lost is found among them (lost_computer_game).
     computer_starts: VecDeque<(String, u8, Instant)>,
+    // When each recent computer game request was sent, newest last: a
+    // request left before its answer was lost can still be searching when
+    // the next one starts, and a game announced after the next one was
+    // sent may be that one's.
+    computer_requests: VecDeque<Instant>,
 }
 
 /// How many announced computer games are kept for a lost creation answer.
@@ -1159,9 +1164,20 @@ impl ChallengeList {
         self.computer_starts.push_back((id.to_owned(), level, at));
     }
 
-    /// Takes a computer game at `level` first announced at or after `since`.
+    fn note_computer_request(&mut self, at: Instant) {
+        if self.computer_requests.len() >= KEPT_COMPUTER_STARTS {
+            self.computer_requests.pop_front();
+        }
+        self.computer_requests.push_back(at);
+    }
+
+    /// Takes a computer game at `level` first announced at or after `since`,
+    /// the request's sending, and before the next request was sent.
     fn take_computer_start(&mut self, level: u8, since: Instant) -> Option<String> {
-        let index = self.computer_starts.iter().position(|(_, at_level, at)| *at_level == level && *at >= since)?;
+        let until = self.computer_requests.iter().copied().filter(|sent| *sent > since).min();
+        let index = self.computer_starts.iter().position(|(_, at_level, at)| {
+            *at_level == level && *at >= since && until.is_none_or(|until| *at < until)
+        })?;
         self.computer_starts.remove(index).map(|(id, _, _)| id)
     }
 
@@ -5998,6 +6014,28 @@ mod challenge_list_tests {
         serde_json::from_value(serde_json::json!({"in": rows, "out": []}))
     }
 
+    // A request left before its lost answer may still be searching when the
+    // next starts: a game announced after the next was sent may be the
+    // next one's, and is left for it.
+    #[test]
+    fn a_lost_computer_game_is_looked_for_before_the_next_request_only() {
+        use std::time::Duration;
+        let mut list = ChallengeList::default();
+        let first = crate::boot_clock::now();
+        let second = first + Duration::from_secs(2);
+        list.note_computer_request(first);
+        list.note_computer_request(second);
+        list.note_computer_start("before01", 3, first - Duration::from_millis(1));
+        list.note_computer_start("next0001", 3, second);
+        assert_eq!(list.take_computer_start(3, first), None, "the older game predates it; the newer may be the next's");
+        list.note_computer_start("mine0001", 3, first + Duration::from_secs(1));
+        list.note_computer_start("level401", 4, first + Duration::from_secs(1));
+        assert_eq!(list.take_computer_start(3, first).as_deref(), Some("mine0001"));
+        assert_eq!(list.take_computer_start(3, first), None, "taken once");
+        // The next request's own search, with none sent after it, takes its game.
+        assert_eq!(list.take_computer_start(3, second).as_deref(), Some("next0001"));
+    }
+
     #[test]
     fn a_lost_challenge_is_kept_for_as_long_as_lichess_keeps_it() {
         let mut list = ChallengeList::default();
@@ -8274,6 +8312,9 @@ async fn run_match_request(
     // Before the creation POST: a computer game announced since may be one
     // it made whose answer was lost.
     let sent_at = crate::boot_clock::now();
+    if let (MatchKind::Computer { .. }, Some(list)) = (&request.kind, &challenge_list) {
+        list.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).note_computer_request(sent_at);
+    }
     let limit_seconds = request.clock_limit_seconds();
     let clock = request.clock();
     let chess960 = request.chess960();
