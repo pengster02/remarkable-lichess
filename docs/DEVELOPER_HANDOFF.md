@@ -1770,10 +1770,18 @@ or draw can be claimed, an opponent who offers a draw or a takeback at given
 plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`), and
 player chat: the player's lines echoed on the board stream as lila echoes
 them, and lines the opponent says at given plies (`OPPONENT_SAYS`).
+With `NO_GAME` it starts with no game, and New game makes one:
+- A real-time seek is held open and paired after `PAIR_AFTER` seconds (2 by
+  default) unless withdrawn.
+- A correspondence seek is only posted.
+- A game against the computer starts at once, and a takeback there goes
+  back at once, as lila's does.
+- A challenge is listed, then accepted or declined as `CHALLENGE_ANSWER`
+  says; the accepted game takes the challenge's ID, as on lila.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
-game actions and chat lines treated the same way (`ACTION_FAILS`,
-`CHAT_FAILS`), and a board stream cut
+game actions, chat lines and New game's requests treated the same way
+(`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`), and a board stream cut
 once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
 tablet packaging.
@@ -1867,6 +1875,29 @@ found no QML warning:
   caption now takes a second line. A Hello tapped again just after that
   429 went to Lichess: the backend holds moves and game actions for
   Lichess's minute after a 429, and chat not yet.
+
+A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
+
+- Find an opponent showed "Waiting for an opponent… 10+0 Rapid · Casual ·
+  Random color", and the board opened on the pairing. Cancel sent the
+  seek's withdrawal, the form came back, and no game started.
+- A computer game at level 5 opened against "Stockfish level 5". Game
+  actions offered Take back move with no draw offer, and the takeback went
+  straight back to the start.
+- A challenge showed "Challenge sent, waiting for a reply…", then opened the
+  board on the challenge's ID once accepted. A declined one brought the form
+  back with Lichess's reason. A withdrawn one sent its cancel, and nothing
+  started.
+- A correspondence seek left Home saying it was posted for 3 days a move,
+  with Dismiss.
+- With `CREATE_FAILS`, a seek answered 429 read "Lichess is limiting seeks
+  and computer games. Try again shortly." A challenge hung up on read "The
+  connection to Lichess failed. Try again." A computer game hung up on but
+  started read the same, and New game stayed on its form while Lichess
+  started the game a second later: trying again would start a second one.
+  Neither message tells New game that the answer was lost, nor GameStarted
+  that its game is against the computer, so the frontend cannot pair them
+  yet.
 
 A test-endpoint backend drops a departure notice that is not refreshed
 within 4 s. A stand-in that resends at lila's 5 s tick therefore shows each
