@@ -3131,6 +3131,7 @@ Rectangle {
             width: parent.width
             actionText: "Abort"
             confirmText: "Confirm abort"
+            finalConfirmText: "Tap again to abort"
             cancelText: "Keep playing"
             busyText: "Aborting…"
             busy: boardScreen.pendingGameAction === "Abort"
@@ -3326,6 +3327,7 @@ Rectangle {
             width: parent.width
             actionText: "Resign"
             confirmText: "Confirm resignation"
+            finalConfirmText: "Tap again to resign"
             cancelText: "Keep playing"
             busyText: "Resigning…"
             busy: boardScreen.pendingGameAction === "Resign"
