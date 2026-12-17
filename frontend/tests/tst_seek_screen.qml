@@ -128,6 +128,36 @@ TestCase {
         verify(!findChild(minutes, "textFieldPlaceholder").visible)
     }
 
+    // The clock's two fields take typing, unlike days; one left empty steps
+    // up from the first start and has nothing below it.
+    function test_clockFieldsTakeTypingAndAnEmptyOneStepsFromTheStart() {
+        findChild(seek, "timeControlCustom").clicked()
+        verify(waitForRendering(seek))
+        var done = findChild(seek, "timeKeyboardDoneButton")
+        ;["minutesField", "incrementField"].forEach(function(name) {
+            var field = findChild(seek, name)
+            verify(!field.readOnly, name)
+            mouseClick(field, field.width / 2, field.height / 2)
+            verify(field.activeFocus, name)
+            verify(seek.keyboardActive, name)
+            done.clicked()
+            verify(!field.activeFocus, name)
+        })
+        var minutes = findChild(seek, "minutesField")
+        var fewer = findChild(seek, "minutesFieldDecrease")
+        var more = findChild(seek, "minutesFieldIncrease")
+        minutes.text = ""
+        verify(!fewer.enabled)
+        verify(more.enabled)
+        more.clicked()
+        compare(minutes.text, "¼")
+        var increment = findChild(seek, "incrementField")
+        increment.text = ""
+        verify(!findChild(seek, "incrementFieldDecrease").enabled)
+        findChild(seek, "incrementFieldIncrease").clicked()
+        compare(increment.text, "1")
+    }
+
     function test_pageNavigationDismissesTheKeyboard() {
         seek.selectMode("challenge")
         var username = findChild(seek, "usernameField")
