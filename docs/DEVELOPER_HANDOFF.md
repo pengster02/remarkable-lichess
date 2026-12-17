@@ -2071,6 +2071,13 @@ no QML warning:
   never appeared. Since the reads start after the stream's own last lines,
   the card read "Opp: gg" when looked at 15 and 19 s after the move, and
   "Opp: anyone?" at 35 s, with no QML warning.
+- Open: a board opened mid-game, after the app restarted while the game
+  went on (`REPLY_AFTER=2 OPPONENT_RESIGNS=3 "OPPONENT_SAYS=2:hello
+  there"`), showed no line until the end, as its fresh stream had none.
+  Then the card read "Opp: hello there", said before the restart: with no
+  line from the stream to start after, the first read counts every line
+  as new. Reported to the backend. With the board open throughout, the
+  stream's own "hello there" was not shown again.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
