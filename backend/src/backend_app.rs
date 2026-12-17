@@ -2755,6 +2755,9 @@ impl LichessBackend {
                 return;
             }
         };
+        // The code's five minutes run from when it is shown, on the boot
+        // clock: a sleep before the wait below begins counts too.
+        let expires_at = crate::boot_clock::now() + oauth::LOGIN_TIMEOUT;
         self.send(
             replier,
             &BackendMessage::LoginChallenge {
@@ -2774,7 +2777,7 @@ impl LichessBackend {
             let refused = |error: anyhow::Error| RetryWait::after_error(&error)
                 .map(SignInError::CredentialCoolingDown)
                 .unwrap_or_else(|| SignInError::Qr(error.to_string()));
-            let code = match crate::wake_timer::timeout(oauth::LOGIN_TIMEOUT, pending.wait_for_code()).await {
+            let code = match timeout_at(expires_at, pending.wait_for_code()).await {
                 Ok(Ok(code)) => code,
                 Ok(Err(error)) => return Err(refused(error)),
                 Err(_) => return Err(SignInError::Qr("The sign-in code expired. Start again.".into())),
@@ -7873,23 +7876,32 @@ async fn next_stream_line(
 /// `wake_timer::timeout` until a boot-clock `deadline`. The wake timer counts
 /// from when its first poll arms it, so the clock is read again after that
 /// poll: a sleep between the reading the wait came from and the arming
-/// counts toward neither, and would otherwise leave the whole wait to run
-/// again after the wake.
+/// would count toward neither, and the timer is armed again for what is
+/// left.
 async fn timeout_at<F: std::future::Future>(
     deadline: Instant,
     future: F,
 ) -> Result<F::Output, crate::wake_timer::TimedOut> {
     use std::future::Future as _;
     use std::task::Poll;
-    let wait = deadline.saturating_duration_since(crate::boot_clock::now());
-    let mut armed = std::pin::pin!(crate::wake_timer::timeout(wait, future));
-    if let Poll::Ready(result) = std::future::poll_fn(|cx| Poll::Ready(armed.as_mut().poll(cx))).await {
-        return result;
+    // More than the boot clock's reading can run ahead, less than a sleep
+    // worth arming again for.
+    const ARMING_SLACK: Duration = Duration::from_millis(100);
+    let mut future = std::pin::pin!(future);
+    loop {
+        let wait = deadline.saturating_duration_since(crate::boot_clock::now());
+        let mut armed = std::pin::pin!(crate::wake_timer::timeout(wait, future.as_mut()));
+        if let Poll::Ready(result) = std::future::poll_fn(|cx| Poll::Ready(armed.as_mut().poll(cx))).await {
+            return result;
+        }
+        let left = deadline.saturating_duration_since(crate::boot_clock::now());
+        if left.is_zero() {
+            return Err(crate::wake_timer::TimedOut);
+        }
+        if wait.saturating_sub(left) < ARMING_SLACK {
+            return armed.await;
+        }
     }
-    if crate::boot_clock::now() >= deadline {
-        return Err(crate::wake_timer::TimedOut);
-    }
-    armed.await
 }
 
 /// Waits for a line until `idle_timeout` after `last_line`, a boot-clock
@@ -8865,6 +8877,41 @@ async fn announce_game_reconnect(
         wait_reason: wait.map(|(_, reason)| reason),
         finish,
     });
+}
+
+#[cfg(all(test, feature = "test-endpoint"))]
+mod timeout_at_tests {
+    use super::timeout_at;
+    use crate::wake_timer::TimedOut;
+    use std::task::Poll;
+    use std::time::Duration;
+
+    // The inner future is polled before the wake timer takes its reading,
+    // so a sleep in its first poll lands while the wait is being armed.
+    #[tokio::test]
+    async fn a_sleep_while_the_wait_is_armed_counts_toward_its_deadline() {
+        let deadline = crate::boot_clock::now() + Duration::from_secs(300);
+        let mut slept = false;
+        let reading = std::future::poll_fn(|_| {
+            if !std::mem::replace(&mut slept, true) {
+                crate::boot_clock::simulate_sleep(Duration::from_secs(200));
+            }
+            Poll::<()>::Pending
+        });
+        let next_sleep = async {
+            tokio::task::yield_now().await;
+            crate::boot_clock::simulate_sleep(Duration::from_secs(101));
+            std::future::pending::<()>().await;
+        };
+        let ended = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                biased;
+                ended = timeout_at(deadline, reading) => ended,
+                () = next_sleep => unreachable!(),
+            }
+        });
+        assert_eq!(ended.await, Ok(Err(TimedOut)), "the 200 s and 101 s together pass the 300 s");
+    }
 }
 
 #[cfg(test)]
