@@ -98,16 +98,21 @@ Faults, to see how the app takes them:
   a client. "drop" hangs up on the move unanswered and does not play it;
   "lost" hangs up on it too, then plays it a second later, as when the
   answer is lost on the way back. Either way the app cannot tell from the
-  answer whether the move was played.
+  answer whether the move was played. "gateway" answers 504 in HTML, as the
+  proxy in front of lila does when it stops waiting, and plays the move a
+  second later all the same, as lila may.
 - ACTION_FAILS does the same to the player's first game actions besides
   moves (draw, takeback, abort, resign and claims), one entry each; a "lost"
-  one is carried out a second after the hang-up, if it still can be.
-- CHAT_FAILS does the same to the player's first chat lines; a "lost" one
-  is still echoed on the stream a second after the hang-up.
+  or "gateway" one is carried out a second after the hang-up or 504, if it
+  still can be.
+- CHAT_FAILS does the same to the player's first chat lines; a "lost" or
+  "gateway" one is still echoed on the stream a second after the hang-up
+  or 504.
 - CREATE_FAILS does the same to New game's first requests under NO_GAME
-  (seeks, challenges and computer games). A "lost" seek or computer game
-  starts the game a second after the hang-up; a lost challenge is still
-  listed as sent, and answered as CHALLENGE_ANSWER says after PAIR_AFTER.
+  (seeks, challenges and computer games). A "lost" or "gateway" seek or
+  computer game starts the game a second after the hang-up or 504; such a
+  challenge is still listed as sent, and answered as CHALLENGE_ANSWER says
+  after PAIR_AFTER.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -185,13 +190,13 @@ def env_float(name, default):
 
 
 def failures(environ, name):
-    """Reads a MOVE_FAILS-style list: HTTP statuses, drop or lost."""
+    """Reads a MOVE_FAILS-style list: HTTP statuses, drop, lost or gateway."""
     found = []
     for failure in (environ.get(name) or "").split(","):
         failure = failure.strip()
         if failure:
-            if failure not in ("drop", "lost") and not failure.isdigit():
-                raise ValueError(f"{name}: {failure} is neither a status nor drop or lost")
+            if failure not in ("drop", "lost", "gateway") and not failure.isdigit():
+                raise ValueError(f"{name}: {failure} is neither a status nor drop, lost or gateway")
             found.append(int(failure) if failure.isdigit() else failure)
     return found
 
@@ -701,6 +706,16 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.connection.shutdown(socket.SHUT_RDWR)
 
+    def gateway_timeout(self):
+        """The proxy in front of lila stops waiting and answers 504 in HTML;
+        lila may take the request all the same."""
+        data = b"<html><head><title>504 Gateway Time-out</title></head></html>\n"
+        self.send_response(504)
+        self.send_header("content-type", "text/html")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def fail(self, failure, what, late):
         """Answers with a MOVE_FAILS, ACTION_FAILS or CHAT_FAILS entry; late
         carries out a lost one."""
@@ -709,6 +724,10 @@ class Handler(BaseHTTPRequestHandler):
             if failure == "lost":
                 threading.Timer(LOST_AFTER, late).start()
             return self.hang_up()
+        if failure == "gateway":
+            print(f"{what} answered 504 by the gateway, carried out later", flush=True)
+            threading.Timer(LOST_AFTER, late).start()
+            return self.gateway_timeout()
         print(f"{what} answered {failure}", flush=True)
         return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"})
 
@@ -843,7 +862,7 @@ class Handler(BaseHTTPRequestHandler):
         if user == "open":
             return not self.reply(404, {"error": "Not found"})
         failure = game.create_failures.pop(0) if game.create_failures else None
-        if failure is not None and failure != "lost":
+        if failure is not None and failure not in ("lost", "gateway"):
             return not self.fail(failure, "challenge", lambda: None)
         with game.lock:
             challenge = game.challenge(user, form)
@@ -869,10 +888,14 @@ class Handler(BaseHTTPRequestHandler):
                     challenge, status="declined", declineReason="I'm not accepting challenges at the moment.",
                     declineReasonKey="generic")})
             return [{"done": "declined"}]
-        if failure == "lost":
+        if failure in ("lost", "gateway"):
             # Lichess holds the challenge; only its answer to the app is lost.
-            print("challenge hung up on unanswered", flush=True)
             threading.Timer(game.pair_after, lambda: challenge["id"] in game.withdrawn or answer(False)).start()
+            if failure == "gateway":
+                print("challenge answered 504 by the gateway", flush=True)
+                self.gateway_timeout()
+                return True
+            print("challenge hung up on unanswered", flush=True)
             self.hang_up()
             return True
         return not self.hold(challenge, lambda: challenge["id"] in game.withdrawn, answer, drop)

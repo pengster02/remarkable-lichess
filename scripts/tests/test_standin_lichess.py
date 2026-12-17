@@ -251,6 +251,33 @@ class StandinLichessTest(unittest.TestCase):
         self.read_until(stream, self.played(2))
         self.assertEqual(self.game.moves[0], "e2e4", "a lost move is played, though unanswered")
 
+    def test_a_gateway_timeout_answers_504_and_plays_the_move_later(self):
+        self.start(MOVE_FAILS="gateway", ACTION_FAILS="gateway")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        request = urllib.request.Request(self.base + "/api/board/game/StandIn1/move/e2e4", data=b"", method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as answered:
+            urllib.request.urlopen(request, timeout=WAIT)
+        self.assertEqual(answered.exception.code, 504)
+        self.assertIn(b"504 Gateway Time-out", answered.exception.read(), "the proxy's HTML, not lila's JSON")
+        self.assertEqual(self.game.moves, [], "played only after the 504")
+        self.read_until(stream, self.played(2))
+        self.assertEqual(self.game.moves[0], "e2e4", "lila took the move the gateway gave up on")
+        request = urllib.request.Request(self.base + "/api/board/game/StandIn1/resign", data=b"", method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as answered:
+            urllib.request.urlopen(request, timeout=WAIT)
+        self.assertEqual(answered.exception.code, 504)
+        self.assertEqual(self.read_until(stream, lambda line: line.get("status") != "started")["status"], "resign")
+
+        self.start(NO_GAME="1", CREATE_FAILS="gateway", PAIR_AFTER="0.1")
+        events = self.open_stream("/api/stream/event")
+        request = urllib.request.Request(self.base + "/api/challenge/Opp", data=b"clock.limit=300&clock.increment=0",
+                                         method="POST")
+        with self.assertRaises(urllib.error.HTTPError) as answered:
+            urllib.request.urlopen(request, timeout=WAIT)
+        self.assertEqual(answered.exception.code, 504)
+        self.read_until(events, lambda line: line.get("type") == "gameStart")
+
     def test_game_actions_fail_as_moves_do(self):
         self.start(ACTION_FAILS="429,lost")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

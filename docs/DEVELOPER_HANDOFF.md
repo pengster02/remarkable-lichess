@@ -1826,7 +1826,9 @@ it starts the game on its ID; declining logs the reason sent.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
 game actions, chat lines and New game's requests treated the same way
-(`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`), and a board stream cut
+(`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`; `gateway` answers 504 as the
+proxy in front of lila does, then carries the request out all the same),
+and a board stream cut
 once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
 tablet packaging.
@@ -2028,6 +2030,13 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   position (`180+2 from 7k/8/6Q1/…`) and, refused by the one-game stand-in,
   opened Challenge a friend at 3+2, Black, "Starts from the last game's
   position."
+- A gateway 504 (backend a8e1bb7; the stand-in's `gateway` fault answers
+  504 in HTML and carries the request out a second later): e4 read
+  "Checking whether e4 was played…", then showed once the stream had it,
+  and Opp answered. A plain 504 that nothing followed read "e4 wasn't
+  played. Lichess didn't answer in time. Try again." once the stream showed
+  the board without it, and e4 played again went through. A computer game
+  answered 504 showed "Starting game…" and opened on the game Lichess made.
 - Sign out took two taps ("Tap again to sign out"), revoked the token
   (`DELETE /api/token`, answered 204 as lila does) and opened the QR
   sign-in with the token file gone. Before the stand-in answered that
