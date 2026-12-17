@@ -148,7 +148,7 @@ const HTTP_ERROR_BODY_LIMIT: usize = 4 * 1024;
 const HTTP_ERROR_REASON_LIMIT: usize = 240;
 #[cfg(any(feature = "transport", test))]
 pub(crate) const TOO_MANY_DOWNLOADS_MESSAGE: &str =
-    "Lichess runs two game downloads at a time for an account, and two are running. Try again in a few seconds.";
+    "Lichess runs two game downloads at a time per account, and two are running. Try again shortly.";
 /// Long enough for an aborted load to end at Lichess too.
 #[cfg(feature = "transport")]
 pub(crate) const TOO_MANY_DOWNLOADS_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
