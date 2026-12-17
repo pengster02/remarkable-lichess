@@ -1838,7 +1838,9 @@ them, and lines the opponent says at given plies (`OPPONENT_SAYS`; one at
 the ply whose move ends the game comes just before that move, as one said
 after it would never arrive), and the player room's lines as lila keeps
 them for the backend's chat reads after the end, lines the opponent types
-then included (`OPPONENT_SAYS_AFTER`). As
+then included (`OPPONENT_SAYS_AFTER`), and lila's persistent system lines
+from `lichess` (a draw offered, declined or accepted, a takeback accepted:
+`Messenger.system`) on the stream and in those reads. As
 lila's does, the board stream ends with the game's final state, and one
 opened on a finished game sends its `gameFull` and ends. A chat line lila's
 flood rule drops (security.Flood, per account across every chat: a sixth
@@ -2046,6 +2048,11 @@ no QML warning:
   on the status band. Home, tapped about 12 s after the end, stopped the
   reads: none came after the one at 7 s, and "still there?", typed at 20 s,
   was never read.
+- With `OPPONENT_OFFERS=2:draw` and `OPPONENT_SAYS=2:Draw?`, the band read
+  "Draw offered" with Accept and Decline and no `lichess` line. Accepted,
+  the card read "Draw by agreement" and "Opp: Draw?", then "Opp: gg" after
+  the read; lila's "Black offers draw" and "Draw offer accepted" never
+  showed, from the stream or from the reads.
 - Open: with the board stream cut 0.3 s before Opp resigned
   (`REPLY_AFTER=8 DROP_STREAM_AFTER=12.3`), the backend learned the end
   from its reconnect a second later. "gg", typed 0.4 s after the end, was
