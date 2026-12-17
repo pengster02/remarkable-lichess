@@ -1755,9 +1755,10 @@ what else it plays as lila does: draw offers, takeback answers,
 resigning and aborting, an opponent who leaves (`OPPONENT_LEAVES`) so a win
 or draw can be claimed, an opponent who offers a draw or a takeback at given
 plies (`OPPONENT_OFFERS`), and game rules such as `noEarlyDraw` (`RULES`).
-It also fakes faults: moves Lichess refuses with a given status
-(`MOVE_FAILS`, such as `429,500`) and a board stream cut once a few seconds
-after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
+It also fakes faults: moves Lichess refuses with a given status, or hangs
+up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
+and a board stream cut once a few seconds after it opens
+(`DROP_STREAM_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
 tablet packaging.
 
@@ -1806,10 +1807,16 @@ QML warning:
   "Lichess is limiting moves", and a move tried during the minute's wait
   was not sent. The next was refused as "Move rejected: Lichess is having
   trouble. Try again shortly.", with no wait, and the one after was played.
+- With `MOVE_FAILS=drop,lost`, the board said "Checking whether e4 was
+  played…" after each hang-up. The dropped move, never streamed, came back
+  after the board's 5 s wait as "e4 wasn't played. The connection to Lichess
+  failed. Try again." The lost one, streamed a second after the hang-up,
+  stayed played with no error, and the opponent's reply followed.
 - With `DROP_STREAM_AFTER`, the backend opened the board stream again at
-  once, whether the cut came before any move or just after the opponent's
-  reply. The board kept its moves and last-move marks, and later moves went
-  out and were answered.
+  once, whether the cut came before any move, just after the opponent's
+  reply, or while its draw offer stood. The board kept its moves and
+  last-move marks and the standing offer, and later moves went out and were
+  answered; a move over the offer declined it, as on lila.
 
 A test-endpoint backend drops a departure notice that is not refreshed
 within 4 s. A stand-in that resends at lila's 5 s tick therefore shows each

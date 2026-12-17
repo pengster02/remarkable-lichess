@@ -1,4 +1,5 @@
 import contextlib
+import http.client
 import importlib.util
 import io
 import json
@@ -231,6 +232,20 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.game.moves, [])
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/e2e4")[0], 200)
         self.read_until(stream, self.played(2))
+
+    def test_a_dropped_move_is_not_played_and_a_lost_one_is(self):
+        self.start(MOVE_FAILS="drop,lost")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        hung_up = (urllib.error.URLError, ConnectionError, http.client.HTTPException)
+        with self.assertRaises(hung_up):
+            self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertEqual(self.game.moves, [], "a dropped move is not played")
+        with self.assertRaises(hung_up):
+            self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertEqual(self.game.moves, [], "a lost move is played only after the hang-up")
+        self.read_until(stream, self.played(2))
+        self.assertEqual(self.game.moves[0], "e2e4", "a lost move is played, though unanswered")
 
     def test_the_board_stream_is_cut_once(self):
         self.start(DROP_STREAM_AFTER="0.3")

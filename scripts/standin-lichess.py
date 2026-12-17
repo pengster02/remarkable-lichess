@@ -42,9 +42,13 @@ As on Lichess:
   own offer.
 
 Faults, to see how the app takes them:
-- MOVE_FAILS (comma-separated HTTP statuses, such as "429,500") answers the
-  player's first legal moves with those statuses, one each, and plays none
-  of them. Lichess answers 429 when it limits a client.
+- MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
+  player's first legal moves, one entry each. An HTTP status answers the move
+  with that status and plays none of it; Lichess answers 429 when it limits
+  a client. "drop" hangs up on the move unanswered and does not play it;
+  "lost" hangs up on it too, then plays it a second later, as when the
+  answer is lost on the way back. Either way the app cannot tell from the
+  answer whether the move was played.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -81,6 +85,9 @@ ROUTES = {
 }
 # lila Game.rulePreventsDraw: noEarlyDraw holds until ply 60.
 EARLY_DRAW_PLIES = 60
+# How long after hanging up a "lost" move (MOVE_FAILS) is played: within the
+# 5 s the board waits for it on the stream.
+LOST_MOVE_AFTER = 1.0
 
 
 def env_float(name, default):
@@ -113,7 +120,13 @@ class Game:
                 if kind not in ("draw", "takeback"):
                     raise ValueError(f"OPPONENT_OFFERS: {kind} is neither draw nor takeback")
                 self.offers[int(ply)] = kind
-        self.move_failures = [int(code) for code in (environ.get("MOVE_FAILS") or "").split(",") if code.strip()]
+        self.move_failures = []
+        for failure in (environ.get("MOVE_FAILS") or "").split(","):
+            failure = failure.strip()
+            if failure:
+                if failure not in ("drop", "lost") and not failure.isdigit():
+                    raise ValueError(f"MOVE_FAILS: {failure} is neither a status nor drop or lost")
+                self.move_failures.append(int(failure) if failure.isdigit() else failure)
         drop = environ.get("DROP_STREAM_AFTER")
         self.drop_after = float(drop) if drop else None
         self.streams = {EVENT_STREAM: [], BOARD_STREAM: [], PUBLIC_STREAM: []}
@@ -188,6 +201,25 @@ class Game:
             self.finish("mate", "white" if self.board.turn == chess.BLACK else "black")
         elif self.board.is_game_over(claim_draw=False):
             self.finish("stalemate" if self.board.is_stalemate() else "draw")
+
+    def play(self, move):
+        """Plays the player's move (lock held); returns what follows it."""
+        self.board.push(move)
+        self.moves.append(move.uci())
+        # A move declines what Opp offered.
+        self.flags["bdraw"] = self.flags["btakeback"] = False
+        self.finish_if_over()
+        return self.after_player_move if self.status == "started" else None
+
+    def play_late(self, move):
+        with self.lock:
+            if self.status != "started" or move not in self.board.legal_moves:
+                return
+            after = self.play(move)
+            self.push_state()
+        print(f"move {move.uci()} played, its answer lost", flush=True)
+        if after:
+            after()
 
     # The opponent.
     def after_player_move(self):
@@ -268,6 +300,11 @@ class Handler(BaseHTTPRequestHandler):
     def refuse(self, message="This action is not allowed"):
         return self.reply(400, {"error": message})
 
+    def hang_up(self):
+        """Closes the connection with no answer, as a dropped one ends."""
+        self.close_connection = True
+        self.connection.shutdown(socket.SHUT_RDWR)
+
     def stream(self, path, first=None):
         game = self.game
         self.send_response(200)
@@ -346,16 +383,16 @@ class Handler(BaseHTTPRequestHandler):
                     legal = False
                 if not legal:
                     return self.refuse("Not your turn, or game already over")
-                if game.move_failures:
-                    status = game.move_failures.pop(0)
-                    print(f"move {move.uci()} answered {status}", flush=True)
-                    return self.reply(status, {"error": "Too many requests" if status == 429 else "Server error"})
-                game.board.push(move)
-                game.moves.append(move.uci())
-                # A move declines what Opp offered.
-                game.flags["bdraw"] = game.flags["btakeback"] = False
-                game.finish_if_over()
-                after = game.after_player_move if game.status == "started" else None
+                failure = game.move_failures.pop(0) if game.move_failures else None
+                if failure in ("drop", "lost"):
+                    print(f"move {move.uci()} hung up on unanswered", flush=True)
+                    if failure == "lost":
+                        threading.Timer(LOST_MOVE_AFTER, game.play_late, (move,)).start()
+                    return self.hang_up()
+                if failure is not None:
+                    print(f"move {move.uci()} answered {failure}", flush=True)
+                    return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"})
+                after = game.play(move)
             elif command in ("draw/yes", "draw/true") and game.flags["bdraw"]:
                 game.finish("draw")
                 print("player accepts the draw", flush=True)
