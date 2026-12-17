@@ -223,7 +223,12 @@ TestCase {
             {tag: "notice that needs the smaller size", width: 654,
              text: "Lichess move submission is temporarily unavailable. Check the connection."},
             {tag: "premove notice", width: 600, fullSize: true,
-             text: "Premove canceled: e2–e4 is no longer legal."}
+             text: "Premove canceled: e2–e4 is no longer legal."},
+            // The backend holds a move while the account's own takeback
+            // stands and the game stream is down; 722 px is the status's
+            // width in the landscape panel, the narrowest it gets.
+            {tag: "move held for a takeback while reconnecting", width: 722 + theme.liveStatusMarkerSize + theme.spacingSmall + theme.spacingXs,
+             text: "Reconnecting · Move not sent: Wait for the board to show whether your takeback was accepted."}
         ]
     }
 

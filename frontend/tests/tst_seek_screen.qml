@@ -2063,7 +2063,10 @@ TestCase {
             {kind: "real time", text: "Lost the challenge connection. It is withdrawn once Lichess can be reached, "
                 + "unless the game started."},
             {kind: "correspondence", text: "Lost the connection. The challenge stays open on Lichess; Home lists it, "
-                + "where you can withdraw it."}
+                + "where you can withdraw it."},
+            // A token Lichess refuses challenge reads has no Home row.
+            {kind: "correspondence, challenges unreadable",
+             text: "Lost the connection. The challenge stays open on lichess.org, where you can withdraw it."}
         ]
         var areas = [{w: 954, h: 1600}, {w: 1404, h: 1776}, {w: 1620, h: 2064},
                      {w: 1696, h: 858}, {w: 1872, h: 1308}, {w: 2160, h: 1524}]
