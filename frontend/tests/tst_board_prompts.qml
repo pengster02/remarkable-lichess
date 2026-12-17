@@ -513,6 +513,29 @@ TestCase {
         verify(victory.enabled)
     }
 
+    // lila sends claimWinInSeconds with every departure, but the protocol
+    // leaves it optional: without it the board says only that the opponent
+    // left, and no number.
+    function test_aDepartureWithoutACountdownNamesNoNumber() {
+        var snapshot = state([start, afterE4], ["e4"], "black")
+        snapshot.game_stream_connected = true
+        endpoint.reply(snapshot)
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true})
+        compare(board.liveStatusText(), "Opponent left")
+        compare(board.gameActionsLabel(), "Opponent left")
+        board.showGameActions = true
+        var victory = findChild(board, "claimVictoryButton")
+        compare(victory.text, "Claim victory")
+        verify(!victory.enabled)
+        snapshot.opponent_departure = {claim_win_in_seconds: null}
+        endpoint.reply(snapshot)
+        compare(board.liveStatusText(), "Opponent left")
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true, claim_win_in_seconds: 9})
+        compare(board.liveStatusText(), "Opponent left · claim in ~9s")
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true, claim_win_in_seconds: 0})
+        compare(board.liveStatusText(), "Opponent left · you can claim victory")
+    }
+
     function test_threefoldClaimRelabelsTheSameDrawRequest() {
         var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         snapshot.position_id = 42

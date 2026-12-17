@@ -1446,9 +1446,12 @@ Rectangle {
         }
         // Waiting on a player who left is misleading; say what can happen next.
         if (boardScreen.opponentGone && boardScreen.turn !== boardScreen.yourColor) {
+            // lila always counts down, but the protocol leaves the count optional.
             return boardScreen.canClaimDeparture
                 ? "Opponent left · you can claim victory"
-                : "Opponent left · claim in ~" + boardScreen.claimWinInSeconds + "s"
+                : boardScreen.claimWinInSeconds > 0
+                ? "Opponent left · claim in ~" + boardScreen.claimWinInSeconds + "s"
+                : "Opponent left"
         }
         return boardScreen.turn === boardScreen.yourColor
             ? "Your move"
