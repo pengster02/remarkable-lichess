@@ -400,6 +400,8 @@ struct AfterGameChatRead {
     // Whether the stream was there from the start, so no line came before
     // it: one opened mid-game cannot tell earlier lines from new ones.
     from_start: bool,
+    // For a board opened mid-game, the chat as it opened, when read.
+    before_board: Option<Vec<BoardChatLine>>,
 }
 
 /// Shows the opponent's chat lines the game stream did not, as it closed at
@@ -414,6 +416,7 @@ async fn follow_after_game_chat(
 ) {
     let AfterGameChatRead {
         client, game_id, opponent_id, opponent_name, player_id, presets, credential_rejected, shown, from_start,
+        before_board,
     } = read;
     let mut seen: Option<Vec<BoardChatLine>> = None;
     let mut gaps = AFTER_GAME_CHAT_GAPS.into_iter();
@@ -422,12 +425,15 @@ async fn follow_after_game_chat(
             Ok(lines) => {
                 // The first read: what follows the stream's own lines, or all
                 // of it when the stream showed none from the start. With no
-                // line of the stream's there (lines deleted, or a board opened
-                // mid-game), nothing is taken as new.
+                // line of the stream's there, a board opened mid-game takes
+                // what followed its read as it opened; without that read (or
+                // with lines deleted), nothing is taken as new.
+                let after_open = || before_board.as_ref()
+                    .map_or(lines.len(), |before| lines.len() - new_chat_lines(before, &lines).len());
                 let new_from = match &seen {
                     Some(seen) => lines.len() - new_chat_lines(seen, &lines).len(),
                     None if shown.is_empty() && from_start => 0,
-                    None => after_stream_lines(&shown, &lines).unwrap_or(lines.len()),
+                    None => after_stream_lines(&shown, &lines).unwrap_or_else(after_open),
                 };
                 for (index, line) in lines.iter().enumerate() {
                     // The read names the author by user ID, the stream by name.
@@ -3706,11 +3712,14 @@ impl LichessBackend {
         if scope.review_id != review_id {
             return None;
         }
-        // Lines this tablet could not load again are not saved.
-        let reloadable = || encode_bounded_reply(&BackendMessage::ReviewVariations {
-            review_id, variations: variations.clone(), set_aside: true, kept_aside: true,
-        }).is_some();
-        if scope.archive_line.get().is_some() && scope.loaded_variations && !reloadable() {
+        // Lines this tablet could not load again are not saved, measured as
+        // they would be written; lines that cannot be written fail below.
+        let reloadable = |fens: &[String]| variations::normalized(fens, variations.clone()).map_or(true, |written| {
+            encode_bounded_reply(&BackendMessage::ReviewVariations {
+                review_id, variations: written, set_aside: true, kept_aside: true,
+            }).is_some()
+        });
+        if scope.archive_line.get().filter(|_| scope.loaded_variations).is_some_and(|line| !reloadable(&line.fens)) {
             return Some(BackendMessage::ReviewVariationsSaveFailed {
                 review_id, request_id, message: "Saved variations are full for this game.".into(), full: true,
             });
@@ -9108,6 +9117,11 @@ fn spawn_game_stream(
         let mut stream_chat: Vec<BoardChatLine> = Vec::new();
         // Whether the first snapshot was of a game not yet under way.
         let mut chat_from_start: Option<bool> = None;
+        // A board opened mid-game reads the chat once as it opens: what was
+        // said before it, so the read after the end can tell a line said as
+        // the game ended from one said before the board was there. Ends with
+        // this task, as the set aborts what it holds when dropped.
+        let mut chat_before_board: tokio::task::JoinSet<Option<Vec<BoardChatLine>>> = tokio::task::JoinSet::new();
         let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(5));
         let mut stream_finished = false;
         let mut awaiting_final_position = false;
@@ -9281,6 +9295,15 @@ fn spawn_game_stream(
                                             }
                                             s.give_time_refused = account.home_games.give_time_denied.load(Ordering::Relaxed);
                                             chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
+                                            if !is_over && s.has_player_chat() && chat_from_start == Some(false)
+                                                && chat_before_board.is_empty() {
+                                                let (client, game_id) = (client.clone(), game_id.clone());
+                                                chat_before_board.spawn(async move {
+                                                    client.game_chat(&game_id).await
+                                                        .inspect_err(|error| log::info!("game {game_id}'s chat unread as the board opened: {error}"))
+                                                        .ok()
+                                                });
+                                            }
                                             let fresh = !guard.as_ref().is_some_and(|session| session.game_id == s.game_id);
                                             if let Some(previous) = guard.as_mut().filter(|session| {
                                                 session.game_id == s.game_id
@@ -9470,10 +9493,13 @@ fn spawn_game_stream(
         drop((clock_probe, player_status_requests));
         let opponent = finished_opponent.and_then(|opponent| Some((opponent.id?, opponent.name)));
         if let Some((opponent_id, opponent_name)) = opponent.filter(|_| watched_live && chat_kind.load(Ordering::Relaxed)) {
+            // The read as the board opened has long answered by the end, or
+            // is given up within the request's own deadline.
+            let before_board = chat_before_board.join_next().await.and_then(Result::ok).flatten();
             let read = AfterGameChatRead {
                 client, game_id, opponent_id, opponent_name, player_id: account.player_id.clone(),
                 presets: account.chat_presets.clone(), credential_rejected: account.credential_rejected.clone(),
-                shown: stream_chat, from_start: chat_from_start.unwrap_or(false),
+                shown: stream_chat, from_start: chat_from_start.unwrap_or(false), before_board,
             };
             chat_after_end.start(follow_after_game_chat(read, replier, write_lock));
         }
@@ -11290,6 +11316,37 @@ mod review_variation_reply_tests {
         assert!(matches!(backend.save_variations_reply(7, 4, knight_shuffle(2)).unwrap(),
             BackendMessage::ReviewVariationsSaved { request_id: 4, .. }));
         super::TEST_REPLY_LIMIT.with(|limit| limit.set(None));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Lines are measured as they would be written: a check sent without
+    // its sign is written with it.
+    #[test]
+    fn lines_are_measured_as_they_would_be_written() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-review-written-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let backend = backend_with_review(&dir, true);
+        let mut lines = knight_shuffle(60);
+        let mut board = starting_position(START).unwrap();
+        let first = lines.positions[0].nodes.len() as u32;
+        for (index, san) in ["e4", "f6", "Qh5"].into_iter().enumerate() {
+            let parent = index.checked_sub(1).map(|_| first + index as u32 - 1);
+            let san = play_san(&mut board, san).unwrap();
+            lines.positions[0].nodes.push(VariationNode { parent, san, fen: fen_string(&board) });
+        }
+        assert_eq!(lines.positions[0].nodes.last().unwrap().san, "Qh5+");
+        assert!(matches!(backend.save_variations_reply(7, 1, lines.clone()).unwrap(),
+            BackendMessage::ReviewVariationsSaved { .. }));
+        // The largest reply these lines can take, flags and all.
+        let written = serde_json::to_string(&BackendMessage::ReviewVariations {
+            review_id: 7, variations: lines.clone(), set_aside: true, kept_aside: true,
+        }).unwrap();
+        let mut short = lines;
+        short.positions[0].nodes.last_mut().unwrap().san = "Qh5".into();
+        super::TEST_REPLY_LIMIT.with(|limit| limit.set(Some(written.len() - 1)));
+        let reply = backend.save_variations_reply(7, 2, short).unwrap();
+        super::TEST_REPLY_LIMIT.with(|limit| limit.set(None));
+        assert!(matches!(reply, BackendMessage::ReviewVariationsSaveFailed { request_id: 2, full: true, .. }), "{reply:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

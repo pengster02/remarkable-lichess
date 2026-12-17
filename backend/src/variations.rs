@@ -313,6 +313,13 @@ pub fn load(
     Ok(Loaded { variations, set_aside: false, kept_aside })
 }
 
+/// The variations as `save` would write them: moves in Lichess's notation and
+/// positions as this board writes them, which can be longer than sent.
+pub fn normalized(archive_fens: &[String], mut variations: ReviewVariations) -> io::Result<ReviewVariations> {
+    variations.normalize_against(archive_fens)?;
+    Ok(variations)
+}
+
 /// Saves this replay's variations; true when the previous ledger was set
 /// aside, unreadable or too full of other replays' roots to keep beside them.
 pub fn save(

@@ -75,6 +75,7 @@ fn main() {
             a_sixth_chat_line_waits_out_the_flood_window,
             the_opponents_chat_after_the_end_still_shows,
             a_board_opened_mid_game_does_not_show_old_chat_again,
+            a_board_opened_mid_game_shows_a_line_said_as_the_game_ended,
             a_computer_game_whose_answer_was_lost_is_found,
             a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
@@ -3316,25 +3317,62 @@ fn the_opponents_chat_after_the_end_still_shows() {
     drop((frontend, lichess));
 }
 
-/// A board opened mid-game has not seen the lines said before it: the first
-/// chat read after the end is taken as shown, and only lines after it are
-/// new, so the opponent's old greeting is not shown again.
+/// A board opened mid-game has not seen the lines said before it: without
+/// a read as it opened, the first chat read after the end is taken as
+/// shown, and only lines after it are new, so the opponent's old greeting is
+/// not shown again.
 #[cfg(feature = "test-endpoint")]
 fn a_board_opened_mid_game_does_not_show_old_chat_again() {
     const CHAT: &str = "GET /api/board/game/g1/chat";
     let opened = ["e2e4", "e7e5", "g1f3"];
     let (lichess, mut frontend, mut board) = signed_in_board("chat-mid-game", &opened, human());
+    // The read as the board opened went unanswered (no route yet).
+    lichess.wait_for_request(CHAT);
+    let reads = || lichess.requests().iter().filter(|request| *request == CHAT).count();
+    let before_end = reads();
     lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}]));
     let finished = ["e2e4", "e7e5", "g1f3", "b8c6"];
     lichess.push(GAME, game_state(&finished, "resign", Some("white")));
     board.read(&mut frontend, "the finished board", finished.len());
-    lichess.wait_for_request(CHAT);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while reads() == before_end {
+        assert!(Instant::now() < deadline, "no read after the end: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
     lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}, {"text": "Good game", "user": "opp"}]));
     let line = |reply: &Value| reply["type"] == "ChatLine";
     let replies = frontend.read_until("the line said after the end", |replies| replies.iter().any(line));
     let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert_eq!(lines[0]["text"], "Good game", "{lines:#?}");
+    drop((frontend, lichess));
+}
+
+/// A board opened mid-game reads the chat as it opens, so a line said as
+/// the game ended, already in the first read after the end, still shows,
+/// while the greeting said before the board opened does not.
+#[cfg(feature = "test-endpoint")]
+fn a_board_opened_mid_game_shows_a_line_said_as_the_game_ended() {
+    const CHAT: &str = "GET /api/board/game/g1/chat";
+    let (lichess, mut frontend) = signed_in_with("chat-mid-game-open", |lichess| {
+        lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}]));
+    });
+    let opened = ["e2e4", "e7e5", "g1f3"];
+    let mut board = resume(&lichess, &mut frontend, &opened, human());
+    lichess.wait_for_request(CHAT);
+    lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}, {"text": "gg", "user": "opp"}]));
+    let finished = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    lichess.push(GAME, game_state(&finished, "resign", Some("white")));
+    board.read(&mut frontend, "the finished board", finished.len());
+    let line = |reply: &Value| reply["type"] == "ChatLine";
+    let replies = frontend.read_until("the line said as the game ended", |replies| replies.iter().any(line));
+    let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert_eq!(lines[0]["text"], "gg", "{lines:#?}");
+    // One read as the board opened, then those after the end.
+    let settle = Instant::now() + Duration::from_millis(300);
+    let replies = frontend.read_until("no further line", |_| Instant::now() >= settle);
+    assert!(!replies.iter().any(line), "{replies:#?}");
     drop((frontend, lichess));
 }
 
