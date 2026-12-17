@@ -2821,11 +2821,37 @@ impl LichessBackend {
         });
         // An account signing back in finds its own challenge wait again.
         self.send_challenge_wait(replier);
-        // A new sign-in on a tablet with nothing chosen yet starts from the
-        // account's Lichess preferences rather than the tablet's defaults.
-        let seed = (request.method != SignInMethod::Saved && !self.settings_path.exists())
-            .then(|| self.my_id.clone()).flatten();
+        let seed = self.settings_seed(request.method);
         self.spawn_account_stream(replier.clone(), ratings, seed);
+    }
+
+    /// Where a new sign-in notes the account whose Lichess preferences are
+    /// still to become the tablet's settings.
+    fn settings_seed_path(&self) -> PathBuf {
+        self.settings_path.with_file_name("settings-seed")
+    }
+
+    /// The account whose preferences this sign-in seeds the settings from. A
+    /// new sign-in on a tablet with nothing chosen yet starts from them rather
+    /// than the tablet's defaults; a restart from the saved token before
+    /// Lichess answered the first read (a sign-in with the network down, the
+    /// battery out) still owes that seed. A tablet signed in long ago keeps the
+    /// defaults it has played with.
+    fn settings_seed(&self, method: SignInMethod) -> Option<String> {
+        let account_id = self.my_id.clone()?;
+        let marker = self.settings_seed_path();
+        if self.settings_path.exists() {
+            let _ = crate::storage::remove(&marker);
+            return None;
+        }
+        if method != SignInMethod::Saved {
+            if let Err(error) = crate::storage::replace(&marker, account_id.as_bytes()) {
+                log::warn!("could not note the settings still to seed: {error}");
+            }
+            return Some(account_id);
+        }
+        let owed = std::fs::read_to_string(&marker).is_ok_and(|noted| noted.trim() == account_id);
+        owed.then_some(account_id)
     }
 
     fn seed_settings(&self, replier: &BackendReplier<Self>, account_id: &str, prefs: &AccountPreferences) {
@@ -2833,7 +2859,11 @@ impl LichessBackend {
             return;
         }
         let settings = settings_from_account_preferences(prefs);
-        match crate::settings::seed(&self.settings_path, &settings) {
+        let seeded = crate::settings::seed(&self.settings_path, &settings);
+        if seeded.is_ok() {
+            let _ = crate::storage::remove(&self.settings_seed_path());
+        }
+        match seeded {
             Ok(true) => self.send(replier, &BackendMessage::SettingsState { request_id: None, from_lichess: true, settings }),
             Ok(false) => {}
             Err(error) => log::warn!("could not save the account's Lichess preferences: {error}"),
