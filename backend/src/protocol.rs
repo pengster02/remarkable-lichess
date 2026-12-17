@@ -239,6 +239,11 @@ pub enum FrontendMessage {
     AddTime { seconds: u32, request_id: Option<u32> },
     ClaimVictory { request_id: Option<u32> },
     ClaimDraw { request_id: Option<u32> },
+    /// Router scenarios only (test-endpoint builds, which refuse to build
+    /// with `production`): a suspend of this long, staged with
+    /// `boot_clock::simulate_sleep`. No other build parses it.
+    #[cfg(feature = "test-endpoint")]
+    SimulateSleep { milliseconds: u64 },
     // One of chat::START_PRESETS or chat::END_PRESETS, to the player room of
     // the open board's game. Any other text is refused before any request.
     // Answered by ChatSent or ChatFailed, keyed by game and text: each preset

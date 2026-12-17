@@ -139,7 +139,10 @@ On Linux, add the transport feature to also build and run the AppLoad router
 tests in `backend_app.rs` and `tests/appload_router.rs`, which plays the tablet
 over a real AppLoad socket. Plain `cargo test` skips both. The test-only
 `test-endpoint` feature adds signed-in scenarios against a local mock of
-lichess.org and its opening explorer:
+lichess.org and its opening explorer. A scenario can also stage a suspend
+with the test-only `SimulateSleep` message (`boot_clock::simulate_sleep`): the
+boot clock moves on by the time slept, and every wake-timer wait it covers
+ends, as on a real wake. The scenarios:
 
 - Signing in: a QR sign-in from the phone, a pasted token and tokens Lichess
   refuses or grants to another account, a BOT account (the Board API refuses

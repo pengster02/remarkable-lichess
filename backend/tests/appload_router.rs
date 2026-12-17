@@ -61,6 +61,7 @@ fn main() {
         let signed_in: &[fn()] = &[
             a_signed_in_game_is_played_to_the_end,
             a_dropped_game_stream_catches_up_after_reconnecting,
+            a_board_slept_on_is_reopened_at_the_wake,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
             signing_back_in_holds_the_next_move_behind_one_on_its_way,
@@ -780,6 +781,47 @@ fn a_signed_in_game_is_played_to_the_end() {
     let created = replies.iter().find(|reply| reply["type"] == "ChallengeCreated").unwrap();
     assert_eq!(created["game_id"], "re1", "{created}");
     drop((frontend, lichess));
+}
+
+/// The tablet sleeps on an open board past the stream's idle time: lila
+/// dropped the stream meanwhile, though no close reached the tablet. At the
+/// wake the stream is opened again at once, rather than trusted for another
+/// idle wait, even after a departure notice lapsed at a brief wake between
+/// (which must not restart the idle wait); the board then shows what the
+/// opponent played meanwhile. The sleeps are staged (SimulateSleep): the
+/// boot clock moves ahead of the monotonic one, as in a suspend.
+#[cfg(feature = "test-endpoint")]
+fn a_board_slept_on_is_reopened_at_the_wake() {
+    let (lichess, mut frontend, mut board) = signed_in_board("slept", &["e2e4"], human());
+    // The opponent, to move, has left: lila refreshes the notice every 5 s.
+    lichess.push(GAME, json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 20}));
+    frontend.read_until("the departure", |replies| {
+        replies.iter().any(|reply| reply["type"] == "OpponentGone" && reply["gone"] == true)
+    });
+    let opens = || lichess.requests().iter().filter(|request| **request == format!("GET {GAME}")).count();
+    assert_eq!(opens(), 1, "{:#?}", lichess.requests());
+    // A first sleep, short of the idle time, outlasts the departure: it
+    // lapses at the brief wake, and the stream is kept.
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 25_000}));
+    frontend.read_until("the lapsed departure", |replies| {
+        replies.iter().any(|reply| reply["type"] == "OpponentGone" && reply["gone"] == false)
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(opens(), 1, "{:#?}", lichess.requests());
+    // Asleep again: the idle time since the last line has now gone by.
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 15_000}));
+    let woke = Instant::now();
+    let deadline = woke + Duration::from_secs(10);
+    while opens() < 2 {
+        assert!(Instant::now() < deadline, "the stream slept on was kept: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(woke.elapsed() < Duration::from_secs(3), "reopened {:?} after the wake", woke.elapsed());
+    let moves = ["e2e4", "e7e5"];
+    lichess.push(GAME, game_full(&moves, human()));
+    board.read(&mut frontend, "the board after the wake", moves.len());
+    assert_eq!(board.sans, ["e4", "e5"]);
+    assert_eq!(board.last["game_stream_connected"], true, "{}", board.last);
 }
 
 /// Wi-Fi drops after a move is posted and before Lichess echoes it; the
@@ -8173,7 +8215,7 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
     for sent in 0..count {
         let r = &random;
         let request_id = r.maybe(r.number());
-        let message = match r.next() % 36 {
+        let message = match r.next() % 37 {
             0 => json!({"type": "StartLogin", "request_id": request_id}),
             1 => json!({"type": "CancelLogin", "request_id": request_id}),
             2 => json!({"type": "CompleteSignIn", "request_id": r.number()}),
@@ -8265,6 +8307,8 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
                 "type": "MakeAnalysisMove", "fen": r.fen(), "from": r.square(), "to": r.square(),
                 "promotion": r.maybe(json!(r.pick(&["q", "x"]))), "request_id": request_id,
             }),
+            // The tablet sleeps: every wait a sleep covers ends at the wake.
+            35 => json!({"type": "SimulateSleep", "milliseconds": r.pick(&[0u64, 500, 4_000, 31_000, 3_600_000])}),
             _ => json!({"type": "RequestHome", "request_id": Value::Null}),
         };
         let kind = message["type"].as_str().unwrap_or_default().to_owned();

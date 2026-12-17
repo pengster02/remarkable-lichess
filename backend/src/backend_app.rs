@@ -9249,6 +9249,8 @@ impl AppLoadBackend for LichessBackend {
                 })
                 .await;
             }
+            #[cfg(feature = "test-endpoint")]
+            FrontendMessage::SimulateSleep { milliseconds } => crate::boot_clock::simulate_sleep(Duration::from_millis(milliseconds)),
             FrontendMessage::ClaimDraw { request_id } => {
                 let request = GameActionRequest::new(GameAction::ClaimDraw, request_id);
                 self.start_game_action(replier, request, expected_game_id, None, |client, game_id| async move {
