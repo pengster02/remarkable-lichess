@@ -2441,9 +2441,17 @@ async fn settle_chat(
     presets: &SentPresets,
     cooldown: &HeaderRetryCooldown,
     still_signed_in: impl FnOnce() -> bool,
+    pace: Option<(&ChatPace, Instant)>,
 ) -> Option<BackendMessage> {
     let result = client.write_player_chat(&game_id, preset).await;
     let sent = presets.settle(&game_id, preset, result.is_ok());
+    // A line Lichess refused is not in its flood count; one whose answer
+    // was lost may be.
+    if let (Some((pace, noted)), Err(error)) = (pace, &result) {
+        if !sent && !outcome_unknown(error) {
+            pace.forget(noted);
+        }
+    }
     let text = preset.text().to_owned();
     // The wait holds the next preset even when the stream showed this one.
     let wait = match &result {
@@ -4208,6 +4216,7 @@ impl LichessBackend {
         let Some((client, credential_rejected)) = account else { return };
         let presets = self.chat_presets.clone();
         let cooldown = self.chat_cooldown.clone();
+        let pace = self.chat_pace.clone();
         let replier = replier.clone();
         let write_lock = self.write_lock.clone();
         let (signed_in, account_id) = (self.signed_in.clone(), self.my_id.clone());
@@ -4215,7 +4224,7 @@ impl LichessBackend {
         // goes, within the one-shot request deadline.
         tokio::spawn(async move {
             let posted_by = || signed_in.is(account_id.as_deref());
-            match settle_chat(&client, game_id, preset, &presets, &cooldown, posted_by).await {
+            match settle_chat(&client, game_id, preset, &presets, &cooldown, posted_by, Some((&pace, now))).await {
                 // The answer settles the account's own log either way; on
                 // screen it would be filed under another account signed in since.
                 Some(reply) => if signed_in.is(account_id.as_deref()) {
@@ -11608,14 +11617,14 @@ mod chat_tests {
         let wp = ChatPreset::parse("Well played").unwrap();
 
         assert_eq!(admit_chat("g1", "Well played", true, Some(("g1", true)), None, &presets), Ok(wp));
-        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets, &HeaderRetryCooldown::default(), || true).await,
+        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets, &HeaderRetryCooldown::default(), || true, None).await,
             Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Well played".into() }));
         assert_eq!(presets.claim("g1", wp), PresetClaim::Sent);
         let body = String::from_utf8(server.received_requests().await.unwrap()[0].body.clone()).unwrap();
         assert_eq!(body, "room=player&text=Well+played");
 
         assert_eq!(admit_chat("g2", "Well played", true, Some(("g2", true)), None, &presets), Ok(wp));
-        match settle_chat(&client, "g2".into(), wp, &presets, &HeaderRetryCooldown::default(), || true).await {
+        match settle_chat(&client, "g2".into(), wp, &presets, &HeaderRetryCooldown::default(), || true, None).await {
             Some(BackendMessage::ChatFailed { game_id, text, message, retry_after_ms: None, wait_reason: None }) => {
                 assert_eq!((game_id.as_str(), text.as_str()), ("g2", "Well played"));
                 assert_eq!(message, "Not your game");
@@ -11625,19 +11634,19 @@ mod chat_tests {
         assert_eq!(presets.claim("g2", wp), PresetClaim::Post, "a failed preset can be tried again");
         // Unless the game stream showed it posted while the answer was lost.
         assert!(!presets.confirm("g2", wp));
-        assert_eq!(settle_chat(&client, "g2".into(), wp, &presets, &HeaderRetryCooldown::default(), || true).await,
+        assert_eq!(settle_chat(&client, "g2".into(), wp, &presets, &HeaderRetryCooldown::default(), || true, None).await,
             Some(BackendMessage::ChatSent { game_id: "g2".into(), text: "Well played".into() }));
         assert_eq!(presets.claim("g2", wp), PresetClaim::Sent);
 
         // A refused credential signs the account out instead of answering.
         assert_eq!(admit_chat("g3", "Well played", true, Some(("g3", true)), None, &presets), Ok(wp));
-        assert_eq!(settle_chat(&client, "g3".into(), wp, &presets, &HeaderRetryCooldown::default(), || true).await, None);
+        assert_eq!(settle_chat(&client, "g3".into(), wp, &presets, &HeaderRetryCooldown::default(), || true, None).await, None);
 
         // A limit reads as words on the board, not as a URL and a status
         // line, and starts a wait that holds every preset until it runs.
         let cooldown = HeaderRetryCooldown::default();
         assert_eq!(admit_chat("g4", "Well played", true, Some(("g4", true)), None, &presets), Ok(wp));
-        match settle_chat(&client, "g4".into(), wp, &presets, &cooldown, || true).await {
+        match settle_chat(&client, "g4".into(), wp, &presets, &cooldown, || true, None).await {
             Some(BackendMessage::ChatFailed { game_id, text, message, retry_after_ms: Some(wait), wait_reason: None }) => {
                 assert_eq!((game_id.as_str(), text.as_str(), message.as_str()), ("g4", "Well played", CHAT_RATE_LIMIT_MESSAGE));
                 assert!((59_000..=60_000).contains(&wait), "{wait}");
@@ -11675,7 +11684,7 @@ mod chat_tests {
         let (presets, cooldown) = (SentPresets::default(), HeaderRetryCooldown::default());
         let wp = admit_chat("g1", "Well played", true, Some(("g1", true)), None, &presets).unwrap();
         assert!(!presets.confirm("g1", wp));
-        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets, &cooldown, || true).await,
+        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets, &cooldown, || true, None).await,
             Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Well played".into() }));
         assert!(matches!(cooldown.remaining_with_reason(), Some((_, ReadWaitReason::RateLimited))));
     }
@@ -11690,7 +11699,7 @@ mod chat_tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let (presets, cooldown) = (SentPresets::default(), HeaderRetryCooldown::default());
         let wp = admit_chat("g1", "Well played", true, Some(("g1", true)), None, &presets).unwrap();
-        match settle_chat(&client, "g1".into(), wp, &presets, &cooldown, || false).await {
+        match settle_chat(&client, "g1".into(), wp, &presets, &cooldown, || false, None).await {
             Some(BackendMessage::ChatFailed { retry_after_ms: None, wait_reason: None, .. }) => {}
             other => panic!("expected a plain ChatFailed, got {other:?}"),
         }

@@ -2561,6 +2561,9 @@ mod tests {
         let mut client = LichessClient::with_base_url("tok".into(), server.uri());
         client.request_timeout = Duration::from_millis(20);
         assert!(outcome_unknown(&client.takeback("g1", true).await.unwrap_err()), "no answer in time");
+        // The answers below must not race the short wait on a slow machine
+        // (an emulated aarch64 run).
+        client.request_timeout = Duration::from_secs(5);
         assert!(!outcome_unknown(&client.takeback("g2", true).await.unwrap_err()), "Lichess answered");
 
         // The gateway gave up waiting for lila, which may have taken it; a

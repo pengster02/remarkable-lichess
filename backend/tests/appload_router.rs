@@ -3286,24 +3286,31 @@ fn the_opponents_chat_after_the_end_still_shows() {
 
 /// Lichess drops a sixth chat line within ten seconds while its POST still
 /// answers ok: the sixth preset is held as a limit instead of shown as sent.
+/// Only lines Lichess took count.
 #[cfg(feature = "test-endpoint")]
 fn a_sixth_chat_line_waits_out_the_flood_window() {
     const CHAT: &str = "POST /api/board/game/g1/chat";
     let (lichess, mut frontend, _board) = signed_in_board("chat-flood", &["e2e4"], human());
+    // A line Lichess refused is not in its count.
+    lichess.route(CHAT, 400, json!({"error": "Not your game"}));
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Hello"}));
+    frontend.read_until("the refused line", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChatFailed" && reply["text"] == "Hello")
+    });
     lichess.route(CHAT, 200, json!({"ok": true}));
-    let presets = ["Hello", "Good luck", "Have fun!", "You too!", "Good game"];
+    let presets = ["Good luck", "Have fun!", "You too!", "Good game", "Well played"];
     for text in presets {
         frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": text}));
         frontend.read_until(text, |replies| replies.iter().any(|reply| reply["type"] == "ChatSent" && reply["text"] == text));
     }
-    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Well played"}));
-    let answered = |reply: &Value| matches!(reply["type"].as_str(), Some("ChatSent" | "ChatFailed")) && reply["text"] == "Well played";
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Thank you"}));
+    let answered = |reply: &Value| matches!(reply["type"].as_str(), Some("ChatSent" | "ChatFailed")) && reply["text"] == "Thank you";
     let replies = frontend.read_until("the sixth preset", |replies| replies.iter().any(answered));
     let answer = replies.into_iter().find(answered).unwrap();
     assert_eq!(answer["type"], "ChatFailed", "{answer}");
     let wait = answer["retry_after_ms"].as_u64().unwrap_or_else(|| panic!("a wait: {answer}"));
     assert!(wait > 0 && wait <= 10_000, "{answer}");
-    assert_eq!(lichess.requests().iter().filter(|request| *request == CHAT).count(), 5, "{:#?}", lichess.requests());
+    assert_eq!(lichess.requests().iter().filter(|request| *request == CHAT).count(), 6, "{:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 

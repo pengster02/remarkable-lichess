@@ -131,25 +131,36 @@ const FLOOD_LINES: usize = 5;
 const FLOOD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// When the account's latest lines went to Lichess (boot clock), to keep
-/// the next one out of the flood window.
+/// the next one out of the flood window. Lichess counts only the lines it
+/// took: one it refused leaves the count, while one whose answer was lost
+/// stays, as it may have been taken.
 #[derive(Clone, Default)]
 pub struct ChatPace(Arc<Mutex<std::collections::VecDeque<std::time::Instant>>>);
 
 impl ChatPace {
-    /// How long until a line would not be dropped as a flood.
+    /// How long until a line would not be dropped as a flood: the window
+    /// runs from the fifth line before it.
     pub fn wait(&self, now: std::time::Instant) -> Option<std::time::Duration> {
         let sent = self.0.lock().expect("chat pace lock poisoned");
-        let oldest = *sent.front().filter(|_| sent.len() >= FLOOD_LINES)?;
-        FLOOD_WINDOW.checked_sub(now.saturating_duration_since(oldest)).filter(|wait| !wait.is_zero())
+        let fifth = *sent.get(sent.len().checked_sub(FLOOD_LINES)?)?;
+        FLOOD_WINDOW.checked_sub(now.saturating_duration_since(fifth)).filter(|wait| !wait.is_zero())
     }
 
     /// A line on its way to Lichess.
     pub fn note(&self, now: std::time::Instant) {
         let mut sent = self.0.lock().expect("chat pace lock poisoned");
-        if sent.len() >= FLOOD_LINES {
+        while sent.front().is_some_and(|&at| now.saturating_duration_since(at) >= FLOOD_WINDOW) {
             sent.pop_front();
         }
         sent.push_back(now);
+    }
+
+    /// A line noted at `at` that Lichess refused, so never counted.
+    pub fn forget(&self, at: std::time::Instant) {
+        let mut sent = self.0.lock().expect("chat pace lock poisoned");
+        if let Some(index) = sent.iter().rposition(|&noted| noted == at) {
+            sent.remove(index);
+        }
     }
 }
 
@@ -335,6 +346,11 @@ mod tests {
         }
         assert_eq!(pace.wait(start + Duration::from_secs(4)), Some(Duration::from_secs(6)));
         assert_eq!(pace.wait(start + Duration::from_secs(10)), None, "the window from the fifth line before has run");
+        pace.note(start + Duration::from_secs(10));
+        assert_eq!(pace.wait(start + Duration::from_secs(10)), Some(Duration::from_secs(1)));
+        // A refused line leaves the count: the fifth before is older again.
+        pace.forget(start + Duration::from_secs(10));
+        assert_eq!(pace.wait(start + Duration::from_secs(10)), None);
         pace.note(start + Duration::from_secs(10));
         assert_eq!(pace.wait(start + Duration::from_secs(10)), Some(Duration::from_secs(1)));
     }
