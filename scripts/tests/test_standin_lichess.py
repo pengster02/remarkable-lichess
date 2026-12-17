@@ -618,6 +618,12 @@ class StandinLichessTest(unittest.TestCase):
         ended = self.read_until(stream, self.played(1))
         self.assertEqual((ended["status"], "winner" in ended), ("draw", False), "bare kings")
 
+        self.start(FEN="7k/8/8/8/8/8/8/KR6 w - - 99 60")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/b1b2")
+        ended = self.read_until(stream, self.played(1))
+        self.assertEqual((ended["status"], "winner" in ended), ("draw", False), "fifty moves, as lila counts them")
+
         with self.assertRaises(ValueError):
             load_standin().Game({"FEN": "7k/8/8/8/8/8/8/K7 b - - 0 1"})
 
