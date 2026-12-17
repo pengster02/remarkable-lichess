@@ -48,7 +48,10 @@ As on Lichess:
   stream as lila does. OPPONENT_SAYS (PLY:text entries split by ";", such
   as "0:Hi there;2:Good luck") has Opp say a line with the move that brings
   the game to that ply; ply 0 as the board first opens; at the ply
-  OPPONENT_RESIGNS names, just before Opp resigns.
+  OPPONENT_RESIGNS names, just before Opp resigns. A line lila's flood
+  rule drops (security.Flood: a sixth within 10 s of the fifth before it,
+  or one near either of the last two, presets aside) is answered ok and
+  never echoed, as lila answers and never publishes it.
 
 - As lila's GameStateStream, the board stream ends with the game's final
   state, so a line said after the end (the player's chat is still taken)
@@ -227,6 +230,50 @@ def failures(environ, name):
     return found
 
 
+class Flood:
+    """lila's security.Flood for the account's chat lines, in every game and
+    room: a line is dropped when the fifth line before it, of those taken,
+    came under 10 s earlier, or when it is near either of the two lines
+    taken last (Levenshtein distance under an eighth of the shorter, at
+    least 2), unless it is one of the preset texts lila's passList names.
+    Lines taken are forgotten a minute after the last line, as lila's cache
+    expires a minute after access."""
+
+    NUMBER = 4
+    SECONDS = 10
+    PASS = {"Hello", "Good luck", "Have fun!", "You too!", "Good game", "Well played",
+            "Thank you", "I've got to go", "Bye!"}
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.taken = []  # (text, when), newest first
+        self.accessed = None
+
+    @staticmethod
+    def distance(a, b):
+        row = list(range(len(b) + 1))
+        for i, ca in enumerate(a, 1):
+            previous, row[0] = row[0], i
+            for j, cb in enumerate(b, 1):
+                previous, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, previous + (ca != cb))
+        return row[len(b)]
+
+    def similar(self, a, b):
+        return self.distance(a, b) < max(2, min(len(a), len(b)) >> 3)
+
+    def allow(self, text):
+        now = self.clock()
+        if self.accessed is not None and now - self.accessed >= 60:
+            self.taken = []
+        self.accessed = now
+        duplicate = text not in self.PASS and any(self.similar(old, text) for old, _ in self.taken[:2])
+        quick = len(self.taken) > self.NUMBER and now - self.taken[self.NUMBER][1] < self.SECONDS
+        if duplicate or quick:
+            return False
+        self.taken.insert(0, (text, now))
+        return True
+
+
 PIECE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
 # Positions the explorer names, by EPD, as lila's explorer names them.
 OPENINGS = {
@@ -362,6 +409,7 @@ class Game:
         self.move_failures = failures(environ, "MOVE_FAILS")
         self.action_failures = failures(environ, "ACTION_FAILS")
         self.chat_failures = failures(environ, "CHAT_FAILS")
+        self.flood = Flood()
         self.create_failures = failures(environ, "CREATE_FAILS")
         self.lookup_failures = failures(environ, "LOOKUP_FAILS")
         cloud = environ.get("CLOUD_EVAL") or "all"
@@ -585,10 +633,16 @@ class Game:
         return {"type": "chatLine", "room": room, "username": username, "text": text}
 
     def say(self, text, room):
-        """The player's chat line, echoed on the board stream as lila does."""
+        """The player's chat line, echoed on the board stream as lila does,
+        unless lila's flood rule drops it: then it is never published."""
         with self.lock:
-            self.push(BOARD_STREAM, self.chat_line("Me", text, room))
-        print(f"player says {text!r} in the {room} room", flush=True)
+            taken = self.flood.allow(text)
+            if taken:
+                self.push(BOARD_STREAM, self.chat_line("Me", text, room))
+        if taken:
+            print(f"player says {text!r} in the {room} room", flush=True)
+        else:
+            print(f"player's {text!r} is dropped as a flood, as lila drops it", flush=True)
 
     def early_draw_refused(self):
         return "noEarlyDraw" in self.rules and len(self.moves) < EARLY_DRAW_PLIES

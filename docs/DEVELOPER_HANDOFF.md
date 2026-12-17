@@ -864,6 +864,12 @@ Minimum emulator smoke test:
   on. A board with no failure of its own says "Chat paused · Lichess is
   limiting chat. Try again shortly.", and the result's band says "Paused".
   A failure the wait named goes when the wait runs; any other stays.
+  That wait and the game-action wait (`gameActionCooldown`) are each
+  account's own, as the backend keeps them (Lichess limits each user) and
+  sends neither again at a sign-in: main.qml's `followGameWaits` sets them
+  aside when another account signs in, with or without a sign-out, and an
+  account back again finds its own still counting. The move wait stays,
+  as the backend keeps one for the tablet.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
@@ -1818,7 +1824,11 @@ plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`), and
 player chat: the player's lines echoed on the board stream as lila echoes
 them, and lines the opponent says at given plies (`OPPONENT_SAYS`). As
 lila's does, the board stream ends with the game's final state, and one
-opened on a finished game sends its `gameFull` and ends.
+opened on a finished game sends its `gameFull` and ends. A chat line lila's
+flood rule drops (security.Flood, per account across every chat: a sixth
+line within 10 s of the fifth before it, or one near either of the last two
+taken, lila's preset texts aside) is answered ok and never echoed, as lila
+answers it and never publishes it.
 With `NO_GAME` it starts with no game, and New game makes one:
 - A real-time seek is held open and paired after `PAIR_AFTER` seconds (2 by
   default) unless withdrawn.
@@ -1981,6 +1991,18 @@ state as lila does, found no QML warning:
   over an empty board, and did nothing; the e4 tap after it then had no
   piece picked. This was an earlier pass's lost tap: the board takes no
   move until it has a position.
+
+A pass on 2026-12-17 at chat flood, with `OPPONENT_RESIGNS=1` and the
+stand-in dropping lines as lila's flood rule does, found no QML warning:
+
+- Hello, Good luck, Have fun! and You too! from Actions, then e4, Opp's
+  resignation and the end presets, all within ten seconds: Well played was
+  taken, the fifth line, and Thank you, the sixth, was dropped. The tablet
+  showed Thank you's check all the same, as the POST was answered ok, and
+  the opponent never saw it. Every preset is on lila's pass list, so only
+  the count can drop one; four start presets and three end presets reach it
+  only in a game this short, or in quick games one after another. Good game,
+  tapped as the card appeared, was held by its `TapGuard`, as designed.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 

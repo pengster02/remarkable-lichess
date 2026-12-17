@@ -386,6 +386,41 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(say("You too!")[0], 200, "the faults are spent")
         self.assertEqual(self.read_until(stream, chat)["text"], "You too!")
 
+    def test_a_line_lilas_flood_rule_drops_is_answered_and_never_echoed(self):
+        # lila's security.Flood: a line near either of the last two taken is
+        # dropped, presets aside, and so is a sixth within 10 s of the fifth
+        # before it. lila answers the POST all the same and publishes none.
+        self.start(OPPONENT_SAYS="2:ok")
+        now = [100.0]
+        self.game.flood.clock = lambda: now[0]
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        say = lambda text: self.request("POST", "/api/board/game/StandIn1/chat",
+                                        urllib.parse.urlencode({"room": "player", "text": text}).encode())[0]
+        chat = lambda line: line.get("type") == "chatLine"
+        for text in ("nice move", "Good game", "Good game", "what a game", "what a game!", "four", "five"):
+            self.assertEqual(say(text), 200, text)
+            now[0] += 1
+        # Opp's line follows the player's move on the stream: what was taken
+        # came before it, and nothing else did.
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        heard = []
+        while not heard or heard[-1] != ("Opp", "ok"):
+            line = self.read_until(stream, chat)
+            heard.append((line["username"], line["text"]))
+        self.assertEqual(heard, [("Me", "nice move"), ("Me", "Good game"), ("Me", "Good game"),
+                                 ("Me", "what a game"), ("Me", "four"), ("Opp", "ok")])
+
+        # Ten seconds after the fifth line before it, a line is taken again;
+        # a minute's quiet forgets every line taken, near ones too.
+        now[0] = 110.0
+        self.assertEqual(say("five"), 200)
+        self.assertEqual(self.read_until(stream, chat)["text"], "five")
+        self.assertEqual(say("five!"), 200)
+        now[0] = 170.0
+        self.assertEqual(say("five!"), 200)
+        self.assertEqual(self.read_until(stream, chat)["text"], "five!")
+
     def post_stream(self, path, fields):
         request = urllib.request.Request(self.base + path, data=urllib.parse.urlencode(fields).encode(),
                                          method="POST")
