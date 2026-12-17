@@ -8252,7 +8252,7 @@ impl SeekHangUps {
 /// Lichess ended the seek itself, is recorded and cancels the seek, which
 /// otherwise a pool could still pair until lila notices the hang-up.
 struct OpenSeek {
-    lines: LineStream,
+    lines: crate::lichess::client::SeekLines,
     hang_ups: SeekHangUps,
     account_id: Option<String>,
     ended_by_lichess: bool,
@@ -8441,9 +8441,11 @@ async fn run_match_request(
             let mut last_line = crate::boot_clock::now();
             send_locked(&replier, &write_lock, &BackendMessage::SeekCreated { request_id });
             seek.ended_by_lichess = loop {
-                match next_stream_line_since(&mut seek.lines, STREAM_IDLE_TIMEOUT, &mut last_line).await {
+                match next_stream_line_since(&mut seek.lines.lines, STREAM_IDLE_TIMEOUT, &mut last_line).await {
                     Ok(Some(_)) => {}
-                    Ok(None) => break true,
+                    // A broken connection is not Lichess ending the seek:
+                    // it is withdrawn, as lila may not see the hang-up yet.
+                    Ok(None) => break !seek.lines.broke(),
                     Err(_) => break false,
                 }
             };
@@ -9949,7 +9951,8 @@ mod retry_wait_tests {
         for (status, hint, expected, reason) in [
             (429, "120", 120, RateLimited),
             (503, "4", 4, Unavailable),
-            (503, "18446744073709551615", u64::MAX, Unavailable),
+            // A wait past an hour is taken as an hour.
+            (503, "18446744073709551615", 3600, Unavailable),
         ] {
             let mock = Mock::given(method("GET")).and(path("/api/challenge"))
                 .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", hint))
@@ -9967,25 +9970,17 @@ mod retry_wait_tests {
                 assert!(futures_util::poll!(&mut scheduled).is_pending());
                 send.try_send(()).unwrap();
                 assert!(send.try_send(()).is_err());
-                if expected == u64::MAX {
-                    tokio::time::advance(Duration::from_secs(24 * 60 * 60)).await;
-                    assert!(futures_util::poll!(&mut scheduled).is_pending());
-                    assert_eq!(retry_wait_ms(cooldown.remaining().unwrap()), (1u64 << 53) - 1);
-                } else {
-                    tokio::time::advance(Duration::from_millis(expected * 1000 - 1)).await;
-                    assert!(futures_util::poll!(&mut scheduled).is_pending());
-                    assert_eq!(cooldown.remaining(), Some(Duration::from_millis(1)));
-                    tokio::time::advance(Duration::from_millis(1)).await;
-                    assert!(cooldown.remaining().is_none());
-                    // Tokio rounds a sleep up to its next millisecond tick.
-                    assert!(tokio::time::timeout(Duration::from_millis(2), &mut scheduled).await.unwrap());
-                }
+                tokio::time::advance(Duration::from_millis(expected * 1000 - 1)).await;
+                assert!(futures_util::poll!(&mut scheduled).is_pending());
+                assert_eq!(cooldown.remaining(), Some(Duration::from_millis(1)));
+                tokio::time::advance(Duration::from_millis(1)).await;
+                assert!(cooldown.remaining().is_none());
+                // Tokio rounds a sleep up to its next millisecond tick.
+                assert!(tokio::time::timeout(Duration::from_millis(2), &mut scheduled).await.unwrap());
             }
-            if expected != u64::MAX {
-                assert!(matches!(receive.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
-                send.try_send(()).unwrap();
-                assert!(wait_for_challenge_refresh(&cooldown, &mut receive, false).await);
-            }
+            assert!(matches!(receive.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+            send.try_send(()).unwrap();
+            assert!(wait_for_challenge_refresh(&cooldown, &mut receive, false).await);
             tokio::time::resume();
         }
     }

@@ -536,7 +536,8 @@ ends, as on a real wake. The scenarios:
   time=1.5 to a seek, while a start Lichess does not offer is refused on the
   tablet.
 - Unreliable connections: a dropped game stream, a dropped account stream that
-  repeats the games in progress, a reload mid-game, a rate-limited move, a
+  repeats the games in progress, a reload mid-game, a seek whose connection
+  drops (withdrawn, as lila may not notice for 10 s), a rate-limited move, a
   move whose answer is lost to a timeout or to a gateway 504 (the next waits
   for the game stream to show the board, its next line even a keepalive,
   however long that takes), a move while the account's own takeback stands and

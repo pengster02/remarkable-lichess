@@ -67,6 +67,7 @@ fn main() {
             an_account_stream_slept_on_before_its_answer_is_reopened,
             a_sleep_while_reconnecting_starts_the_backoff_over,
             a_seek_slept_on_is_withdrawn_at_the_wake,
+            a_seek_whose_connection_drops_is_withdrawn,
             a_challenge_slept_on_is_withdrawn_at_the_wake,
             a_start_in_seconds_reaches_lichess_in_its_own_units,
             a_chat_limit_holds_the_presets_until_it_runs,
@@ -1025,6 +1026,39 @@ fn a_seek_slept_on_is_withdrawn_at_the_wake() {
     });
     lichess.wait_for_request(CANCEL_SEEK);
     assert!(woke.elapsed() < Duration::from_secs(3), "withdrawn {:?} after the wake", woke.elapsed());
+    drop((frontend, lichess));
+}
+
+/// A seek's connection drops mid-stream. lila may not see the hang-up for
+/// 10 s, while a pool can still pair the seek, so it is withdrawn, as a
+/// seek the player left is. A seek Lichess itself closes is not.
+#[cfg(feature = "test-endpoint")]
+fn a_seek_whose_connection_drops_is_withdrawn() {
+    const SEEK: &str = "POST /api/board/seek";
+    const CANCEL_SEEK: &str = "DELETE /api/board/seek";
+    let (lichess, mut frontend) = signed_in("dropped-seek");
+    lichess.stream(SEEK);
+    lichess.route(CANCEL_SEEK, 204, json!({}));
+    let seek = |frontend: &mut Frontend, request_id: u32| {
+        frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": request_id}));
+        frontend.read_until("the open seek", |replies| {
+            replies.iter().any(|reply| reply["type"] == "SeekCreated" && reply["request_id"] == request_id)
+        });
+    };
+    let ended = |frontend: &mut Frontend, request_id: u32| {
+        frontend.read_until("the seek ended", |replies| {
+            replies.iter().any(|reply| reply["type"] == "SeekEnded" && reply["request_id"] == request_id)
+        });
+    };
+    seek(&mut frontend, 150);
+    lichess.close(SEEK);
+    ended(&mut frontend, 150);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!lichess.requests().iter().any(|request| request == CANCEL_SEEK), "{:#?}", lichess.requests());
+    seek(&mut frontend, 151);
+    lichess.cut(SEEK);
+    ended(&mut frontend, 151);
+    lichess.wait_for_request(CANCEL_SEEK);
     drop((frontend, lichess));
 }
 

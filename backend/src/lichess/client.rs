@@ -572,16 +572,21 @@ async fn read_error_reason(resp: &mut reqwest::Response) -> Option<String> {
     }
 }
 
+/// The longest wait a Retry-After is taken for. A maintenance page or a
+/// proxy can name years, which would hold a stream closed until a restart;
+/// past an hour the app asks again.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(3600);
+
 fn response_retry_after(headers: &reqwest::header::HeaderMap, received_at: SystemTime) -> Option<Duration> {
     use reqwest::header::{DATE, RETRY_AFTER};
     let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
     if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)).min(MAX_RETRY_AFTER));
     }
     let deadline = httpdate::parse_http_date(value).ok()?;
     let server_date = headers.get(DATE).and_then(|date| date.to_str().ok())
         .and_then(|date| httpdate::parse_http_date(date).ok());
-    deadline.duration_since(server_date.unwrap_or(received_at)).ok()
+    deadline.duration_since(server_date.unwrap_or(received_at)).ok().map(|delay| delay.min(MAX_RETRY_AFTER))
 }
 
 pub(super) fn service_wait_error(context: &str, response: &reqwest::Response) -> Option<anyhow::Error> {
@@ -1406,7 +1411,7 @@ impl LichessClient {
         color: &str,
         rating_range: Option<RatingRange>,
         chess960: bool,
-    ) -> Result<std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>> {
+    ) -> Result<SeekLines> {
         let mut form = vec![
             ("rated", rated.to_string()),
             ("time", seek_minutes(limit_seconds)),
@@ -1424,7 +1429,12 @@ impl LichessClient {
             .send_stream("create_seek", self.stream_http.post(format!("{}/api/board/seek", self.base_url))
                 .form(&form), true)
             .await?;
-        Ok(response_to_lines(resp))
+        let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let noted = broken.clone();
+        let chunks = resp.bytes_stream().inspect(move |chunk| if chunk.is_err() {
+            noted.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        Ok(SeekLines { lines: lines_from_chunks(chunks), broken })
     }
 
     /// Withdraws the account's real-time seek at once (lila's
@@ -1602,6 +1612,26 @@ fn response_to_lines(
     lines_from_chunks(resp.bytes_stream())
 }
 
+/// A real-time seek's stream. Its lines end alike when Lichess closes it
+/// (paired, or the seek gone) and when the connection breaks, which lila
+/// may not notice for 10 s while a pool can still pair the seek.
+pub struct SeekLines {
+    pub lines: std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>,
+    broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl SeekLines {
+    /// Whether the lines ended on a failed read rather than Lichess's close.
+    pub fn broke(&self) -> bool {
+        self.broken.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// The longest stream line kept. Lichess's longest, a long game's
+/// gameFull, is a few KiB; a body with no newlines (a captive portal's
+/// page, a broken proxy) would otherwise be held whole.
+const MAX_STREAM_LINE_BYTES: usize = 1024 * 1024;
+
 // HTTP chunks can split a UTF-8 character. Decoding each chunk corrupts it,
 // while buffering the entire response never delivers a live board update.
 fn lines_from_chunks<C, E>(
@@ -1614,6 +1644,8 @@ where
     struct State<S> {
         chunks: std::pin::Pin<Box<S>>,
         carry: Vec<u8>,
+        // Dropping a line past MAX_STREAM_LINE_BYTES up to its newline.
+        skipping: bool,
         pending: std::collections::VecDeque<String>,
         chunks_exhausted: bool,
     }
@@ -1621,6 +1653,7 @@ where
     let state = State {
         chunks: Box::pin(chunks),
         carry: Vec::new(),
+        skipping: false,
         pending: std::collections::VecDeque::new(),
         chunks_exhausted: false,
     };
@@ -1636,12 +1669,23 @@ where
             match state.chunks.next().await {
                 Some(Ok(chunk)) => {
                     for segment in chunk.as_ref().split_inclusive(|byte| *byte == b'\n') {
-                        if let Some(body) = segment.strip_suffix(b"\n") {
+                        let (body, ends) = match segment.strip_suffix(b"\n") {
+                            Some(body) => (body, true),
+                            None => (segment, false),
+                        };
+                        if !state.skipping {
                             state.carry.extend_from_slice(body);
-                            state.pending.push_back(String::from_utf8_lossy(&state.carry).into_owned());
+                        }
+                        if state.carry.len() > MAX_STREAM_LINE_BYTES {
+                            log::warn!("dropped a stream line over {MAX_STREAM_LINE_BYTES} bytes");
+                            state.carry = Vec::new();
+                            state.skipping = true;
+                        }
+                        if ends {
+                            if !std::mem::take(&mut state.skipping) {
+                                state.pending.push_back(String::from_utf8_lossy(&state.carry).into_owned());
+                            }
                             state.carry.clear();
-                        } else {
-                            state.carry.extend_from_slice(segment);
                         }
                     }
                 }
@@ -1695,7 +1739,10 @@ mod tests {
             ("0", Some(0)),
             ("+120", None),
             ("120.5", None),
-            ("18446744073709551616", Some(u64::MAX)),
+            ("3600", Some(3600)),
+            ("99999999", Some(3600)),
+            ("18446744073709551616", Some(3600)),
+            ("Fri, 06 Nov 2099 08:51:37 GMT", Some(3600)),
             ("Sun, 06 Nov 1994 08:51:37 GMT", Some(120)),
             ("Sunday, 06-Nov-94 08:51:37 GMT", Some(120)),
             ("Sun Nov  6 08:51:37 1994", Some(120)),
@@ -2228,6 +2275,26 @@ mod tests {
             collected.push(line);
         }
         assert_eq!(collected, vec!["complete".to_string(), "incomplete-tail".to_string()]);
+    }
+
+    // A body with no newlines is not held whole: a line past the cap is
+    // dropped up to its newline, across chunks, and the next line kept.
+    #[tokio::test]
+    async fn lines_from_chunks_drops_a_line_past_the_cap() {
+        let half = vec![b'x'; MAX_STREAM_LINE_BYTES / 2 + 1];
+        let longest = vec![b'y'; MAX_STREAM_LINE_BYTES];
+        let chunks = [
+            Ok::<_, reqwest::Error>(half.clone()), Ok(half.clone()), Ok(half), Ok(b"x\nnext\n".to_vec()),
+            Ok(longest.clone()), Ok(b"\n".to_vec()), Ok(vec![b'z'; MAX_STREAM_LINE_BYTES + 1]),
+        ];
+        let mut lines = lines_from_chunks(futures_util::stream::iter(chunks));
+        let mut collected = Vec::new();
+        while let Some(line) = lines.next().await {
+            collected.push(line);
+        }
+        assert_eq!(collected.len(), 2, "the over-long tail is dropped too");
+        assert_eq!(collected[0], "next");
+        assert_eq!(collected[1].len(), MAX_STREAM_LINE_BYTES, "a line at the cap is kept");
     }
 
     #[tokio::test]
@@ -4098,12 +4165,33 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let mut lines = client.create_seek(600, 0, false, "random", None, false).await.unwrap();
+        let mut seek = client.create_seek(600, 0, false, "random", None, false).await.unwrap();
         let mut count = 0;
-        while lines.next().await.is_some() {
+        while seek.lines.next().await.is_some() {
             count += 1;
         }
         assert_eq!(count, 3, "expected all keep-alive lines to be drainable from the stream");
+        assert!(!seek.broke(), "Lichess closed it");
+    }
+
+    // A seek whose connection drops mid-stream ends its lines as Lichess's
+    // close does; it says so, so the seek is withdrawn rather than left to
+    // a pool that has not seen the hang-up.
+    #[tokio::test]
+    async fn a_seek_whose_connection_breaks_says_so() {
+        use futures_util::StreamExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut socket = accept_http_request(listener).await;
+            socket.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n\n\r\n").await.unwrap();
+            socket.get_mut().flush().await.unwrap();
+        });
+        let mut seek = LichessClient::with_base_url("tok".into(), endpoint)
+            .create_seek(600, 0, false, "random", None, false).await.unwrap();
+        server.await.unwrap();
+        while seek.lines.next().await.is_some() {}
+        assert!(seek.broke(), "the chunked body ended without its last chunk");
     }
 
     #[tokio::test]

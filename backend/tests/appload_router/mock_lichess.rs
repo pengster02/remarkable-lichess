@@ -37,6 +37,8 @@ struct State {
     held_streams: HashSet<String>,
     /// Routes ("METHOD /path") that close the connection unanswered.
     hung_up: HashSet<String>,
+    /// Streams to end without their last chunk, as a dropped connection.
+    cut_streams: HashSet<String>,
     /// "METHOD /path?query" to the body it carried, for requests that had one.
     bodies: Vec<(String, String)>,
 }
@@ -138,6 +140,13 @@ impl MockLichess {
             assert!(Instant::now() < deadline, "the router never opened {path}; requests: {:#?}", self.requests());
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Drops the open stream's connection mid-body, as a lost network would:
+    /// unlike `close`, without the chunk that ends the body.
+    pub fn cut(&self, path: &str) {
+        self.state.lock().unwrap().cut_streams.insert(stream_key(path));
+        self.close(path);
     }
 
     /// Ends the open stream and answers the path as a plain route from now on.
@@ -331,6 +340,9 @@ async fn stream(socket: TcpStream, key: &str, state: Arc<Mutex<State>>) {
                 }
             }
         }
+    }
+    if state.lock().unwrap().cut_streams.remove(key) {
+        return;
     }
     let _ = socket.write_all(b"0\r\n\r\n").await;
 }
