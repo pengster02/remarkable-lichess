@@ -1802,7 +1802,8 @@ With `NO_GAME` it starts with no game, and New game makes one:
   `CHALLENGE_ANSWER` says; the accepted game takes the challenge's ID, as
   on lila. A challenge asked for when its one game is already made, such
   as a Rematch, is refused with its terms logged ("90+3").
-Its game runs on `CLOCK` (`600+0` by default, `90+3` for 1.5+3), which sets
+Its game runs on `CLOCK` (`600+0` by default, `90+3` for 1.5+3, `3d` for
+three days a move), which sets
 the clock, speed and perf that `gameFull`, the stream and the playing list
 report. As on lila the clocks run once each side has moved: each move is
 charged to its side with the increment added, and a side whose time runs
@@ -1984,6 +1985,14 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 - Backend 6ad47da's abort for a game nobody claims: a computer game whose
   answer was lost, with New game left at once, was found once the stand-in
   started it and aborted (`POST .../abort`); Home listed no game.
+- A correspondence game (`CLOCK=3d`): Home listed "Opp 1580 · Your move"
+  before the first move, as lila's lobby does, and "Your move · 2d 23h
+  left" after it. The board read "Casual Correspondence • 3 days/move",
+  showed only the side to move's clock (2d 23h, then Opp's 3d 0h), asked
+  "Confirm e4" (the tablet's default; a saved token seeds no preferences),
+  and offered Explore position but no time gift in Game actions. Resigned,
+  History listed "Loss · White · Correspondence · 3 days · Casual · White
+  resigned".
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.

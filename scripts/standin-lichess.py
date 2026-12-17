@@ -63,8 +63,10 @@ As on Lichess:
   StandIn1, or an accepted challenge's ID, as lila gives a challenge's game
   the challenge's ID. It plays one game per run: once one has started, a
   second request (a Rematch, say) is refused, and the log shows its terms.
-- CLOCK (start+increment in seconds, default 600+0, such as 90+3) is the
-  game's clock, with its speed, wherever Lichess shows them. Each side
+- CLOCK (start+increment in seconds, default 600+0, such as 90+3, or days
+  per move, such as 3d) is the game's clock, with its speed, wherever
+  Lichess shows them. A correspondence game's clock runs from the start,
+  as lila's does, and each move earns its side the full days afresh. Each side
   starts ten seconds down (at most a tenth of its time), as if a move or
   two had gone by. As on lila the clocks run once each side has moved: a
   move is charged to its side and earns the increment, and a side whose
@@ -233,17 +235,26 @@ class Game:
         self.source = "friend"
         self.ai_level = None
         self.pair_after = float(environ.get("PAIR_AFTER") or 2)
-        # The game's clock in seconds, start+increment as Lichess writes it.
-        limit, _, increment = (environ.get("CLOCK") or "600+0").partition("+")
-        self.limit, self.increment = int(limit), int(increment or 0)
-        self.clock_terms, self.speed = time_control({"clock.limit": [str(self.limit)],
-                                                     "clock.increment": [str(self.increment)]})
-        # Ten seconds used, as if a move or two had gone by; then each
-        # side's time as of the start of its turn, and when the clock of
-        # the side to move started (None while the clocks stand).
-        start_ms = self.limit * 1000 - min(10_000, self.limit * 100)
+        # The game's clock in seconds, start+increment as Lichess writes it,
+        # or days per move.
+        clock = environ.get("CLOCK") or "600+0"
+        if clock.endswith("d"):
+            self.days, self.limit, self.increment = int(clock[:-1]), None, 0
+            self.clock_terms, self.speed = time_control({"days": [str(self.days)]})
+            start_ms = self.days * 86_400_000
+        else:
+            limit, _, increment = clock.partition("+")
+            self.days, self.limit, self.increment = None, int(limit), int(increment or 0)
+            self.clock_terms, self.speed = time_control({"clock.limit": [str(self.limit)],
+                                                         "clock.increment": [str(self.increment)]})
+            # Ten seconds used, as if a move or two had gone by.
+            start_ms = self.limit * 1000 - min(10_000, self.limit * 100)
+        # Each side's time as of the start of its turn, and when the clock
+        # of the side to move started (None while the clocks stand).
         self.times = {chess.WHITE: start_ms, chess.BLACK: start_ms}
         self.turn_began = None
+        if self.days and self.started:
+            self.start_turn()
         self.scripted = [move.strip() for move in (environ.get("OPPONENT_MOVES") or "").split(",") if move.strip()]
         resigns = environ.get("OPPONENT_RESIGNS")
         self.resigns_at = int(resigns) if resigns else None
@@ -274,10 +285,15 @@ class Game:
             line["winner"] = self.winner
         return line
 
+    def terms(self, clock):
+        """The clock as gameFull or the export writes it, or lila's
+        daysPerTurn in its place."""
+        return {"daysPerTurn": self.days} if self.days else {"clock": clock}
+
     def game_full(self):
         return {"type": "gameFull", "id": self.id, "rated": False, "variant": {"key": "standard", "name": "Standard"},
                 "speed": self.speed, "perf": {"name": PERF_NAMES[self.speed]}, "createdAt": 1_700_000_000_000,
-                "clock": {"initial": self.limit * 1000, "increment": self.increment * 1000},
+                **self.terms(self.limit and {"initial": self.limit * 1000, "increment": self.increment * 1000}),
                 "white": {"id": "me", "name": "Me", "rating": 1605}, "black": self.opponent(),
                 "initialFen": "startpos", "state": self.state_line()}
 
@@ -297,8 +313,9 @@ class Game:
         game = {"id": self.id, "rated": False, "variant": "standard", "speed": self.speed, "perf": self.speed,
                 "createdAt": 1_700_000_000_000, "status": self.status, "source": self.source,
                 "players": {"white": {"user": {"name": "Me", "id": "me"}, "rating": 1605}, "black": black},
-                "moves": " ".join(sans), "clock": {"initial": self.limit, "increment": self.increment,
-                                                         "totalTime": self.limit + 40 * self.increment}}
+                "moves": " ".join(sans), **self.terms(self.limit and {
+                    "initial": self.limit, "increment": self.increment,
+                    "totalTime": self.limit + 40 * self.increment})}
         if self.winner:
             game["winner"] = self.winner
         return game
@@ -341,6 +358,8 @@ class Game:
         """Starts the game as New game asked, announced on the event stream."""
         with self.lock:
             self.started, self.source, self.ai_level, self.id = True, source, ai_level, game_id
+            if self.days:
+                self.start_turn()
             self.push(EVENT_STREAM, {"type": "gameStart", "game": dict(
                 self.listed(), id=self.id, compat={"board": True, "bot": False},
                 status={"id": 20, "name": "started"})})
@@ -417,13 +436,18 @@ class Game:
         increment once the clocks run."""
         if self.turn_began is not None:
             mover = self.board.turn
-            self.times[mover] = self.time_left(mover) + (self.increment * 1000 if increment else 0)
+            if self.days and increment:
+                # lila's CorrespondenceClock gives each move the full days.
+                self.times[mover] = self.days * 86_400_000
+            else:
+                self.times[mover] = self.time_left(mover) + (self.increment * 1000 if increment else 0)
             self.turn_began = None
 
     def start_turn(self):
         """After a move or takeback: the side to move's clock runs once each
-        side has moved (lila's clock starts at ply 2), until its flag falls."""
-        running = self.status == "started" and len(self.moves) >= 2
+        side has moved (lila's clock starts at ply 2), a correspondence clock
+        from the start, until its flag falls."""
+        running = self.status == "started" and (len(self.moves) >= 2 or bool(self.days))
         self.turn_began = time.monotonic() if running else None
         if running:
             flag = threading.Timer(self.times[self.board.turn] / 1000, self.flag_falls,
