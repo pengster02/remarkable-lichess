@@ -34,6 +34,9 @@ fn main() {
         run_backend();
         return;
     }
+    let real = real_uptime::start();
+    #[cfg(not(feature = "test-endpoint"))]
+    assert!(!real, "REAL_UPTIME needs the test-endpoint scenarios");
     // ROUTER_SOAK=<cycles> runs only the long-session soak.
     #[cfg(feature = "test-endpoint")]
     if let Some(cycles) = std::env::var("ROUTER_SOAK").ok().and_then(|cycles| cycles.parse().ok()) {
@@ -45,6 +48,15 @@ fn main() {
     if let Some(count) = std::env::var("PROTOCOL_FUZZ").ok().and_then(|count| count.parse().ok()) {
         let seed = std::env::var("PROTOCOL_FUZZ_SEED").ok().and_then(|seed| seed.parse().ok()).unwrap_or(1);
         random_messages_never_stop_the_backend(count, seed);
+        return;
+    }
+    // REAL_UPTIME=1 runs only the scenarios that sleep (see real_uptime)
+    // whose wake reaches the backend through stream lines.
+    #[cfg(feature = "test-endpoint")]
+    if real {
+        a_board_slept_on_is_reopened_at_the_wake();
+        a_board_frame_read_after_a_sleep_is_not_taken_as_fresh();
+        println!("appload_router: the sleep scenarios passed on the uptime file");
         return;
     }
     let started = Instant::now();
@@ -293,6 +305,10 @@ impl Frontend {
     }
 
     fn send(&self, message: Value) {
+        if message["type"] == "SimulateSleep" && real_uptime::active() {
+            real_uptime::sleep(Duration::from_millis(message["milliseconds"].as_u64().unwrap()));
+            return;
+        }
         self.send_raw(FRONTEND_TO_BACKEND, &message.to_string());
     }
 
@@ -9522,4 +9538,62 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
              started.elapsed(), requests.len(), distinct.len());
     println!("protocol fuzz: signed in again {sign_ins} times");
     drop((frontend, lichess));
+}
+
+/// A sleep the backend reads from the kernel's uptime, as on the tablet,
+/// rather than from SimulateSleep's test hook. With REAL_UPTIME=1, and
+/// /proc/uptime bind-mounted to a writable file in a private mount
+/// namespace, this keeps the file at the time since boot, and SimulateSleep
+/// moves it forward instead of reaching the backend:
+///   printf '%015.2f 0000000000.00\n' "$(cut -d' ' -f1 /proc/uptime)" > /tmp/uptime
+///   unshare -m sh -c 'mount --bind /tmp/uptime /proc/uptime &&
+///     REAL_UPTIME=1 cargo test --features transport,test-endpoint --test appload_router'
+/// (ROUTER_SOAK and ROUTER_SOAK_SLEEP=1 run the soak that way.) Only the
+/// boot clock moves: the kernel's boot-time timer, which ends a quiet wait
+/// at the wake, fires only after a real suspend, so the scenarios run are
+/// those whose wake the backend sees by a line arriving.
+mod real_uptime {
+    use std::io::{Seek, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+
+    static SLEPT_MS: AtomicU64 = AtomicU64::new(0);
+    static BASE: OnceLock<(Instant, f64)> = OnceLock::new();
+
+    pub fn active() -> bool {
+        BASE.get().is_some()
+    }
+
+    /// Starts keeping the file, if REAL_UPTIME=1.
+    pub fn start() -> bool {
+        if std::env::var("REAL_UPTIME").as_deref() != Ok("1") {
+            return false;
+        }
+        let text = std::fs::read_to_string("/proc/uptime").unwrap();
+        let since_boot: f64 = text.split_whitespace().next().and_then(|uptime| uptime.parse().ok()).expect("an uptime");
+        BASE.set((Instant::now(), since_boot)).unwrap();
+        let mut file = std::fs::OpenOptions::new().write(true).open("/proc/uptime")
+            .expect("REAL_UPTIME needs /proc/uptime bind-mounted to a writable file");
+        std::thread::spawn(move || loop {
+            write(&mut file);
+            std::thread::sleep(Duration::from_millis(5));
+        });
+        true
+    }
+
+    // The same length each time, written in place: a reader sees one whole
+    // line, old or new.
+    fn write(file: &mut std::fs::File) {
+        let (at, since_boot) = *BASE.get().unwrap();
+        let uptime = since_boot + at.elapsed().as_secs_f64() + SLEPT_MS.load(Ordering::SeqCst) as f64 / 1000.0;
+        file.seek(std::io::SeekFrom::Start(0)).unwrap();
+        file.write_all(format!("{uptime:015.2} 0000000000.00\n").as_bytes()).unwrap();
+    }
+
+    /// Moves the uptime forward, and lets the file show it.
+    pub fn sleep(duration: Duration) {
+        SLEPT_MS.fetch_add(u64::try_from(duration.as_millis()).unwrap(), Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
