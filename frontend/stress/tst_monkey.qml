@@ -58,6 +58,8 @@ TestCase {
             out.cooldowns.push(o)
             if (o.wallClock !== testCase.fakeClock) o.wallClock = testCase.fakeClock
             for (var c = 0; c < o.counts.length; c++) if (o.counts[c].running) out.timers.push(o.counts[c])
+            // Its watch for sleep and set-backs, which the clock moves feed.
+            if (o.wakeWatch && o.wakeWatch.running) out.timers.push(o.wakeWatch)
         }
         var lists = [o.children, o.resources]
         for (var l = 0; l < lists.length; l++) {

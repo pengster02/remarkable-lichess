@@ -1486,7 +1486,10 @@ Minimum emulator smoke test:
   still ran, and the button read "paused" again. With the clock set back
   20 s at 30 s into that wait and then 50 s ahead at 40 s (a set-back, then
   a sleep), the button read "try again" at 71 s, where a sleep that long
-  ends the backend's wait (70 s), not 20 s later.
+  ends the backend's wait (70 s), not 20 s later. On Home, a game-list
+  read's 120 s maintenance wait with the clock ten minutes ahead stayed on
+  "Retrying automatically" with Retry held, and Lichess was asked nothing
+  more while the backend's wait ran.
 - Move notation is directly tappable and automatically reveals the current move.
 - Clock chips use a fixed shared width so both player bars remain aligned when
   a clock changes from two-digit to one-digit minutes; a clock of an hour or
@@ -2550,7 +2553,11 @@ build.
 A final real-device pass for ghosting, latency, physical touch size, and
 Paper Pro Move orientation: check that the app opens portrait on the Move
 and, with a keyboard folio on a Paper Pro, that the landscape side layout
-fills the surface xochitl hands AppLoad.
+fills the surface xochitl hands AppLoad. On the same pass, put the tablet
+to sleep while a button is held for a Lichess wait (a 429's minute, say)
+and wake it after the wait: the screen's waits rely on the wall clock
+running on through suspend, as Linux keeps it, so the button should be
+free within two seconds of waking.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.
