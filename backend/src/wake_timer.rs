@@ -41,9 +41,22 @@ pub async fn timeout<F: Future>(duration: Duration, future: F) -> Result<F::Outp
     }
 }
 
-/// Ends when CLOCK_BOOTTIME has moved `duration`; never ends where that
-/// timer cannot be had, leaving the wait to the tokio timer.
+/// Ends when CLOCK_BOOTTIME has moved `duration`, or, in test-endpoint
+/// builds, once a simulated sleep covers it; never ends where neither can,
+/// leaving the wait to the tokio timer.
 async fn boot_time_sleep(duration: Duration) {
+    #[cfg(feature = "test-endpoint")]
+    tokio::select! {
+        () = kernel_boot_time_sleep(duration) => {}
+        () = simulated::slept_through(duration) => {}
+    }
+    #[cfg(not(feature = "test-endpoint"))]
+    kernel_boot_time_sleep(duration).await;
+}
+
+/// Ends when CLOCK_BOOTTIME has moved `duration`; never ends where that
+/// timer cannot be had.
+async fn kernel_boot_time_sleep(duration: Duration) {
     #[cfg(all(target_os = "linux", feature = "transport"))]
     if let Ok(timer) = linux::BootTimer::new(duration) {
         timer.expired().await;
@@ -52,6 +65,52 @@ async fn boot_time_sleep(duration: Duration) {
     #[cfg(not(all(target_os = "linux", feature = "transport")))]
     let _ = duration;
     std::future::pending::<()>().await;
+}
+
+/// Wakes the waits a simulated sleep may have covered.
+#[cfg(feature = "test-endpoint")]
+pub(crate) fn woke() {
+    simulated::woken().notify_waiters();
+}
+
+/// The boot-time timer's stand-in for [`crate::boot_clock::simulate_sleep`]:
+/// a router scenario cannot suspend the backend, so the wait counts the
+/// sleep it was told of instead.
+#[cfg(feature = "test-endpoint")]
+mod simulated {
+    use std::sync::OnceLock;
+    use std::time::{Duration, Instant};
+    use tokio::sync::Notify;
+
+    pub(super) fn woken() -> &'static Notify {
+        static WOKEN: OnceLock<Notify> = OnceLock::new();
+        WOKEN.get_or_init(Notify::new)
+    }
+
+    /// Ends once the sleep simulated since this call, with the time awake,
+    /// covers `duration`: at once if it does at the wake, else when the
+    /// rest has passed awake. Without such a sleep it never ends.
+    pub(super) async fn slept_through(duration: Duration) {
+        let (started, before) = (Instant::now(), crate::boot_clock::simulated_sleep());
+        loop {
+            let notified = woken().notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let slept = crate::boot_clock::simulated_sleep().saturating_sub(before);
+            if slept.is_zero() {
+                notified.await;
+                continue;
+            }
+            let gone = started.elapsed() + slept;
+            if gone >= duration {
+                return;
+            }
+            tokio::select! {
+                () = notified => {}
+                () = tokio::time::sleep(duration - gone) => return,
+            }
+        }
+    }
 }
 
 #[cfg(all(target_os = "linux", feature = "transport"))]
@@ -151,6 +210,52 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(5), "the boot-time timer never ended the wait");
         }
         assert!(tokio_started.elapsed() < Duration::from_millis(30), "tokio time moved: {:?}", tokio_started.elapsed());
+    }
+
+    // A router scenario's sleep ends each wait it covers at once, as the
+    // boot-time timer would at the wake, and moves the boot clock with it.
+    #[cfg(feature = "test-endpoint")]
+    #[tokio::test]
+    async fn a_simulated_sleep_ends_the_waits_it_covers() {
+        let before = crate::boot_clock::now();
+        let wait = tokio::spawn(sleep(Duration::from_secs(3600)));
+        let started = std::time::Instant::now();
+        tokio::task::yield_now().await;
+        crate::boot_clock::simulate_sleep(Duration::from_secs(3601));
+        tokio::time::timeout(Duration::from_secs(5), wait).await
+            .expect("the simulated sleep ended the hour's wait").unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(crate::boot_clock::now() - before >= Duration::from_secs(3601));
+    }
+
+    // A sleep shorter than the wait leaves the rest to pass awake, and a
+    // wait begun after a sleep counts none of it.
+    #[cfg(feature = "test-endpoint")]
+    #[tokio::test]
+    async fn a_shorter_sleep_leaves_the_rest_awake() {
+        let started = std::time::Instant::now();
+        let wait = tokio::spawn(sleep(Duration::from_secs(60)));
+        tokio::task::yield_now().await;
+        crate::boot_clock::simulate_sleep(Duration::from_millis(59_700));
+        tokio::time::timeout(Duration::from_secs(5), wait).await
+            .expect("the rest of the wait passed awake").unwrap();
+        let took = started.elapsed();
+        assert!(took >= Duration::from_millis(250) && took < Duration::from_secs(5), "{took:?}");
+
+        let started = std::time::Instant::now();
+        assert_eq!(timeout(Duration::from_millis(200), std::future::pending::<()>()).await, Err(TimedOut));
+        assert!(started.elapsed() >= Duration::from_millis(200), "{:?}", started.elapsed());
+    }
+
+    // Each test thread has its own sleep: one simulated here reaches no
+    // other test, nor a wait on another thread.
+    #[cfg(feature = "test-endpoint")]
+    #[tokio::test]
+    async fn a_simulated_sleep_stays_on_its_own_test_thread() {
+        crate::boot_clock::simulate_sleep(Duration::from_secs(10));
+        let elsewhere = std::thread::spawn(crate::boot_clock::simulated_sleep).join().unwrap();
+        assert_eq!(elsewhere, Duration::ZERO);
+        assert_eq!(crate::boot_clock::simulated_sleep(), Duration::from_secs(10));
     }
 
     #[tokio::test(start_paused = true)]

@@ -6,6 +6,10 @@
 //! so the difference of two of its instants is the real time gone by.
 //! Waits and timeouts keep `Instant`, which the stream and retry timers use.
 //! Where there is no /proc/uptime it is `Instant::now()`.
+//!
+//! Test-endpoint builds can also [`simulate_sleep`]: router scenarios have
+//! no suspend to put the backend through, so the time slept is added here,
+//! and [`crate::wake_timer`] ends the waits it covers.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -23,7 +27,65 @@ const BASE_ATTEMPTS: usize = 3;
 pub fn now() -> Instant {
     let mut clock = CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (instant, uptime) = clock.sample(read_uptime, Instant::now);
-    clock.reading(instant, uptime)
+    let reading = clock.reading(instant, uptime);
+    #[cfg(feature = "test-endpoint")]
+    let reading = reading + simulated::slept();
+    reading
+}
+
+/// A suspend of `duration` for router scenarios (test-endpoint builds only):
+/// every later reading moves on by it, as uptime would after a real sleep,
+/// and every [`crate::wake_timer`] wait it covers ends, while `Instant` and
+/// tokio's timers stand still, as they do in a suspend.
+#[cfg(feature = "test-endpoint")]
+// Called by the router's test requests; unused in a build without them.
+#[allow(dead_code)]
+pub fn simulate_sleep(duration: Duration) {
+    simulated::add(duration);
+    crate::wake_timer::woke();
+}
+
+/// The time [`simulate_sleep`] has added so far.
+#[cfg(feature = "test-endpoint")]
+pub(crate) fn simulated_sleep() -> Duration {
+    simulated::slept()
+}
+
+#[cfg(feature = "test-endpoint")]
+mod simulated {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    // One sleep for the whole backend a router scenario runs; in this
+    // crate's own tests one per thread, as each tokio test runs on its own,
+    // so a test's sleep reaches no other test running beside it.
+    #[cfg(not(test))]
+    static SLEPT_NANOS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(test)]
+    thread_local! {
+        static SLEPT_NANOS: AtomicU64 = const { AtomicU64::new(0) };
+    }
+
+    #[cfg(not(test))]
+    fn with<R>(read: impl FnOnce(&AtomicU64) -> R) -> R {
+        read(&SLEPT_NANOS)
+    }
+
+    #[cfg(test)]
+    fn with<R>(read: impl FnOnce(&AtomicU64) -> R) -> R {
+        SLEPT_NANOS.with(read)
+    }
+
+    pub(super) fn add(duration: Duration) {
+        let nanos = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+        with(|slept| {
+            let _ = slept.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |total| Some(total.saturating_add(nanos)));
+        });
+    }
+
+    pub(super) fn slept() -> Duration {
+        Duration::from_nanos(with(|slept| slept.load(Ordering::SeqCst)))
+    }
 }
 
 fn read_uptime() -> Option<Duration> {
