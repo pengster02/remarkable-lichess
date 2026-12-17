@@ -884,20 +884,25 @@ Minimum emulator smoke test:
   limiting chat. Try again shortly.", and the result's band says "Paused".
   A failure the wait named goes when the wait runs; any other stays.
   That wait and the game-action wait (`gameActionCooldown`) are each
-  account's own, as the backend keeps them (Lichess limits each user) and
-  sends neither again at a sign-in: main.qml's `followGameWaits` sets them
-  aside when another account signs in, with or without a sign-out, and an
-  account back again finds its own with the time it had left, less the time
-  since on the clock (`RequestCooldown.knownLeft`). A clock set back while
-  the wait ran or while the account was away leaves that time unknown, and
-  the wait is dropped rather than kept too long: the backend still holds
-  it, and its refusal at the next try names the time left. They are kept as long as
-  the screen runs; a reloaded screen learns an account's wait again from its
-  next refusal. On a reload the backend replays the action wait before any
-  sign-in, signed in or not: the screen takes it as the wait of the account
-  that signs in, unless a sign-in is asked for first, as the account that
-  met it is gone (`dropUnownedGameWaits`). The move wait stays, as the
-  backend keeps one for the tablet.
+  account's own, as the backend keeps them (Lichess limits each user):
+  main.qml's `followGameWaits` sets them aside on `TokenVerified` when
+  another account signs in, with or without a sign-out, and an account back
+  again finds its own with the time it had left, less the time since on the
+  clock (`RequestCooldown.knownLeft`). A clock set back while the wait ran
+  or while the account was away leaves that time unknown, and the wait is
+  dropped rather than kept too long. The backend still holds it: since
+  bd3bf15 it sends the action wait (`GameActionCooldown`) again right after
+  `TokenVerified` while it runs, which `followGameWaits` has already
+  handled, so it lands on the account that signed in, and a later or
+  longer figure than the screen's wins. The chat wait has no message of its
+  own; the refusal at the next try names its time left. A 429 that lands
+  after the switch is kept for the account that met it, not shown to the
+  other. The screen keeps the waits as long as it runs; a reloaded screen
+  learns them again from the backend, which on a reload replays the action
+  wait only while signed in. The screen takes a replayed one as the wait of
+  the account that signs in, unless a sign-in is asked for first, as the
+  account that met it is gone (`dropUnownedGameWaits`). The move wait stays,
+  as the backend keeps one for the tablet.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
@@ -1877,6 +1882,15 @@ With `NO_GAME` it starts with no game, and New game makes one:
   `CHALLENGE_ANSWER` says; the accepted game takes the challenge's ID, as
   on lila. A challenge asked for when its one game is already made, such
   as a Rematch, is refused with its terms logged ("90+3").
+- With `GAMES=N` it plays N games in a run, one at a time. Once a game is
+  over, the next request, a Rematch say, starts the next game an hour
+  after the last began, as the settings say from its start. It takes the
+  challenge's ID, or StandIn and its number in the run. The game over
+  keeps its routes under its ID, as lila keeps any game over: its chat,
+  read and written (a line Opp types after its end, with
+  `OPPONENT_SAYS_AFTER`, stays in its room), its export, its board stream
+  (its `gameFull`, then the end), its public stream and its History row,
+  newest first.
 Its game runs on `CLOCK` (`600+0` by default, `90+3` for 1.5+3, `3d` for
 three days a move), which sets
 the clock, speed and perf that `gameFull`, the stream and the playing list
@@ -2079,17 +2093,33 @@ no QML warning:
   never appeared. Since the reads start after the stream's own last lines,
   the card read "Opp: gg" when looked at 15 and 19 s after the move, and
   "Opp: anyone?" at 35 s, with no QML warning.
-- Open: a board opened mid-game, after the app restarted while the game
-  went on (`REPLY_AFTER=2 OPPONENT_RESIGNS=3 "OPPONENT_SAYS=2:hello
-  there"`), showed no line until the end, as its fresh stream had none.
-  Then the card read "Opp: hello there", said before the restart: with no
-  line from the stream to start after, the first read counts every line
-  as new. Reported to the backend. With the board open throughout, the
-  stream's own "hello there" was not shown again.
+- A board opened mid-game, after the app restarted while the game went on
+  (`REPLY_AFTER=2 OPPONENT_RESIGNS=3 "OPPONENT_SAYS=2:hello there"`),
+  showed no line until the end, as its fresh stream had none. Before
+  bd3bf15 the card then read "Opp: hello there", said before the restart:
+  with no line from the stream to start after, the first read counted
+  every line as new. Since bd3bf15 a board first opened past ply 1 takes
+  its first read as already shown. The card had no line 10 s after the
+  end, after reads at 0, 3 and 7 s. A line said within one read's
+  round-trip of the end would be missed; no human types that fast. With
+  the board open throughout, the stream's own "hello there" was not shown
+  again.
 - With backend 00e13fa, which waits for the reads to stop when the board
   is left, Home tapped on the card during the reads showed Home within
   1.5 s. No read came after it, and "still there?", typed at 9 s, was never
   read.
+- Rematch during the reads, with `GAMES=2 OPPONENT_RESIGNS=1 REPLY_AFTER=3
+  "OPPONENT_SAYS_AFTER=1:gg;9:still there?"`. The card read "You won ·
+  Black resigned" and "Opp: gg". Rematch, tapped about 10 s after the end,
+  sent "Opp · 10+0 Rapid · Casual · Black". The stand-in starts every game
+  with the player White, so the board opened as White on Chal0001. The
+  first game's reads stopped there: "still there?" was never read. The new
+  board showed no line from the first game. Its own end showed none at
+  first, then "Opp: gg" from its own read. History read "2 games loaded",
+  both "vs Opp · Win · Black resigned", and the top row opened 1. d4, the
+  newer game. While the new board waited for its first move, the backend
+  read `account/playing` every 2 s: the silent-clock-start probe, every
+  20 s outside test-endpoint builds. No QML warning.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
