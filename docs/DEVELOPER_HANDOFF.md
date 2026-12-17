@@ -2132,6 +2132,15 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   Home now reads them again with the games once the account's stream is
   back. The stand-in as first written played a move the app had hung up
   on but never answered it; its opponent now plays on either way.
+- Fifteen queens (`INCOMING=stay` with `FEN=Q5Q1/2QKQ3/Q6Q/Q4Q1Q/3k4/1Q4Q1/Q3Q3/2Q4Q
+  w - - 0 1`, 223 legal moves, after backend 6bdb2a0 gave move generation
+  room for any start Lichess takes): Home listed Opp's challenge as "You
+  play White · 10+0 · Casual · From Position", and Accept opened the board
+  on it, the material tray overlapping the fifteen queens with "+135" as
+  lila's does. The a8 queen offered the twelve squares python-chess lists;
+  a8–d5 read "You won · Checkmate", and Review started on the fifteen
+  queens with "1. Qa8d5#", disambiguated by the full square as standard
+  SAN needs there.
 
 The small box over the account name at the top right of every emulator
 shot belongs to the emulator, not the app: it stays with the app's top bar
