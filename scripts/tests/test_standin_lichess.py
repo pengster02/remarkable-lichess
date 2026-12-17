@@ -547,6 +547,36 @@ class StandinLichessTest(unittest.TestCase):
         ended = self.read_until(stream, lambda line: line.get("status") != "started")
         self.assertEqual((ended["status"], ended["winner"], len(ended["moves"].split())), ("resign", "white", 3))
 
+    def test_a_game_from_a_position_starts_there_and_ends_as_lila_ends_it(self):
+        fen = "7k/P7/8/8/8/8/8/K7 w - - 0 1"
+        self.start(FEN=fen, OPPONENT_MOVES="h8g7")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        full = json.loads(stream.readline())
+        self.assertEqual((full["initialFen"], full["variant"]["key"]), (fen, "fromPosition"))
+        listed = self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]
+        self.assertEqual((listed["fen"], listed["variant"]["key"]), (fen, "fromPosition"))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/e2e4")[0], 400, "no pawn on e2")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/a7a8q")[0], 200)
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/resign")
+        export = self.request("GET", "/game/export/StandIn1")[1]
+        self.assertEqual((export["variant"], export["initialFen"], export["moves"]), ("fromPosition", fen, "a8=Q+ Kg7"))
+
+        self.start(FEN="7k/8/6Q1/8/8/8/8/K7 w - - 0 1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/g6f7")
+        ended = self.read_until(stream, self.played(1))
+        self.assertEqual((ended["status"], "winner" in ended), ("stalemate", False))
+
+        self.start(FEN="7k/8/8/8/8/8/1p6/K7 w - - 0 1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/a1b2")
+        ended = self.read_until(stream, self.played(1))
+        self.assertEqual((ended["status"], "winner" in ended), ("draw", False), "bare kings")
+
+        with self.assertRaises(ValueError):
+            load_standin().Game({"FEN": "7k/8/8/8/8/8/8/K7 b - - 0 1"})
+
     def history(self, query=""):
         request = urllib.request.Request(f"{self.base}/api/games/user/Me?max=10&moves=true&lastFen=true{query}",
                                          headers={"Accept": "application/x-ndjson"})
