@@ -70,6 +70,7 @@ fn main() {
             a_challenge_slept_on_is_withdrawn_at_the_wake,
             a_start_in_seconds_reaches_lichess_in_its_own_units,
             a_chat_limit_holds_the_presets_until_it_runs,
+            a_computer_game_whose_answer_was_lost_is_found,
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
             a_move_slept_on_is_settled_at_the_wake,
@@ -2136,6 +2137,48 @@ fn resume_as_other_account(lichess: &mock_lichess::MockLichess, frontend: &mut F
     let mut board = BoardModel::default();
     board.read(frontend, "the other account's board", moves.len());
     board
+}
+
+/// The answer to a computer game request is lost, though Lichess started the
+/// game: the account stream's announcement of a game at the requested level
+/// opens it, rather than a retry starting a second one. A game against
+/// another level, or one announced before the request, is not taken for it.
+/// Without an announcement the player is pointed to Home, not told to retry.
+#[cfg(feature = "test-endpoint")]
+fn a_computer_game_whose_answer_was_lost_is_found() {
+    const AI: &str = "POST /api/challenge/ai";
+    let (lichess, mut frontend) = signed_in("lost-computer-game");
+    let start = |id: &str, level: u8| json!({"type": "gameStart", "game": {
+        "id": id, "gameId": id, "fullId": format!("{id}abcd"), "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "ai", "speed": "rapid", "rated": false, "status": {"id": 20, "name": "started"},
+        "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": null, "username": format!("A.I. level {level}"), "ai": level},
+        "compat": {"bot": false, "board": true},
+    }});
+    // An older game at the same level, announced before the request.
+    lichess.push("/api/stream/event", start("old00001", 4));
+    frontend.read_until("the older game", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameStarted" && reply["game_id"] == "old00001")
+    });
+    lichess.hang_up(AI);
+    frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 9320}));
+    lichess.wait_for_request(AI);
+    lichess.push("/api/stream/event", start("lvl30001", 3));
+    lichess.push("/api/stream/event", start("lost0001", 4));
+    let created = |reply: &Value| reply["type"] == "ComputerGameCreated" && reply["request_id"] == 9320;
+    let replies = frontend.read_until("the found game", |replies| replies.iter().any(created));
+    assert_eq!(replies.into_iter().find(created).unwrap()["game_id"], "lost0001");
+    // Lost again, and nothing started this time.
+    frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 9321}));
+    let failed = |reply: &Value| reply["type"] == "MatchCreationFailed" && reply["request_id"] == 9321;
+    let asked = Instant::now();
+    let replies = frontend.read_until("the lost request", |replies| replies.iter().any(failed));
+    assert!(asked.elapsed() >= Duration::from_secs(4), "looked for {:?}", asked.elapsed());
+    assert_eq!(replies.into_iter().find(failed).unwrap()["message"],
+        "Lichess didn't answer. If the game started, it is on Home.");
+    assert_eq!(lichess.requests().iter().filter(|request| *request == AI).count(), 2, "{:#?}", lichess.requests());
+    drop((frontend, lichess));
 }
 
 /// A game against Stockfish: created from New game, then a takeback goes
@@ -8723,6 +8766,11 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
             let random = self.next() as u32;
             json!(self.pick(&[0, 1, 2, 3, 7, 59, 60, 180, 181, 10_000, u32::MAX - 1, u32::MAX, random]))
         }
+        // Mostly absent, as older clients send it; otherwise a start Lichess
+        // takes in seconds, or one it does not.
+        fn limit_seconds(&self) -> Value {
+            if self.chance(75) { Value::Null } else { json!(self.pick(&[15, 30, 45, 90, 0, 20, 60, u32::MAX])) }
+        }
         fn maybe(&self, value: Value) -> Value {
             if self.chance(20) { Value::Null } else { value }
         }
@@ -8765,19 +8813,22 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
             6 => json!({"type": "RequestHomeRatings", "request_id": r.number(), "replay_cached": r.chance(50)}),
             7 => json!({"type": r.pick(&["ResumeGame", "RequestBoardSnapshot", "LeaveGame"]), "game_id": r.id()}),
             8 => json!({
-                "type": "CreateSeek", "minutes": r.number(), "increment": r.number(), "days": r.maybe(r.number()),
+                "type": "CreateSeek", "minutes": r.number(), "limit_seconds": r.limit_seconds(), "increment": r.number(),
+                "days": r.maybe(r.number()),
                 "rated": r.chance(50), "color": r.pick(&["white", "black", "random", "", "purple"]),
                 "rating_range": r.maybe(json!({"min": r.number(), "max": r.number()})),
                 "variant": r.maybe(json!(r.pick(&["standard", "chess960", "fromPosition", "atomic", ""]))), "request_id": request_id,
             }),
             9 => json!({
-                "type": "CreateChallenge", "username": r.id(), "minutes": r.number(), "increment": r.number(),
+                "type": "CreateChallenge", "username": r.id(), "minutes": r.number(), "limit_seconds": r.limit_seconds(),
+                "increment": r.number(),
                 "days": r.maybe(r.number()), "rated": r.chance(50), "color": r.pick(&["white", "black", "random", ""]),
                 "fen": r.maybe(r.fen()), "variant": r.maybe(json!(r.pick(&["standard", "chess960", "fromPosition"]))),
                 "request_id": request_id,
             }),
             10 => json!({
-                "type": "ChallengeAi", "level": r.pick(&[0, 1, 4, 8, 9, 255]), "minutes": r.number(), "increment": r.number(),
+                "type": "ChallengeAi", "level": r.pick(&[0, 1, 4, 8, 9, 255]), "minutes": r.number(),
+                "limit_seconds": r.limit_seconds(), "increment": r.number(),
                 "days": r.maybe(r.number()), "color": r.maybe(json!(r.pick(&["white", "black", "random"]))),
                 "fen": r.maybe(r.fen()), "variant": r.maybe(json!("chess960")), "request_id": request_id,
             }),
@@ -8818,7 +8869,8 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
             24 => json!({"type": r.pick(&["CancelGameHistory", "CancelPgnExport"]), "request_id": r.number()}),
             25 => json!({"type": "RequestPgnExport", "game_id": r.id(), "request_id": r.number()}),
             26 => json!({
-                "type": "CreateOpenChallenge", "minutes": r.number(), "increment": r.number(), "rated": r.chance(50),
+                "type": "CreateOpenChallenge", "minutes": r.number(), "limit_seconds": r.limit_seconds(),
+                "increment": r.number(), "rated": r.chance(50),
                 "variant": r.maybe(json!("chess960")), "request_id": request_id,
             }),
             27 => json!({

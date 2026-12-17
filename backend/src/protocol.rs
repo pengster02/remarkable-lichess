@@ -339,6 +339,7 @@ pub enum FrontendMessage {
     // `color` field since the *joiner* picks color by which of urlWhite/urlBlack
     // they open, not the creator (see BackendMessage::OpenChallengeCreated).
     CreateOpenChallenge {
+        #[serde(default)]
         minutes: u32,
         #[serde(default)]
         limit_seconds: Option<u32>,
