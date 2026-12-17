@@ -6598,8 +6598,13 @@ impl RetryWait {
     }
 
     fn remaining_duration(&self) -> Option<Duration> {
+        self.remaining_duration_at(crate::boot_clock::now())
+    }
+
+    /// What is left as of `now`, a boot-clock reading.
+    fn remaining_duration_at(&self, now: Instant) -> Option<Duration> {
         let awake = self.started.elapsed();
-        let by_boot_clock = crate::boot_clock::now().saturating_duration_since(self.started_by_boot_clock);
+        let by_boot_clock = now.saturating_duration_since(self.started_by_boot_clock);
         // The boot clock counts only a real sleep: its readings can run a
         // hundredth ahead of the monotonic clock's, and a wait read to the
         // millisecond would come out short.
@@ -6672,6 +6677,32 @@ mod retry_wait_sleep_tests {
         wait.started_by_boot_clock -= Duration::from_secs(60 * 60);
         assert!(wait.remaining().is_none());
     }
+
+    // The wait to the end of a rate limit ends at a wake past it, and one
+    // short of it leaves the rest to run awake.
+    #[cfg(feature = "test-endpoint")]
+    #[tokio::test]
+    async fn a_cooldown_wait_ends_at_a_wake_past_it() {
+        let cooldown = super::HeaderRetryCooldown::default();
+        cooldown.set(RetryWait::new(LICHESS_RATE_LIMIT_DELAY, ReadWaitReason::RateLimited));
+        let sleeps = async {
+            tokio::task::yield_now().await;
+            crate::boot_clock::simulate_sleep(Duration::from_secs(30));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(cooldown.remaining().is_some_and(|left| left <= Duration::from_secs(30)));
+            crate::boot_clock::simulate_sleep(Duration::from_secs(31));
+            std::future::pending::<()>().await;
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                biased;
+                waited = cooldown.wait_until_ready() => waited,
+                () = sleeps => unreachable!(),
+            }
+        });
+        assert_eq!(waited.await, Ok(true));
+        assert!(cooldown.remaining().is_none());
+    }
 }
 
 #[derive(Clone, Default)]
@@ -6699,11 +6730,17 @@ impl HeaderRetryCooldown {
 
     async fn wait_until_ready(&self) -> bool {
         let mut waited = false;
-        while let Some(remaining) = self.remaining() {
+        loop {
+            // The time left and its deadline from one reading, so a sleep
+            // after it counts toward the wait wherever it falls.
+            let now = crate::boot_clock::now();
+            let remaining = self.0.lock().expect("retry wait lock poisoned")
+                .as_ref().and_then(|wait| wait.remaining_duration_at(now));
+            let Some(remaining) = remaining else { break };
             // Adding the full hint to an Instant can overflow. A short
             // polling interval would repeatedly wake the tablet. The wake
             // timer counts the tablet's sleep, as the wait itself does.
-            crate::wake_timer::sleep(remaining.min(Duration::from_secs(24 * 60 * 60))).await;
+            crate::wake_timer::sleep_until(now + remaining.min(Duration::from_secs(24 * 60 * 60))).await;
             waited = true;
         }
         waited
