@@ -8383,6 +8383,10 @@ async fn run_match_request(
                 None => Err((anyhow::Error::new(LostComputerGame), None)),
             }
         }
+        // A correspondence seek is one POST that returns its ID: Lichess may
+        // have posted it, and a second one could pair a second game.
+        Err((error, None)) if outcome_unknown(&error) && matches!(request.kind, MatchKind::Seek { .. })
+            && request.days.is_some() => Err((anyhow::Error::new(LostCorrespondenceSeek), None)),
         Err(failure) => Err(failure),
     };
     let reply = match result {
@@ -8428,6 +8432,18 @@ impl std::fmt::Display for LostComputerGame {
 }
 
 impl std::error::Error for LostComputerGame {}
+
+/// A correspondence seek whose answer was lost: it may be posted.
+#[derive(Debug)]
+struct LostCorrespondenceSeek;
+
+impl std::fmt::Display for LostCorrespondenceSeek {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lichess didn't answer. The seek may be posted; a game it pairs shows on Home.")
+    }
+}
+
+impl std::error::Error for LostCorrespondenceSeek {}
 
 /// The game Lichess started for a computer game request whose answer was
 /// lost: one at the requested level that the account stream announced first

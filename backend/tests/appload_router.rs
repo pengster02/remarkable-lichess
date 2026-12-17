@@ -2143,7 +2143,8 @@ fn resume_as_other_account(lichess: &mock_lichess::MockLichess, frontend: &mut F
 /// game: the account stream's announcement of a game at the requested level
 /// opens it, rather than a retry starting a second one. A game against
 /// another level, or one announced before the request, is not taken for it.
-/// Without an announcement the player is pointed to Home, not told to retry.
+/// Without an announcement the player is pointed to Home, not told to retry,
+/// as for a correspondence seek whose answer was lost.
 #[cfg(feature = "test-endpoint")]
 fn a_computer_game_whose_answer_was_lost_is_found() {
     const AI: &str = "POST /api/challenge/ai";
@@ -2178,6 +2179,14 @@ fn a_computer_game_whose_answer_was_lost_is_found() {
     assert_eq!(replies.into_iter().find(failed).unwrap()["message"],
         "Lichess didn't answer. If the game started, it is on Home.");
     assert_eq!(lichess.requests().iter().filter(|request| *request == AI).count(), 2, "{:#?}", lichess.requests());
+    // A correspondence seek is one POST too: lost, it may be posted, so the
+    // player is not told to post it again.
+    lichess.hang_up("POST /api/board/seek");
+    frontend.send(json!({"type": "CreateSeek", "days": 3, "rated": false, "request_id": 9322}));
+    let failed = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == 9322;
+    let replies = frontend.read_until("the lost seek", |replies| replies.iter().any(failed));
+    assert_eq!(replies.into_iter().find(failed).unwrap()["message"],
+        "Lichess didn't answer. The seek may be posted; a game it pairs shows on Home.");
     drop((frontend, lichess));
 }
 
