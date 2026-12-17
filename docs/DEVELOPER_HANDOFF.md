@@ -1494,6 +1494,16 @@ Minimum emulator smoke test:
   letter, or K/Q for the outermost rook on that side (X-FEN, as shakmaty
   writes it). An own piece on any square the king or rook crosses or lands
   on rules the premove out.
+- A castle is marked by the squares of that same UCI wherever it is shown:
+  live from the backend's `last_move`, and from the positions when the
+  board steps back or Review or its variation arrows show it
+  (`ChessDisplay.moveEndpoints`, given the game's Chess960 flag). There a
+  castle is the move that changes both the king and a rook, or, in
+  Chess960, only the rook crossing its own king (the king already on g1 or
+  c1) or only the king going two files or more (the rook already on f1 or
+  d1). Outside Chess960 one off e1/e8 with the a/h rook marks the king's
+  two squares; any other marks the king's square and its rook's (g1 and h1
+  for O-O with the king staying on g1), as lila marks it.
 - A Chess960 review's opening explorer asks the Lichess database and hides
   the Masters choice (`GameReviewScreen.explorerDatabase`), from the game's
   `variant` (History's summary or the archive's details). The backend
@@ -1815,9 +1825,11 @@ out loses on time. `OPPONENT_MOVES` scripts Opp's moves (so a mate can be
 set up either way) and `OPPONENT_RESIGNS` has Opp resign at a given ply.
 `FEN` (a position with White to move) starts the game there as lila's
 fromPosition: `gameFull`'s `initialFen`, From Position wherever the game is
-listed, and the export's `initialFen`, with stalemate and bare kings ending
-it as on lila. A New game or Rematch request's position is logged with its
-terms.
+listed, and the export's `initialFen`, with stalemate, bare kings and
+fifty moves ending it as on lila. `VARIANT=chess960` plays Chess960 from
+`FEN`'s starting position instead (the standard one by default), every
+castle going king onto rook, as lila takes and sends it. A New game or
+Rematch request's position is logged with its terms.
 Once its game is over it is the account's history (`/api/games/user`,
 ndjson, with the rated, color and until filters), so History and Review
 can be opened on it.
@@ -2046,6 +2058,17 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   without progress"; the stand-in draws there as lila's autoDraw does, not
   at FIDE's seventy-five. Review opened on the starting position with
   "60. Rb2".
+- Chess960 (`VARIANT=chess960`, start qnrbbnkr): Home listed "Your move ·
+  Blitz · Chess960" and the board "Casual Blitz • Chess960 • 3 min + 2
+  sec/move" on that start. After Ng3, the king on g1 offered f1 and its own
+  h1 rook; the tap on h1 sent `g1h1`, leaving the king on g1 and the rook on
+  f1, and Opp's `g8h8` did the same for Black, marked g8 and h8. Moves read
+  "1. Ng3 Ng6 2. O-O O-O", and Starting position showed the Chess960 start.
+  Review ("Casual Blitz · Chess960 · White resigned") started there and
+  ended with both kings on g and both rooks on f. Before this pass,
+  stepping back to a castle, and Review, marked the rook's own move (h1
+  and f1) where the live board had marked the king and its rook; both now
+  mark g1 and h1, as lila's UCI names the castle.
 - A gateway 504 (backend a8e1bb7; the stand-in's `gateway` fault answers
   504 in HTML and carries the request out a second later): e4 read
   "Checking whether e4 was played…", then showed once the stream had it,

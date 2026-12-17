@@ -627,6 +627,31 @@ class StandinLichessTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_standin().Game({"FEN": "7k/8/8/8/8/8/8/K7 b - - 0 1"})
 
+    def test_a_chess960_game_castles_the_king_onto_its_rook(self):
+        fen = "qnrbbnkr/pppppppp/8/8/8/8/PPPPPPPP/QNRBBNKR w KQkq - 0 1"
+        self.start(VARIANT="chess960", FEN=fen, OPPONENT_MOVES="f8g6,g8h8")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        full = json.loads(stream.readline())
+        self.assertEqual((full["initialFen"], full["variant"]["key"]), (fen, "chess960"))
+        listed = self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]
+        self.assertEqual(listed["variant"]["key"], "chess960")
+        self.request("POST", "/api/board/game/StandIn1/move/f1g3")
+        self.read_until(stream, self.played(2))
+        # O-O with the king on g1 is the king onto the h1 rook, the king staying put.
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/g1h1")[0], 200)
+        state = self.read_until(stream, self.played(4))
+        self.assertEqual(state["moves"], "f1g3 f8g6 g1h1 g8h8", "Opp castles king onto rook too")
+        self.request("POST", "/api/board/game/StandIn1/resign")
+        export = self.request("GET", "/game/export/StandIn1")[1]
+        self.assertEqual((export["variant"], export["initialFen"], export["moves"]),
+                         ("chess960", fen, "Ng3 Ng6 O-O O-O"))
+
+        self.start(VARIANT="chess960")
+        full = json.loads(self.open_stream("/api/board/game/stream/StandIn1").readline())
+        self.assertEqual(full["initialFen"], "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1")
+        with self.assertRaises(ValueError):
+            load_standin().Game({"VARIANT": "chess960", "FEN": "7k/8/8/8/8/8/8/K7 w - - 0 1"})
+
     def history(self, query=""):
         request = urllib.request.Request(f"{self.base}/api/games/user/Me?max=10&moves=true&lastFen=true{query}",
                                          headers={"Accept": "application/x-ndjson"})
