@@ -1,4 +1,5 @@
 import contextlib
+import http.client
 import importlib.util
 import io
 import json
@@ -170,6 +171,97 @@ class StandinLichessTest(unittest.TestCase):
         end = self.read_until(stream, lambda line: line.get("status") == "resign")
         self.assertEqual(end.get("winner"), "black")
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/e2e4")[0], 400)
+
+    def test_the_opponents_draw_offer_is_declined_or_accepted(self):
+        self.start(OPPONENT_OFFERS="2:draw,4:draw")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertTrue(self.read_until(stream, self.played(2)).get("bdraw"))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/draw/no")[0], 200)
+        self.assertNotIn("bdraw", self.read_until(stream, lambda line: line.get("type") == "gameState"))
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        self.assertTrue(self.read_until(stream, self.played(4)).get("bdraw"))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/draw/yes")[0], 200)
+        end = self.read_until(stream, lambda line: line.get("status") == "draw")
+        self.assertNotIn("winner", end)
+        self.assertTrue(end.get("bdraw"), "the accepted offer stays on the final frame, as on lila")
+
+    def test_a_move_declines_the_opponents_offer(self):
+        self.start(OPPONENT_OFFERS="2:takeback")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertTrue(self.read_until(stream, self.played(2)).get("btakeback"))
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        self.assertNotIn("btakeback", self.read_until(stream, self.played(3)))
+
+    def test_the_opponents_takeback_goes_back_over_its_move_and_it_plays_again(self):
+        self.start(OPPONENT_OFFERS="2:takeback")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertTrue(self.read_until(stream, self.played(2)).get("btakeback"))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/takeback/yes")[0], 200)
+        back = self.read_until(stream, self.played(1))
+        self.assertNotIn("btakeback", back)
+        again = self.read_until(stream, self.played(2))
+        self.assertNotIn("btakeback", again, "offered once")
+        # Our own proposal still goes to Opp as before.
+        self.request("POST", "/api/board/game/StandIn1/takeback/yes")
+        self.assertTrue(self.read_until(stream, lambda line: line.get("wtakeback")))
+
+    def test_the_player_withdraws_its_own_offers_as_on_lila(self):
+        self.start(TAKEBACK_ANSWERS="yes", ANSWER_AFTER="0.3")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/draw/yes")
+        self.assertTrue(self.read_until(stream, lambda line: line.get("wdraw")))
+        self.request("POST", "/api/board/game/StandIn1/draw/no")
+        self.read_until(stream, lambda line: line.get("type") == "gameState" and "wdraw" not in line)
+        self.request("POST", "/api/board/game/StandIn1/takeback/yes")
+        self.assertTrue(self.read_until(stream, lambda line: line.get("wtakeback")))
+        self.request("POST", "/api/board/game/StandIn1/takeback/no")
+        self.read_until(stream, lambda line: line.get("type") == "gameState" and "wtakeback" not in line)
+        time.sleep(0.6)
+        self.assertEqual(len(self.game.moves), 2, "a withdrawn proposal is not answered")
+
+    def test_refused_moves_are_not_played(self):
+        self.start(MOVE_FAILS="429,500")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/e2e4")[0], 429)
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/e2e4")[0], 500)
+        self.assertEqual(self.game.moves, [])
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/e2e4")[0], 200)
+        self.read_until(stream, self.played(2))
+
+    def test_a_dropped_move_is_not_played_and_a_lost_one_is(self):
+        self.start(MOVE_FAILS="drop,lost")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        hung_up = (urllib.error.URLError, ConnectionError, http.client.HTTPException)
+        with self.assertRaises(hung_up):
+            self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertEqual(self.game.moves, [], "a dropped move is not played")
+        with self.assertRaises(hung_up):
+            self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertEqual(self.game.moves, [], "a lost move is played only after the hang-up")
+        self.read_until(stream, self.played(2))
+        self.assertEqual(self.game.moves[0], "e2e4", "a lost move is played, though unanswered")
+
+    def test_the_board_stream_is_cut_once(self):
+        self.start(DROP_STREAM_AFTER="0.3")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        started = time.monotonic()
+        with self.assertRaises(Exception):
+            # A cut chunked response: no end chunk, so reading fails.
+            while time.monotonic() - started < WAIT:
+                if not stream.readline():
+                    raise ConnectionError("the stream ended")
+        self.assertLess(time.monotonic() - started, 2)
+        again = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(again.readline())["type"], "gameFull")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(again, self.played(2))
 
 
 if __name__ == "__main__":

@@ -1755,9 +1755,14 @@ signs in with any token, and one game whose opponent answers each move. It
 also serves the game's JSON export, so Review opens on it. Its header lists
 what else it plays as lila does: draw offers, takeback answers,
 resigning and aborting, an opponent who leaves (`OPPONENT_LEAVES`) so a win
-or draw can be claimed, and game rules such as `noEarlyDraw` (`RULES`). It
-needs python-chess; `python3 -m unittest discover -s scripts/tests` tests it
-along with the tablet packaging.
+or draw can be claimed, an opponent who offers a draw or a takeback at given
+plies (`OPPONENT_OFFERS`), and game rules such as `noEarlyDraw` (`RULES`).
+It also fakes faults: moves Lichess refuses with a given status, or hangs
+up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
+and a board stream cut once a few seconds after it opens
+(`DROP_STREAM_AFTER`). It needs python-chess;
+`python3 -m unittest discover -s scripts/tests` tests it along with the
+tablet packaging.
 
 A pass on 2026-12-16 (Qt 6.4.2, current upstream AppLoad through
 `build-appload.sh`) found no warning from the app's QML:
@@ -1785,6 +1790,35 @@ no QML warning either:
   confirmed, the game ended as "Aborted".
 - Review game opened the aborted game on its starting position, and the won
   game with its moves and "Black left the game".
+
+A later pass that day, with the opponent's offers and the faults, found no
+QML warning:
+
+- With `OPPONENT_OFFERS=2:draw,4:takeback`, the board showed "Draw offered"
+  with Accept and Decline. Decline sent one decline and the board went back
+  to "Your move". The takeback offer came at its ply; Accept took back the
+  opponent's move, which then played another.
+- A takeback of the player's own showed "Takeback pending" on Game actions.
+  Cancel takeback offer sent one withdrawal, and the opponent's answer, due
+  later, never came, as on lila, whose `takeback/no` withdraws one's own
+  proposal as well as declining the opponent's.
+- Accepting a draw ended the game as "Draw by agreement", and Review said the
+  same. The final frame keeps the accepted offer's flag, as lila's does,
+  which is how the backend tells an agreed draw from any other.
+- With `MOVE_FAILS=429,500`, the first move came back to its square under
+  "Lichess is limiting moves", and a move tried during the minute's wait
+  was not sent. The next was refused as "Move rejected: Lichess is having
+  trouble. Try again shortly.", with no wait, and the one after was played.
+- With `MOVE_FAILS=drop,lost`, the board said "Checking whether e4 was
+  played…" after each hang-up. The dropped move, never streamed, came back
+  after the board's 5 s wait as "e4 wasn't played. The connection to Lichess
+  failed. Try again." The lost one, streamed a second after the hang-up,
+  stayed played with no error, and the opponent's reply followed.
+- With `DROP_STREAM_AFTER`, the backend opened the board stream again at
+  once, whether the cut came before any move, just after the opponent's
+  reply, or while its draw offer stood. The board kept its moves and
+  last-move marks and the standing offer, and later moves went out and were
+  answered; a move over the offer declined it, as on lila.
 
 A test-endpoint backend drops a departure notice that is not refreshed
 within 4 s. A stand-in that resends at lila's 5 s tick therefore shows each
