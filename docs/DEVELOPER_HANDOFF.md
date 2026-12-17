@@ -2092,6 +2092,17 @@ QML warning:
   back once the 8 s had passed. Hello, then answered 503 on its own route,
   read "Not sent · Lichess chat is temporarily unavailable. Wait before
   trying again." with only the presets greyed. No QML warning.
+- A token Lichess refuses (401) wherever it is met signs the account out.
+  With `MOVE_FAILS=401`, e4 was answered 401 and the app went straight to
+  the sign-in screen, which read "Lichess rejected the current sign-in.
+  Sign in again." above the QR code. With `HISTORY_FAILS=401`, History's
+  first page did the same, and with `PLAYING_FAILS=401` Home's first read
+  at start-up did too. The saved token is kept: restarted, the app checked
+  it again (the stand-in still took it) and showed Home. With
+  `MOVE_FAILS=403`, the move came back under "Move rejected: " and the
+  answer's own text, which is the stand-in's "Server error"; lila answers
+  a move 403 only for a token without board:play, which sign-in already
+  refuses. No QML warning in any run.
 - With `DROP_STREAM_AFTER`, the backend opened the board stream again at
   once, whether the cut came before any move, just after the opponent's
   reply, or while its draw offer stood. The board kept its moves and
