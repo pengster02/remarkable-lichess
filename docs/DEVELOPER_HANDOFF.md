@@ -832,7 +832,11 @@ Minimum emulator smoke test:
   band beside the result card, above the result dock and behind the same
   `TapGuard`, so the card is not changed. A surface too short for the card
   below that band (beside the board, a dock over both cards) shows none
-  there, as they would cover the card; Actions still has them.
+  there, as they would cover the card; Actions still has them. A preset
+  that failed frees itself, and Actions' caption says why on up to two
+  lines; when the POST's answer was lost but Lichess took the line, the
+  backend's `ChatFailed` is followed by a `ChatSent` from the stream's echo,
+  which marks it sent and takes back the failure if it was that preset's.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
@@ -1767,10 +1771,13 @@ also serves the game's JSON export, so Review opens on it. Its header lists
 what else it plays as lila does: draw offers, takeback answers,
 resigning and aborting, an opponent who leaves (`OPPONENT_LEAVES`) so a win
 or draw can be claimed, an opponent who offers a draw or a takeback at given
-plies (`OPPONENT_OFFERS`), and game rules such as `noEarlyDraw` (`RULES`).
+plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`), and
+player chat: the player's lines echoed on the board stream as lila echoes
+them, and lines the opponent says at given plies (`OPPONENT_SAYS`).
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
-game actions treated the same way (`ACTION_FAILS`), and a board stream cut
+game actions and chat lines treated the same way (`ACTION_FAILS`,
+`CHAT_FAILS`), and a board stream cut
 once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
 tablet packaging.
@@ -1844,6 +1851,26 @@ QML warning:
   reply, or while its draw offer stood. The board kept its moves and
   last-move marks and the standing offer, and later moves went out and were
   answered; a move over the offer declined it, as on lila.
+
+A pass on 2026-12-17 at chat, with `OPPONENT_SAYS=0:Hi there;2:Good luck`,
+found no QML warning:
+
+- The opponent's greeting showed on the status line as the board opened,
+  "Opp: Hi there", and went when the player's move landed; its line for
+  ply 2 came with its reply.
+- Game actions offered the four start presets. Hello showed a check once
+  Lichess took it, and the stream's echo of it showed nothing more.
+- After the player resigned, the result's band offered Good game, Well
+  played and Thank you. Good game, sent after the end, showed its check.
+- With `CHAT_FAILS=lost,drop,429`, a dropped Hello read "Not sent · The
+  connection to Lichess failed. Try again." and could be tapped again. A
+  lost one read the same at first, and Lichess's echo then marked it sent
+  under that same failure; the board now takes the failure back when the
+  echo names the preset that failed. One answered 429 cut its reason to
+  "Lichess is limiting requests. Wait before tryi…" on every canvas; the
+  caption now takes a second line. A Hello tapped again just after that
+  429 went to Lichess: the backend holds moves and game actions for
+  Lichess's minute after a 429, and chat not yet.
 
 A test-endpoint backend drops a departure notice that is not refreshed
 within 4 s. A stand-in that resends at lila's 5 s tick therefore shows each

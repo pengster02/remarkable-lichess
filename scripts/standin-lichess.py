@@ -41,6 +41,12 @@ As on Lichess:
   move does. As on lila, draw/no and takeback/no also withdraw the player's
   own offer.
 
+- The player's chat (POST .../chat, room and text) is echoed on the board
+  stream as lila does, the game over or not. OPPONENT_SAYS (PLY:text
+  entries split by ";", such as "0:Hi there;2:Good luck") has Opp say a line
+  with the move that brings the game to that ply; ply 0 as the board first
+  opens.
+
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
   player's first legal moves, one entry each. An HTTP status answers the move
@@ -52,6 +58,8 @@ Faults, to see how the app takes them:
 - ACTION_FAILS does the same to the player's first game actions besides
   moves (draw, takeback, abort, resign and claims), one entry each; a "lost"
   one is carried out a second after the hang-up, if it still can be.
+- CHAT_FAILS does the same to the player's first chat lines; a "lost" one
+  is still echoed on the stream a second after the hang-up.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -67,6 +75,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import chess
@@ -88,8 +97,9 @@ ROUTES = {
 }
 # lila Game.rulePreventsDraw: noEarlyDraw holds until ply 60.
 EARLY_DRAW_PLIES = 60
-# How long after hanging up a "lost" move or action (MOVE_FAILS, ACTION_FAILS)
-# it is carried out: within the 5 s the board waits for a move on the stream.
+# How long after hanging up a "lost" move, action or chat line (MOVE_FAILS,
+# ACTION_FAILS, CHAT_FAILS) it is carried out: within the 5 s the board waits
+# for a move on the stream.
 LOST_AFTER = 1.0
 REFUSED = "This action is not allowed"
 # The game actions besides moves, which ACTION_FAILS takes.
@@ -141,8 +151,14 @@ class Game:
                 self.offers[int(ply)] = kind
         self.move_failures = failures(environ, "MOVE_FAILS")
         self.action_failures = failures(environ, "ACTION_FAILS")
+        self.chat_failures = failures(environ, "CHAT_FAILS")
         drop = environ.get("DROP_STREAM_AFTER")
         self.drop_after = float(drop) if drop else None
+        self.sayings = {}
+        for saying in (environ.get("OPPONENT_SAYS") or "").split(";"):
+            if saying.strip():
+                ply, text = saying.split(":", 1)
+                self.sayings[int(ply)] = text.strip()
         self.streams = {EVENT_STREAM: [], BOARD_STREAM: [], PUBLIC_STREAM: []}
         self.random = random.Random(7)
 
@@ -200,6 +216,16 @@ class Game:
 
     def push_state(self):
         self.push(BOARD_STREAM, self.state_line())
+
+    @staticmethod
+    def chat_line(username, text, room="player"):
+        return {"type": "chatLine", "room": room, "username": username, "text": text}
+
+    def say(self, text, room):
+        """The player's chat line, echoed on the board stream as lila does."""
+        with self.lock:
+            self.push(BOARD_STREAM, self.chat_line("Me", text, room))
+        print(f"player says {text!r} in the {room} room", flush=True)
 
     def early_draw_refused(self):
         return "noEarlyDraw" in self.rules and len(self.moves) < EARLY_DRAW_PLIES
@@ -323,8 +349,12 @@ class Game:
             if offer:
                 self.flags["b" + offer] = True
             self.push_state()
+            saying = self.sayings.pop(len(self.moves), None)
+            if saying:
+                self.push(BOARD_STREAM, self.chat_line("Opp", saying))
             leaving = self.leaves_after is not None and len(self.moves) >= self.leaves_after
-        print(f"opponent plays {move.uci()}" + (f" and offers a {offer}" if offer else ""), flush=True)
+        print(f"opponent plays {move.uci()}" + (f" and offers a {offer}" if offer else "") +
+              (f" and says {saying!r}" if saying else ""), flush=True)
         if leaving:
             self.leave()
 
@@ -388,8 +418,8 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.shutdown(socket.SHUT_RDWR)
 
     def fail(self, failure, what, late):
-        """Answers with a MOVE_FAILS or ACTION_FAILS entry; late carries out
-        a lost one."""
+        """Answers with a MOVE_FAILS, ACTION_FAILS or CHAT_FAILS entry; late
+        carries out a lost one."""
         if failure in ("drop", "lost"):
             print(f"{what} hung up on unanswered", flush=True)
             if failure == "lost":
@@ -417,6 +447,10 @@ class Handler(BaseHTTPRequestHandler):
             game.streams[path].append(write)
             if first is not None:
                 write((json.dumps(first) + "\n").encode())
+            # What Opp says at ply 0, it says as the board first opens.
+            greeting = game.sayings.pop(0, None) if path == BOARD_STREAM else None
+            if greeting:
+                write((json.dumps(game.chat_line("Opp", greeting)) + "\n").encode())
             drop_after = game.drop_after if path == BOARD_STREAM else None
             if drop_after is not None:
                 game.drop_after = None
@@ -465,6 +499,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, ROUTES[key]) if key in ROUTES else self.reply(404, {"error": "Not found"})
 
         command = key[len(action):]
+        if command == "chat":
+            # Lichess takes chat after the game too, and echoes each line on
+            # the stream, the player's own included.
+            form = urllib.parse.parse_qs(body.decode())
+            room, text = form.get("room", [""])[0], form.get("text", [""])[0]
+            if room not in ("player", "spectator") or not text.strip():
+                return self.refuse()
+            if game.chat_failures:
+                return self.fail(game.chat_failures.pop(0), f"chat {text!r}", lambda: game.say(text, room))
+            game.say(text, room)
+            return self.reply(200, {"ok": True})
         with game.lock:
             if game.status != "started":
                 return self.refuse("Not your turn, or game already over")

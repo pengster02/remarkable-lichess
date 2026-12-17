@@ -262,6 +262,79 @@ TestCase {
         compare(sentChat().length, count)
     }
 
+    // A send whose answer was lost fails at once, and Lichess's echo of the
+    // line comes a moment later as ChatSent: the preset shows sent, and its
+    // "Not sent" goes with it, in Actions and in the result's band. Another
+    // preset's failure stays, since that one did not go.
+    function test_aLostPresetTheStreamShowsIsNoFailure() {
+        open()
+        board.showGameActions = true
+        var caption = findChild(board, "chatPresetCaption")
+        var lost = "The connection to Lichess failed. Try again."
+        preset("Hello").clicked()
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Hello", message: lost})
+        compare(caption.text, "Not sent · " + lost)
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Hello"})
+        compare(preset("Hello").icon.name, "check")
+        compare(caption.text, "Say to Rival")
+        verify(Qt.colorEqual(caption.color, theme.textMuted))
+
+        preset("Good luck").clicked()
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Good luck", message: lost})
+        preset("Have fun!").clicked()
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Have fun!", message: "Lichess is limiting requests."})
+        // Good luck's echo: Have fun!'s failure is the one shown, and stays.
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Good luck"})
+        compare(preset("Good luck").icon.name, "check")
+        compare(caption.text, "Not sent · Lichess is limiting requests.")
+        verify(preset("Have fun!").enabled)
+
+        board.showGameActions = false
+        endpoint.finishGame("chat", "white", "Checkmate")
+        var row = findChild(board, "resultChatPresets")
+        var guard = findChild(row, "resultChatTapGuard")
+        tryVerify(function() { return guard.armed }, 3000)
+        var goodGame = preset("Good game", "resultChatPresets")
+        mouseClick(goodGame, goodGame.width / 2, goodGame.height / 2)
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Good game", message: lost})
+        var label = findChild(board, "resultChatLabel")
+        compare(label.text, "Not sent")
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Good game"})
+        compare(label.text, "Say")
+        verify(!goodGame.enabled)
+    }
+
+    // Every reason a preset can fail with reads in full under "Not sent ·"
+    // (the backend's admit_chat refusals and user_facing_reason texts), in
+    // two lines at most; the caption is one line otherwise.
+    function test_everyChatFailureReadsInFull_data() {
+        return [
+            "Couldn't reach Lichess. Check the connection.", "Lichess couldn't find it.",
+            "Lichess denied this request.", "Lichess didn't answer in time. Try again.",
+            "Lichess is having trouble. Try again shortly.",
+            "Lichess is limiting requests. Wait before trying again.",
+            "Lichess refused this request (HTTP 503).",
+            "Lichess sent a reply this app couldn't read. Try again shortly.",
+            "Not your turn, or game already over", "The connection to Lichess failed. Try again.",
+            "Only the preset messages can be sent.", "Not connected to Lichess",
+            "This game is no longer open.", "Lichess has no player chat in this game."
+        ].map(function(message) { return {tag: message, message: message} })
+    }
+
+    function test_everyChatFailureReadsInFull(data) {
+        open({opponent_player: {id: "abcdefghijklmnopqrstuvwxyz1234", name: "Abcdefghijklmnopqrstuvwxyz1234",
+                                rating: 1810}})
+        board.showGameActions = true
+        var caption = findChild(board, "chatPresetCaption")
+        verify(!caption.truncated, caption.text)
+        compare(caption.lineCount, 1)
+        preset("Hello").clicked()
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Hello", message: data.message})
+        compare(caption.text, "Not sent · " + data.message)
+        verify(!caption.truncated, caption.text)
+        verify(caption.lineCount <= 2, caption.text)
+    }
+
     // A preset sent before signing out names nothing for the next account.
     function test_signingOutForgetsSentPresets() {
         open()

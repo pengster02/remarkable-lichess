@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -258,6 +259,38 @@ class StandinLichessTest(unittest.TestCase):
         self.assertFalse(self.game.flags["wdraw"], "a lost action is carried out only after the hang-up")
         self.assertTrue(self.read_until(stream, lambda line: line.get("wdraw")))
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/resign")[0], 200, "the faults are spent")
+
+    def test_chat_is_echoed_and_the_opponent_speaks_as_told(self):
+        self.start(OPPONENT_SAYS="0:Hi there;2:Good luck, have fun")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        chat = lambda line: line.get("type") == "chatLine"
+        self.assertEqual(self.read_until(stream, chat),
+                         {"type": "chatLine", "room": "player", "username": "Opp", "text": "Hi there"})
+        body = urllib.parse.urlencode({"room": "player", "text": "Hello"}).encode()
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/chat", body)[0], 200)
+        self.assertEqual(self.read_until(stream, chat)["text"], "Hello", "lila echoes the player's own line")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertEqual(self.read_until(stream, chat)["text"], "Good luck, have fun")
+        self.request("POST", "/api/board/game/StandIn1/resign")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/chat", body)[0], 200, "after the game too")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/chat", b"room=player&text=")[0], 400)
+
+    def test_chat_lines_fail_as_moves_do(self):
+        self.start(CHAT_FAILS="429,drop,lost")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        say = lambda text: self.request("POST", "/api/board/game/StandIn1/chat",
+                                        urllib.parse.urlencode({"room": "player", "text": text}).encode())
+        self.assertEqual(say("Hello")[0], 429)
+        for text in ("Good luck", "Have fun!"):
+            with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+                say(text)
+        chat = lambda line: line.get("type") == "chatLine"
+        self.assertEqual(self.read_until(stream, chat)["text"], "Have fun!",
+                         "only the lost line is echoed, after the hang-up")
+        self.assertEqual(say("You too!")[0], 200, "the faults are spent")
+        self.assertEqual(self.read_until(stream, chat)["text"], "You too!")
 
     def test_the_board_stream_is_cut_once(self):
         self.start(DROP_STREAM_AFTER="0.3")
