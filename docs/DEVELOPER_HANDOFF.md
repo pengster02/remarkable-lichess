@@ -169,31 +169,32 @@ lichess.org and its opening explorer:
   that wait passes offers it), a game against Stockfish (a move and a takeback
   never post together, and a move waits until the board shows an answered
   takeback, or one whose answer was lost), draw offers, takebacks that follow
-  the account's preference (read again after a failed read, so one failure
-  does not cost a rated board its takebacks for the whole sign-in, and
-  whenever the account stream is back after an outage, as after every wake, so
-  a preference changed on Lichess reaches a sign-in kept for weeks; settings
-  are seeded from the first read only), abort, time gifts (one refused for
-  want of the token's challenge:write scope) and a second action while one
-  posts, resigning, an arena berserk and an arena without one (read once per
-  arena, also when the board opens, as the account stream may never announce
-  the game), a Swiss game's mandatory rules and the clock Lichess starts at
-  its missed first-move deadline, a clock started with no frame by a bulk
-  pairing or an organizer (read from the playing list on the account's turn,
-  against the clock Lichess holds, so a 0+N clock and time added before the
-  start count), a board opened before the account stream announces its game
-  taking the event or seek that paired it from Home's read of the playing list
-  too, as lila keeps only the last 32 announcements of the connect burst, a
-  challenge's own rules (read from Lichess's game stream for a board no
-  challenge list named, once, or again at its next start when refused), a
-  refused draw claim, chat (our own preset echoed by the game stream counts as
-  sent) and a claimed win (sent a second after a countdown of 0, which Lichess
-  rounds down, and a claim refused once the opponent is back), leaving a board
-  (a rested draw offer stays rested on return), switching between two games, a
-  Chess960 game that offers and posts castling as king-takes-rook, even from
-  e1, and whose Rematch is a Chess960 challenge, the refusal of a variant with
-  other rules (Crazyhouse, and Atomic for a new challenge) and a starting
-  position the board cannot replay.
+  the account's preference (read again after a failed read, at once if the
+  account stream comes back meanwhile, so one failure does not cost a rated
+  board its takebacks for the whole sign-in, and whenever the account stream
+  is back after an outage, as after every wake, so a preference changed on
+  Lichess reaches a sign-in kept for weeks; settings are seeded from the first
+  read only), abort, time gifts (one refused for want of the token's
+  challenge:write scope) and a second action while one posts, resigning, an
+  arena berserk and an arena without one (read once per arena, also when the
+  board opens, as the account stream may never announce the game), a Swiss
+  game's mandatory rules and the clock Lichess starts at its missed first-move
+  deadline, a clock started with no frame by a bulk pairing or an organizer
+  (read from the playing list on the account's turn, against the clock Lichess
+  holds, so a 0+N clock and time added before the start count), a board opened
+  before the account stream announces its game taking the event or seek that
+  paired it from Home's read of the playing list too, as lila keeps only the
+  last 32 announcements of the connect burst, a challenge's own rules (read
+  from Lichess's game stream for a board no challenge list named, once, or
+  again at its next start when refused), a refused draw claim, chat (our own
+  preset echoed by the game stream counts as sent) and a claimed win (sent a
+  second after a countdown of 0, which Lichess rounds down, and a claim
+  refused once the opponent is back), leaving a board (a rested draw offer
+  stays rested on return), switching between two games, a Chess960 game that
+  offers and posts castling as king-takes-rook, even from e1, and whose
+  Rematch is a Chess960 challenge, the refusal of a variant with other rules
+  (Crazyhouse, and Atomic for a new challenge) and a starting position the
+  board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
   move whose answer is lost (the next waits for the game stream to show the
@@ -255,14 +256,17 @@ lichess.org and its opening explorer:
   (a real-time one cancelled, or left unended, is withdrawn at once with
   DELETE /api/board/seek, which a pool could otherwise still pair until lila
   noticed the hang-up, and the next waits for that cancel, which withdraws any
-  seek of the account), and game creation that waits out maintenance and rate
-  limits (counting the time the tablet slept), even across a reload or
-  answered after a sign-out (a challenge's limit is its account's own, and a
-  correspondence seek is outside the real-time seek limit), and a seek refused
-  for a playban or a game on, shown in Lichess's words with the sign-in kept,
-  or for a seek still open from another app, or the tablet's own just
-  cancelled one Lichess is still closing (lila's one seek per account, a 429
-  that holds neither the next seek nor a computer game).
+  seek of the account, and is not posted if left while it waits; a sign-out or
+  switch revokes the old token once its own withdrawals are answered, not held
+  by a seek the next sign-in opens), and game creation that waits out
+  maintenance and rate limits (counting the time the tablet slept), even
+  across a reload or answered after a sign-out (a challenge's limit is its
+  account's own, and a correspondence seek is outside the real-time seek
+  limit), and a seek refused for a playban or a game on, shown in Lichess's
+  words with the sign-in kept, or for a seek still open from another app, or
+  the tablet's own just cancelled one Lichess is still closing (lila's one
+  seek per account, a 429 that holds neither the next seek nor a computer
+  game).
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent

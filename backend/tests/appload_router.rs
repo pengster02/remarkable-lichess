@@ -2181,8 +2181,15 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 1011}));
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(seeks(), 3, "posted before the cancel was answered: {:#?}", lichess.requests());
+    // Left while it waits for that cancel: nobody would take it, so it is
+    // never posted.
+    frontend.send(json!({"type": "CancelMatch", "request_id": 1011}));
+    std::thread::sleep(Duration::from_millis(200));
     lichess.release(CANCEL_SEEK);
-    let failed = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == 1011;
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(seeks(), 3, "a seek left waiting was posted: {:#?}", lichess.requests());
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 1012}));
+    let failed = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == 1012;
     let replies = frontend.read_until("the refused seek", |replies| replies.iter().any(failed));
     lichess.stream(SEEK);
     assert_eq!(replies.into_iter().find(failed).unwrap()["message"], "Lichess is still closing your last seek. Try again in a few seconds.");
@@ -3374,12 +3381,21 @@ fn a_replaced_qr_token_is_revoked_but_not_a_pasted_one() {
         lichess.wait_for_request(CANCEL_SEEK);
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(revokes(&lichess), 0, "revoked before the seek was cancelled: {:#?}", lichess.requests());
+        // A seek the new token opens meanwhile is that token's to withdraw:
+        // it does not hold the replaced token's revocation.
+        frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 773}));
+        std::thread::sleep(Duration::from_millis(200));
         lichess.release(CANCEL_SEEK);
+        frontend.read_until("the new token's seek", |replies| {
+            replies.iter().any(|reply| reply["type"] == "SeekCreated" && reply["request_id"] == 773)
+        });
         let deadline = Instant::now() + Duration::from_secs(5);
         while revokes(&lichess) == 0 {
             assert!(Instant::now() < deadline, "the replaced QR token is revoked: {:#?}", lichess.requests());
             std::thread::sleep(Duration::from_millis(20));
         }
+        assert_eq!(lichess.requests().iter().filter(|request| *request == CANCEL_SEEK).count(), 1,
+            "the new seek stays open: {:#?}", lichess.requests());
         drop((frontend, lichess));
     }
 
@@ -5374,6 +5390,32 @@ fn rated_takebacks_follow_the_account_preference() {
     let reads = lichess.requests().iter().filter(|request| request.as_str() == PREFERENCES).count();
     // Two, unless the board took over the 2 s first wait to open.
     assert!((2..=3).contains(&reads), "{:#?}", lichess.requests());
+    drop((frontend, lichess));
+
+    // Still failing when the account stream comes back (the network with
+    // it, as after a wake): read again then, not at the end of the backoff.
+    let (lichess, frontend) = signed_in_with("rated-takeback-resumed", |lichess| {
+        lichess.route(PREFERENCES, 500, json!({"error": "Internal error"}));
+    });
+    let reads = || lichess.requests().iter().filter(|request| request.as_str() == PREFERENCES).count();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while reads() < 2 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The next read waits 4 s.
+    lichess.route(PREFERENCES, 200, json!({"prefs": {"takeback": 3, "moretime": 2}, "language": "en-GB"}));
+    let resumed = Instant::now();
+    lichess.close("/api/stream/event");
+    lichess.push("/api/stream/event", json!({"type": "notAnEventWeKnow"}));
+    while reads() < 3 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(resumed.elapsed() < Duration::from_millis(2500), "read at the backoff's end: {:?}", resumed.elapsed());
+    // That read stood for the stream's return: no second one follows.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(reads(), 3, "{:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 

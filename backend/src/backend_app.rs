@@ -1808,26 +1808,33 @@ fn revocation_out() -> Option<RevocationOut> {
 // switch revokes the token only after, or the withdrawal would meet a
 // revoked token and leave the challenge open; exit waits for it too. Every
 // creation counts, one started while a sign-out already waits included, so
-// none is left out of a later wait.
-static WITHDRAWALS_OUT: std::sync::LazyLock<tokio::sync::watch::Sender<usize>> =
-    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+// none is left out of a later wait. Each is counted under the token it is
+// sent with (by its digest): a revocation waits only for its own token's,
+// so a seek the next sign-in opens meanwhile does not hold it.
+static WITHDRAWALS_OUT: std::sync::LazyLock<tokio::sync::watch::Sender<Vec<u64>>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(Vec::new()));
 
-struct WithdrawalOut(());
+struct WithdrawalOut(u64);
 
 impl Drop for WithdrawalOut {
     fn drop(&mut self) {
-        WITHDRAWALS_OUT.send_modify(|out| *out -= 1);
+        WITHDRAWALS_OUT.send_modify(|out| {
+            if let Some(index) = out.iter().position(|token| *token == self.0) {
+                out.swap_remove(index);
+            }
+        });
     }
 }
 
-fn withdrawal_out() -> WithdrawalOut {
-    WITHDRAWALS_OUT.send_modify(|out| *out += 1);
-    WithdrawalOut(())
+fn withdrawal_out(client: &LichessClient) -> WithdrawalOut {
+    let token = client.token_digest();
+    WITHDRAWALS_OUT.send_modify(|out| out.push(token));
+    WithdrawalOut(token)
 }
 
 /// Lost challenges waiting out a retry: each gets one more attempt, counted
 /// as out from the moment it is woken.
-static LOST_CHALLENGE_SLEEPERS: std::sync::Mutex<Vec<oneshot::Sender<WithdrawalOut>>> = std::sync::Mutex::new(Vec::new());
+static LOST_CHALLENGE_SLEEPERS: std::sync::Mutex<Vec<(LichessClient, oneshot::Sender<WithdrawalOut>)>> = std::sync::Mutex::new(Vec::new());
 /// Counts wake_lost_challenges calls: one that came while an attempt was on
 /// its way, with no sleeper to wake, still has the next attempt made at once.
 static LOST_CHALLENGE_WAKES: AtomicUsize = AtomicUsize::new(0);
@@ -1838,14 +1845,16 @@ static LOST_CHALLENGE_WAKES: AtomicUsize = AtomicUsize::new(0);
 fn wake_lost_challenges() {
     LOST_CHALLENGE_WAKES.fetch_add(1, Ordering::SeqCst);
     let sleepers = std::mem::take(&mut *LOST_CHALLENGE_SLEEPERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
-    for sleeper in sleepers {
+    for (client, sleeper) in sleepers {
         // One already awake drops the count it was handed.
-        let _ = sleeper.send(withdrawal_out());
+        let _ = sleeper.send(withdrawal_out(&client));
     }
 }
 
-async fn withdrawals_answered() {
-    let _ = WITHDRAWALS_OUT.subscribe().wait_for(|out| *out == 0).await;
+/// Every withdrawal sent with this token (by its digest) is answered; with
+/// none given, every withdrawal at all.
+async fn withdrawals_answered(token: Option<u64>) {
+    let _ = WITHDRAWALS_OUT.subscribe().wait_for(|out| token.map_or(out.is_empty(), |token| !out.contains(&token))).await;
 }
 
 async fn wait_for_revocations() {
@@ -2560,10 +2569,12 @@ impl LichessBackend {
         }
         // What the old account's board had sent still goes, with its token:
         // a replaced token is revoked once that is answered.
-        let replaced = MintedToken::new(replaced.filter(|_| saved.is_ok()));
+        let replaced = replaced.filter(|_| saved.is_ok());
+        let revoked = replaced.as_deref().map(crate::lichess::client::token_digest);
+        let replaced = MintedToken::new(replaced);
         let sent = self.take_sent_board_requests().await;
         tokio::spawn(async move {
-            finish_sent_board_requests(sent).await;
+            finish_sent_board_requests(sent, revoked).await;
             drop(replaced);
         });
         self.stop_account_activity().await;
@@ -3723,10 +3734,11 @@ impl LichessBackend {
         let replier = replier.clone();
         let out = revocation.as_ref().and_then(|_| revocation_out());
         let sent = std::mem::take(&mut self.sent_at_sign_out);
+        let revoked = revocation.as_ref().map(LichessClient::token_digest);
         self.sign_out = Some(tokio::spawn(async move {
             // A move, resignation or claim already handed over goes first,
             // with the token it was sent under.
-            finish_sent_board_requests(sent).await;
+            finish_sent_board_requests(sent, revoked).await;
             let mut token_revoked = revoke_signed_out_token(revocation).await && !unreported;
             drop(out);
             if let Some(earlier) = earlier {
@@ -4310,7 +4322,17 @@ impl LichessBackend {
                             Err(error) => {
                                 log::info!("Lichess preferences unavailable, reading again: {error}");
                                 let asked = RetryWait::after_error(&error).map_or(Duration::ZERO, |retry| retry.duration);
-                                crate::wake_timer::sleep(wait.max(asked)).await;
+                                // The account stream back after an outage reads
+                                // again at once, as the network is back, unless
+                                // Lichess asked for the wait.
+                                if asked.is_zero() {
+                                    tokio::select! {
+                                        () = crate::wake_timer::sleep(wait) => {}
+                                        () = preferences_stale.notified() => {}
+                                    }
+                                } else {
+                                    crate::wake_timer::sleep(wait.max(asked)).await;
+                                }
                                 wait = (wait * 2).min(PREFERENCES_RETRY_MAX);
                             }
                         }
@@ -4908,14 +4930,15 @@ fn orphaned_minted_token(token_path: &Path, signed_in: Option<&LichessClient>) -
 }
 
 /// Waits for what the account's board had sent, and for what its game
-/// creation left to withdraw, before its token is revoked.
-async fn finish_sent_board_requests(mut sent: Vec<tokio::task::JoinHandle<()>>) {
+/// creation left to withdraw with the token to revoke (by its digest; any
+/// token when there is none), before that token is revoked.
+async fn finish_sent_board_requests(mut sent: Vec<tokio::task::JoinHandle<()>>, revoked: Option<u64>) {
     wake_lost_challenges();
     let answered = async {
         for task in &mut sent {
             let _ = task.await;
         }
-        withdrawals_answered().await;
+        withdrawals_answered(revoked).await;
     };
     if crate::wake_timer::timeout(SENT_BOARD_REQUEST_WAIT, answered).await.is_err() {
         log::warn!("a move or board action sent before a sign-out was not answered in time");
@@ -5572,9 +5595,10 @@ async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
             return false;
         }
         let wakes_seen = LOST_CHALLENGE_WAKES.load(Ordering::SeqCst);
+        // A sign-out revokes the token once an attempt under way is answered,
+        // and an attempt made again at once is under way from this one.
+        let out = woken.take().unwrap_or_else(|| withdrawal_out(&client));
         let done = {
-            // A sign-out revokes the token once an attempt under way is answered.
-            let _out = woken.take().unwrap_or_else(withdrawal_out);
             match sent_challenge_open(&client, &id).await {
                 Ok(SentChallenge::Open) if still_kept() => match withdraw_sent_challenge(&client, &id).await {
                     Ok(()) => Some(Ok(true)),
@@ -5613,13 +5637,15 @@ async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
         let (wake, woke) = oneshot::channel();
         {
             let mut sleepers = LOST_CHALLENGE_SLEEPERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            sleepers.retain(|sleeper| !sleeper.is_closed());
-            sleepers.push(wake);
+            sleepers.retain(|(_, sleeper)| !sleeper.is_closed());
+            sleepers.push((client.clone(), wake));
         }
         // Woken during the attempt, before there was a sleeper to wake.
         if LOST_CHALLENGE_WAKES.load(Ordering::SeqCst) != wakes_seen {
+            woken = Some(out);
             continue;
         }
+        drop(out);
         tokio::select! {
             () = crate::wake_timer::sleep(wait) => {}
             out = woke => woken = out.ok(),
@@ -7937,7 +7963,7 @@ impl Drop for OpenSeek {
         let held = self.hang_ups.1.clone().try_lock_owned();
         let (gate, client) = (self.hang_ups.1.clone(), self.client.clone());
         // A sign-out revokes the token once the cancel is answered.
-        let out = out.unwrap_or_else(withdrawal_out);
+        let out = out.unwrap_or_else(|| withdrawal_out(&client));
         runtime.spawn(async move {
             let _gate = match held {
                 Ok(held) => held,
@@ -8021,14 +8047,20 @@ async fn run_match_request(
     {
         let (client, kind, days, cooldowns) = (client.clone(), request.kind.clone(), request.days, cooldowns.clone());
         let hand_off = hand_off.clone();
+        let mut sender = sender;
         tokio::spawn(async move {
-            let mut out = Some(withdrawal_out());
+            let mut out = Some(withdrawal_out(&client));
             let created = match (&kind, days) {
                 (MatchKind::Seek { rated, rating_range, .. }, Some(days)) => client
                     .create_correspondence_seek(days, *rated, *rating_range, chess960).await
                     .map(|seek_id| Created::CorrespondenceSeek(seek_id, days)),
                 (MatchKind::Seek { rated, color, rating_range }, None) => {
-                    cooldowns.seek_hang_ups.cancels_sent().await;
+                    // A request left while it waits for the last seek's cancel
+                    // is not posted: nobody would take the seek.
+                    tokio::select! {
+                        () = cooldowns.seek_hang_ups.cancels_sent() => {}
+                        () = sender.closed() => return,
+                    }
                     client.create_seek(minutes, increment, *rated, color, *rating_range, chess960).await
                         .map(|lines| Created::Seek(OpenSeek {
                             lines, hang_ups: cooldowns.seek_hang_ups.clone(), account_id: cooldowns.account_id.clone(),
@@ -8962,7 +8994,7 @@ impl AppLoadBackend for LichessBackend {
             };
             let (board, (), withdrawn) = tokio::join!(
                 tokio::time::timeout(REVOCATION_EXIT_WAIT, board), wait_for_revocations(),
-                tokio::time::timeout(REVOCATION_EXIT_WAIT, withdrawals_answered()),
+                tokio::time::timeout(REVOCATION_EXIT_WAIT, withdrawals_answered(None)),
             );
             if withdrawn.is_err() {
                 log::warn!("exiting before a challenge or game was withdrawn at Lichess");

@@ -15,6 +15,16 @@ use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::time::{Duration, SystemTime};
 
+#[cfg(feature = "transport")]
+/// A digest of a token, the same for every spelling `uses_token` treats as
+/// the same token.
+pub(crate) fn token_digest(token: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    token.trim().hash(&mut hasher);
+    hasher.finish()
+}
+
 #[derive(Clone)]
 pub struct LichessClient {
     http: reqwest::Client,
@@ -602,6 +612,12 @@ impl LichessClient {
     #[cfg(feature = "transport")]
     pub(crate) fn uses_token(&self, token: &str) -> bool {
         self.token.trim() == token.trim()
+    }
+
+    #[cfg(feature = "transport")]
+    /// Tells this client's token from another without keeping a copy.
+    pub(crate) fn token_digest(&self) -> u64 {
+        token_digest(&self.token)
     }
 
     #[cfg(feature = "transport")]
