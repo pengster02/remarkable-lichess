@@ -5,9 +5,10 @@ For a backend built with the test-only `test-endpoint` feature, pointed here
 with REMARKABLE_LICHESS_TEST_BASE_URL=http://127.0.0.1:PORT. It never talks
 to lichess.org, and any token is accepted.
 
-One made-up account, "Me", plays one rapid game, g1, as White against "Opp",
-served on the routes the router harness's `signed_in` fixture serves (see
-docs/DEVELOPER_HANDOFF.md). Opp answers each move after REPLY_AFTER seconds
+One made-up account, "Me", plays one rapid game, StandIn1, as White against
+"Opp", served on the routes the router harness's `signed_in` fixture serves
+(see docs/DEVELOPER_HANDOFF.md), and exported for Review as lila's JSON game
+export does (moves in SAN). Opp answers each move after REPLY_AFTER seconds
 with a legal move picked by python-chess. Every request is logged to stdout;
 anything else answers 404, as Lichess does.
 
@@ -45,7 +46,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import chess
 
-GAME = "g1"
+# Lichess game IDs are eight characters; the backend refuses any other.
+GAME = "StandIn1"
 BOARD_STREAM = f"/api/board/game/stream/{GAME}"
 PUBLIC_STREAM = f"/api/stream/game/{GAME}"
 EVENT_STREAM = "/api/stream/event"
@@ -105,6 +107,22 @@ class Game:
                 "white": {"id": "me", "name": "Me", "rating": 1605},
                 "black": {"id": "opp", "name": "Opp", "rating": 1580},
                 "initialFen": "startpos", "state": self.state_line()}
+
+    def export(self):
+        board = chess.Board()
+        sans = []
+        for uci in self.moves:
+            move = chess.Move.from_uci(uci)
+            sans.append(board.san(move))
+            board.push(move)
+        game = {"id": GAME, "rated": False, "variant": "standard", "speed": "rapid", "perf": "rapid",
+                "createdAt": 1_700_000_000_000, "status": self.status, "source": "friend",
+                "players": {"white": {"user": {"name": "Me", "id": "me"}, "rating": 1605},
+                            "black": {"user": {"name": "Opp", "id": "opp"}, "rating": 1580}},
+                "moves": " ".join(sans), "clock": {"initial": 600, "increment": 0, "totalTime": 600}}
+        if self.winner:
+            game["winner"] = self.winner
+        return game
 
     def public_game(self):
         return {"id": GAME, "rated": False, "variant": {"key": "standard"}, "speed": "rapid", "perf": "rapid",
@@ -269,6 +287,9 @@ class Handler(BaseHTTPRequestHandler):
             with game.lock:
                 first = game.public_game()
             return self.stream(PUBLIC_STREAM, first)
+        if key == f"GET /game/export/{GAME}":
+            with game.lock:
+                return self.reply(200, game.export())
         if not key.startswith(action):
             return self.reply(200, ROUTES[key]) if key in ROUTES else self.reply(404, {"error": "Not found"})
 
