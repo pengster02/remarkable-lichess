@@ -19,7 +19,8 @@ As on Lichess:
   (comma-separated yes/no, default "no,yes", then no). An accepted one goes
   back to before the player's last move, as lila's Rewind does.
 - Resigning ends the game (status resign), and so does aborting before each
-  side has moved (status aborted). Opp never offers or accepts a draw.
+  side has moved (status aborted). Opp accepts no draw, and offers one only
+  as OPPONENT_OFFERS below says.
 - With OPPONENT_LEAVES set to a ply count, Opp leaves once that many plies are
   played: the game stream sends opponentGone every GONE_EVERY seconds
   (default 3), with claimWinInSeconds counting down from CLAIM_IN (default 6)
@@ -31,6 +32,22 @@ As on Lichess:
 - RULES (comma-separated lila game rules, such as noEarlyDraw) are served on
   the game's public stream, where the backend reads a friend game's rules.
   Under noEarlyDraw, draw offers and claim-draw are refused before ply 60.
+- OPPONENT_OFFERS (comma-separated PLY:draw or PLY:takeback, such as
+  "2:draw,4:takeback") has Opp offer a draw or propose a takeback with the
+  move that brings the game to that ply, as Opp's flag on the stream (bdraw,
+  btakeback). The player accepts with draw/yes or takeback/yes (a draw ends
+  the game; a takeback goes back over Opp's move, which Opp then plays again)
+  and declines with draw/no or takeback/no, or by moving, as lila's
+  move does. As on lila, draw/no and takeback/no also withdraw the player's
+  own offer.
+
+Faults, to see how the app takes them:
+- MOVE_FAILS (comma-separated HTTP statuses, such as "429,500") answers the
+  player's first legal moves with those statuses, one each, and plays none
+  of them. Lichess answers 429 when it limits a client.
+- DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
+  long after it opened, with no end to the response: the app has to notice
+  and open it again.
 
 Needs python-chess (pip install chess).
 
@@ -39,6 +56,7 @@ Usage: scripts/standin-lichess.py PORT
 import json
 import os
 import random
+import socket
 import sys
 import threading
 import time
@@ -76,7 +94,7 @@ class Game:
         self.lock = threading.Lock()
         self.board = chess.Board()
         self.moves = []
-        self.flags = {"wdraw": False, "wtakeback": False}
+        self.flags = {"wdraw": False, "wtakeback": False, "bdraw": False, "btakeback": False}
         self.status = "started"
         self.winner = None
         self.departed = False
@@ -88,6 +106,16 @@ class Game:
         self.claim_in = int(environ.get("CLAIM_IN") or 6)
         self.gone_every = float(environ.get("GONE_EVERY") or 3)
         self.rules = [rule for rule in (environ.get("RULES") or "").split(",") if rule]
+        self.offers = {}
+        for offer in (environ.get("OPPONENT_OFFERS") or "").split(","):
+            if offer.strip():
+                ply, kind = offer.strip().split(":")
+                if kind not in ("draw", "takeback"):
+                    raise ValueError(f"OPPONENT_OFFERS: {kind} is neither draw nor takeback")
+                self.offers[int(ply)] = kind
+        self.move_failures = [int(code) for code in (environ.get("MOVE_FAILS") or "").split(",") if code.strip()]
+        drop = environ.get("DROP_STREAM_AFTER")
+        self.drop_after = float(drop) if drop else None
         self.streams = {EVENT_STREAM: [], BOARD_STREAM: [], PUBLIC_STREAM: []}
         self.random = random.Random(7)
 
@@ -150,9 +178,10 @@ class Game:
         return "noEarlyDraw" in self.rules and len(self.moves) < EARLY_DRAW_PLIES
 
     def finish(self, status, winner=None):
+        # lila's Game.finish keeps a standing offer on the final frame: the
+        # flag is how an agreed draw is told from any other.
         self.status = status
         self.winner = winner
-        self.flags = dict.fromkeys(self.flags, False)
 
     def finish_if_over(self):
         if self.board.is_checkmate():
@@ -177,9 +206,12 @@ class Game:
             self.moves.append(move.uci())
             self.flags["wdraw"] = False
             self.finish_if_over()
+            offer = self.offers.pop(len(self.moves), None) if self.status == "started" else None
+            if offer:
+                self.flags["b" + offer] = True
             self.push_state()
             leaving = self.leaves_after is not None and len(self.moves) >= self.leaves_after
-        print(f"opponent plays {move.uci()}", flush=True)
+        print(f"opponent plays {move.uci()}" + (f" and offers a {offer}" if offer else ""), flush=True)
         if leaving:
             self.leave()
 
@@ -255,9 +287,18 @@ class Handler(BaseHTTPRequestHandler):
             game.streams[path].append(write)
             if first is not None:
                 write((json.dumps(first) + "\n").encode())
+            drop_after = game.drop_after if path == BOARD_STREAM else None
+            if drop_after is not None:
+                game.drop_after = None
+        opened = time.monotonic()
         try:
             # Lichess keeps a quiet stream open with an empty line now and then.
-            while not gone.wait(6):
+            while not gone.wait(6 if drop_after is None else max(0, min(6, opened + drop_after - time.monotonic()))):
+                if drop_after is not None and time.monotonic() >= opened + drop_after:
+                    print(f"cutting {path}", flush=True)
+                    self.close_connection = True
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                    break
                 write(b"\n")
         finally:
             with game.lock:
@@ -305,20 +346,47 @@ class Handler(BaseHTTPRequestHandler):
                     legal = False
                 if not legal:
                     return self.refuse("Not your turn, or game already over")
+                if game.move_failures:
+                    status = game.move_failures.pop(0)
+                    print(f"move {move.uci()} answered {status}", flush=True)
+                    return self.reply(status, {"error": "Too many requests" if status == 429 else "Server error"})
                 game.board.push(move)
                 game.moves.append(move.uci())
+                # A move declines what Opp offered.
+                game.flags["bdraw"] = game.flags["btakeback"] = False
                 game.finish_if_over()
                 after = game.after_player_move if game.status == "started" else None
+            elif command in ("draw/yes", "draw/true") and game.flags["bdraw"]:
+                game.finish("draw")
+                print("player accepts the draw", flush=True)
+                after = None
             elif command in ("draw/yes", "draw/true"):
                 if game.early_draw_refused():
                     return self.refuse()
                 game.flags["wdraw"] = True
                 after = None
+            elif command in ("draw/no", "draw/false"):
+                # lila's Drawer.no withdraws the player's own offer, or
+                # declines Opp's.
+                game.flags["wdraw"] = game.flags["bdraw"] = False
+                after = None
+            elif command in ("takeback/yes", "takeback/true") and game.flags["btakeback"]:
+                # Back over Opp's move, which Opp then plays again.
+                game.flags["btakeback"] = False
+                game.board.pop()
+                game.moves.pop()
+                print(f"player accepts the takeback; moves now {' '.join(game.moves) or '-'}", flush=True)
+                after = game.after_player_move
             elif command in ("takeback/yes", "takeback/true"):
                 if not game.moves:
                     return self.refuse("No move to take back")
                 game.flags["wtakeback"] = True
                 after = lambda: threading.Thread(target=game.answer_takeback, daemon=True).start()
+            elif command in ("takeback/no", "takeback/false"):
+                # As Takebacker.no: a withdrawal of the player's own
+                # proposal leaves Opp nothing to answer.
+                game.flags["wtakeback"] = game.flags["btakeback"] = False
+                after = None
             elif command == "abort":
                 # lila Game.abortable: before each side has moved.
                 if len(game.moves) >= 2:
