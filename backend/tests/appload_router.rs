@@ -2766,7 +2766,7 @@ fn draw_offers_are_declined_and_accepted_with_a_human() {
     // leaving the board and coming back keeps the offer rested.
     frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+    while !board_stream_closed(&lichess) {
         assert!(Instant::now() < deadline, "the stream is closed: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4149,7 +4149,7 @@ fn an_arena_game_berserks_claims_a_draw_and_is_left() {
     // A board opened again keeps what the arena said.
     frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+    while !board_stream_closed(&lichess) {
         assert!(Instant::now() < deadline, "the stream was not hung up: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -6320,7 +6320,7 @@ fn a_reloaded_frontend_picks_the_game_up_again() {
     assert!(!has_type(&replies, "AuthenticationRequired"), "the reload keeps the sign-in: {replies:#?}");
     let account_checks = lichess.requests().iter().filter(|request| *request == "GET /api/account").count();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+    while !board_stream_closed(&lichess) {
         assert!(Instant::now() < deadline, "the old game stream was kept: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -7193,7 +7193,7 @@ fn leaving_the_board_still_sends_what_was_asked_on_it() {
     lichess.wait_for_request(DRAW);
     frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+    while !board_stream_closed(&lichess) {
         assert!(Instant::now() < deadline, "the stream is closed: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -7240,7 +7240,7 @@ fn a_move_sent_from_a_left_board_holds_the_next_there() {
     lichess.wait_for_request(MOVE);
     frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+    while !board_stream_closed(&lichess) {
         assert!(Instant::now() < deadline, "the stream is closed: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -7306,7 +7306,7 @@ fn a_takeback_sent_from_a_left_board_holds_moves_there() {
     lichess.wait_for_request(TAKEBACK);
     frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+    while !board_stream_closed(&lichess) {
         assert!(Instant::now() < deadline, "the stream is closed: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -7384,16 +7384,19 @@ fn a_long_session_keeps_its_memory_flat(cycles: usize) {
     assert!(final_fds <= settled_fds + 8, "open files grew from {settled_fds} to {final_fds}");
 }
 
+/// Whether the board stream opened last is closed: an earlier board's close
+/// does not count.
+#[cfg(feature = "test-endpoint")]
+fn board_stream_closed(lichess: &mock_lichess::MockLichess) -> bool {
+    let requests = lichess.requests();
+    let opened = requests.iter().rposition(|request| *request == format!("GET {GAME}"));
+    requests.iter().rposition(|request| *request == format!("CLOSED GET {GAME}")) > opened
+}
+
 #[cfg(feature = "test-endpoint")]
 fn wait_for_the_board_stream_closed(lichess: &mock_lichess::MockLichess) {
-    // The stream opened last: an earlier board's close does not count.
-    let closed = || {
-        let requests = lichess.requests();
-        let opened = requests.iter().rposition(|request| *request == format!("GET {GAME}"));
-        requests.iter().rposition(|request| *request == format!("CLOSED GET {GAME}")) > opened
-    };
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !closed() {
+    while !board_stream_closed(lichess) {
         assert!(Instant::now() < deadline, "the stream is closed: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
