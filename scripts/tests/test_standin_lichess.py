@@ -893,10 +893,11 @@ class StandinLichessTest(unittest.TestCase):
             self.assertEqual(response.headers["content-type"], "application/x-ndjson")
             return self.lines(response)
 
-    def test_history_and_export_reads_fail_as_told(self):
-        # HISTORY_FAILS answers the first History reads and EXPORT_FAILS the
-        # first exports, the game's or one over's; a read carries nothing out.
-        self.start(HISTORY_FAILS="503:7,drop", EXPORT_FAILS="429,503:4", GAMES="2",
+    def test_home_history_and_export_reads_fail_as_told(self):
+        # PLAYING_FAILS answers the first reads of Home's list, HISTORY_FAILS
+        # the first History reads and EXPORT_FAILS the first exports, the
+        # game's or one over's; a read carries nothing out.
+        self.start(PLAYING_FAILS="503:9", HISTORY_FAILS="503:7,drop", EXPORT_FAILS="429,503:4", GAMES="2",
                    OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
 
         def status(path):
@@ -906,6 +907,9 @@ class StandinLichessTest(unittest.TestCase):
             except urllib.error.HTTPError as error:
                 return error.code, error.headers.get("retry-after")
             return 200, None
+        self.assertEqual(status("/api/account/playing?nb=50"), (503, "9"))
+        self.assertEqual([game["gameId"] for game in self.request("GET", "/api/account/playing?nb=50")[1]
+                          ["nowPlaying"]], ["StandIn1"], "the fault is spent")
         self.assertEqual(status("/api/games/user/Me?max=10"), (503, "7"))
         with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
             self.history()

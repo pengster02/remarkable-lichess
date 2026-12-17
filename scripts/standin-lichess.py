@@ -176,6 +176,9 @@ Faults, to see how the app takes them:
 - CHAT_READ_FAILS does the same to the first chat reads (GET .../chat),
   the game's or one over's; a "lost" or "gateway" one is a read, so nothing
   follows. Lichess's 429 names no wait, so the app waits its minute.
+- PLAYING_FAILS does the same to the first reads of the account's games in
+  progress (GET /api/account/playing, Home's list); a "lost" or "gateway"
+  one is a read, so nothing follows.
 - HISTORY_FAILS does the same to the first reads of the account's finished
   games (GET /api/games/user, History's pages), and EXPORT_FAILS to the
   first game exports (GET /game/export, the game's or one over's, which
@@ -469,6 +472,7 @@ class Game:
         self.create_failures = failures(environ, "CREATE_FAILS")
         self.lookup_failures = failures(environ, "LOOKUP_FAILS")
         self.chat_read_failures = failures(environ, "CHAT_READ_FAILS")
+        self.playing_failures = failures(environ, "PLAYING_FAILS")
         self.history_failures = failures(environ, "HISTORY_FAILS")
         self.export_failures = failures(environ, "EXPORT_FAILS")
         cloud = environ.get("CLOUD_EVAL") or "all"
@@ -1478,6 +1482,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if key == "GET /api/account/playing":
             with game.lock:
+                if game.playing_failures:
+                    return self.fail(game.playing_failures.pop(0), path, lambda: None)
                 return self.reply(200, game.playing())
         if key == f"GET {EVENT_STREAM}":
             # As lila's opens, with the challenges waiting for the player.
