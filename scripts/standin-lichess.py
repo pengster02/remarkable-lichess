@@ -3,7 +3,8 @@
 
 For a backend built with the test-only `test-endpoint` feature, pointed here
 with REMARKABLE_LICHESS_TEST_BASE_URL=http://127.0.0.1:PORT. It never talks
-to lichess.org, and any token is accepted.
+to lichess.org, and any token is accepted; signing out (DELETE /api/token)
+is answered 204, as lila answers a revoked token.
 
 One made-up account, "Me", plays one rapid game, StandIn1, as White against
 "Opp", served on the routes the router harness's `signed_in` fixture serves
@@ -907,6 +908,11 @@ class Handler(BaseHTTPRequestHandler):
             token = body.decode().strip()
             return self.reply(200, {token: {"userId": "me", "scopes":
                                             "board:play,challenge:read,challenge:write,preference:read"}})
+        if key == "DELETE /api/token":
+            # Sign out: lila revokes the token and answers 204, no body.
+            self.send_response(204)
+            self.end_headers()
+            return
         if key == "GET /api/account/playing":
             with game.lock:
                 return self.reply(200, game.playing())

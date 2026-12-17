@@ -2026,6 +2026,12 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   position (`180+2 from 7k/8/6Q1/…`) and, refused by the one-game stand-in,
   opened Challenge a friend at 3+2, Black, "Starts from the last game's
   position."
+- Sign out took two taps ("Tap again to sign out"), revoked the token
+  (`DELETE /api/token`, answered 204 as lila does) and opened the QR
+  sign-in with the token file gone. Before the stand-in answered that
+  route, its 404 drew "Signed out. Lichess did not confirm the token was
+  revoked — revoke it at lichess.org/account/oauth/token.", which is the
+  app's word for any refused revoke.
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.

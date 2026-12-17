@@ -73,6 +73,9 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/account")[1]["username"], "Me")
         self.assertEqual(self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]["gameId"], "StandIn1")
         self.assertEqual(self.request("GET", "/api/elsewhere")[0], 404)
+        revoke = urllib.request.Request(self.base + "/api/token", method="DELETE")
+        with urllib.request.urlopen(revoke, timeout=WAIT) as response:
+            self.assertEqual((response.status, response.read()), (204, b""), "signing out, as lila answers it")
 
     def test_a_move_is_answered_by_a_legal_reply(self):
         self.start()
