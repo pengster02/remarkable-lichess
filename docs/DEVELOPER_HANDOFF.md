@@ -2017,6 +2017,8 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   on screen. With Opp slow to answer (`REPLY_AFTER=6`), d2–d4 played on
   Opp's turn read "Premove queued · d2–d4" and went out as soon as Opp
   moved; with Premoves off the same taps queued nothing and sent nothing.
+  With Live clock off, the player's running 3 + 2 clock stayed at 2:50,
+  marked as running, for the 25 s until the next move.
 - From Position (`FEN=7k/P7/8/8/8/8/8/K7 w - - 0 1`): Home listed "Your
   move · Blitz · From Position" and the board "Casual Blitz • From Position
   • 3 min + 2 sec/move". a7–a8 offered "Promote a8" with all four pieces;
