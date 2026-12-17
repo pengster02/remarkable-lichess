@@ -893,6 +893,32 @@ class StandinLichessTest(unittest.TestCase):
             self.assertEqual(response.headers["content-type"], "application/x-ndjson")
             return self.lines(response)
 
+    def test_history_and_export_reads_fail_as_told(self):
+        # HISTORY_FAILS answers the first History reads and EXPORT_FAILS the
+        # first exports, the game's or one over's; a read carries nothing out.
+        self.start(HISTORY_FAILS="503:7,drop", EXPORT_FAILS="429,503:4", GAMES="2",
+                   OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
+
+        def status(path):
+            # The status and the wait its Retry-After names, if any.
+            try:
+                urllib.request.urlopen(self.base + path, timeout=WAIT).close()
+            except urllib.error.HTTPError as error:
+                return error.code, error.headers.get("retry-after")
+            return 200, None
+        self.assertEqual(status("/api/games/user/Me?max=10"), (503, "7"))
+        with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+            self.history()
+        self.assertEqual(status("/game/export/StandIn1"), (429, None), "lila's 429 names no wait")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        sent = self.post_stream("/api/challenge/Opp", {"rated": "false", "keepAliveStream": "true"})
+        self.assertEqual(self.lines(sent)[-1], {"done": "accepted"})
+        self.assertEqual(status("/game/export/StandIn1"), (503, "4"), "the game over's export takes the next fault")
+        self.assertEqual([row["id"] for row in self.history()], ["StandIn1"], "the faults are spent")
+        self.assertEqual(self.request("GET", "/game/export/StandIn1")[1]["id"], "StandIn1")
+
     def test_a_finished_game_is_in_the_history(self):
         self.start(OPPONENT_RESIGNS="1")
         self.assertEqual(self.history(), [], "a game in progress is not history yet")
