@@ -892,9 +892,10 @@ Minimum emulator smoke test:
   main.qml's `followGameWaits` sets them aside on `TokenVerified` when
   another account signs in, with or without a sign-out, and an account back
   again finds its own with the time it had left, less the time since on the
-  clock (`RequestCooldown.knownLeft`). A clock set back while the wait ran
-  or while the account was away leaves that time unknown, and the wait is
-  dropped rather than kept too long. The backend still holds it: since
+  clock (`RequestCooldown.knownLeft`), time asleep included. A clock set
+  back while the account was away, or so lately that the wait's watch has
+  not looked since, leaves that time unknown, and the wait is dropped
+  rather than kept too long. The backend still holds it: since
   bd3bf15 it sends the action wait (`GameActionCooldown`) again right after
   `TokenVerified` while it runs, which `followGameWaits` has already
   handled, so it lands on the account that signed in, and a later or

@@ -132,10 +132,11 @@ QtObject {
 
     // The time the wait still has as far as the wall clock can tell: each
     // count's `left` less the time since it was read. A clock behind the
-    // time a count was read went back by an amount nothing here knows, so
-    // then none is known: 0. Sleep reads as time gone by, as it is for the
-    // wait; a clock set forward reads the same, so this can fall short of
-    // the wait, never exceed it.
+    // time a count was read went back by an amount nothing here knows until
+    // the watch looks (see setBack), so then none is known: 0. Sleep reads
+    // as time gone by, as it is for the wait; a clock set forward reads the
+    // same, so this can fall short of the wait. It exceeds it only as a
+    // deadline can read late (see setBack).
     function knownLeft() {
         var now = cooldown.wallClock()
         var known = 0
