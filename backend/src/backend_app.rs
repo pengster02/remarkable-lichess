@@ -7870,28 +7870,6 @@ async fn next_stream_line(
     crate::wake_timer::timeout(idle_timeout, lines.next()).await
 }
 
-/// `wake_timer::timeout` until a boot-clock `deadline`. The wake timer counts
-/// from when its first poll arms it, so the clock is read again after that
-/// poll: a sleep between the reading the wait came from and the arming
-/// counts toward neither, and would otherwise leave the whole wait to run
-/// again after the wake.
-async fn timeout_at<F: std::future::Future>(
-    deadline: Instant,
-    future: F,
-) -> Result<F::Output, crate::wake_timer::TimedOut> {
-    use std::future::Future as _;
-    use std::task::Poll;
-    let wait = deadline.saturating_duration_since(crate::boot_clock::now());
-    let mut armed = std::pin::pin!(crate::wake_timer::timeout(wait, future));
-    if let Poll::Ready(result) = std::future::poll_fn(|cx| Poll::Ready(armed.as_mut().poll(cx))).await {
-        return result;
-    }
-    if crate::boot_clock::now() >= deadline {
-        return Err(crate::wake_timer::TimedOut);
-    }
-    armed.await
-}
-
 /// Waits for a line until `idle_timeout` after `last_line`, a boot-clock
 /// time that each line moves on. Before the first line it is when the
 /// stream was asked for, so a sleep that came before the read began counts
@@ -7902,7 +7880,7 @@ async fn next_stream_line_since(
     last_line: &mut Instant,
 ) -> Result<Option<String>, crate::wake_timer::TimedOut> {
     use futures_util::StreamExt;
-    let read = timeout_at(*last_line + idle_timeout, lines.next()).await;
+    let read = crate::wake_timer::timeout_at(*last_line + idle_timeout, lines.next()).await;
     if matches!(read, Ok(Some(_))) {
         *last_line = crate::boot_clock::now();
     }
@@ -8577,7 +8555,7 @@ fn spawn_game_stream(
                             }
                             continue;
                         }
-                        _ = timeout_at(departure_expiry.unwrap_or_else(crate::boot_clock::now), std::future::pending::<()>()),
+                        () = crate::wake_timer::sleep_until(departure_expiry.unwrap_or_else(crate::boot_clock::now)),
                             if departure_expiry.is_some() => {
                             departure_expiry = None;
                             opponent_departure = None;
@@ -8590,7 +8568,7 @@ fn spawn_game_stream(
                             }
                             continue;
                         }
-                        read = timeout_at(read_deadline, futures_util::StreamExt::next(&mut lines)) => read,
+                        read = crate::wake_timer::timeout_at(read_deadline, futures_util::StreamExt::next(&mut lines)) => read,
                     };
                     let Ok(Some(line)) = read else { break };
                     delivery.line(connected_at);
