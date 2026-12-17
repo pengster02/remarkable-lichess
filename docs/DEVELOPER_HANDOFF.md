@@ -855,7 +855,9 @@ Minimum emulator smoke test:
   Show board. lila's board
   stream ends with the game's final state (GameStateStream's `onGameOver`),
   so a line the opponent types before the end shows there, and one typed
-  after it never arrives. A surface too short for the card
+  after it comes from the backend's reads of the game's chat
+  (`GET /api/board/game/{id}/chat`) for two minutes while the finished board
+  stays open. A surface too short for the card
   below that band (beside the board, a dock over both cards) shows none
   there, as they would cover the card; Actions still has them. A preset
   that failed frees itself, and Actions' caption says why on up to two
@@ -1834,7 +1836,9 @@ plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`), and
 player chat: the player's lines echoed on the board stream as lila echoes
 them, and lines the opponent says at given plies (`OPPONENT_SAYS`; one at
 the ply whose move ends the game comes just before that move, as one said
-after it would never arrive). As
+after it would never arrive), and the player room's lines as lila keeps
+them for the backend's chat reads after the end, lines the opponent types
+then included (`OPPONENT_SAYS_AFTER`). As
 lila's does, the board stream ends with the game's final state, and one
 opened on a finished game sends its `gameFull` and ends. A chat line lila's
 flood rule drops (security.Flood, per account across every chat: a sixth
@@ -2022,6 +2026,22 @@ stand-in dropping lines as lila's flood rule does, found no QML warning:
 - With backend 428a48f, a `CLOCK=90+3` game opened as "Casual Blitz •
   1.5 min + 3 sec/move", as Lichess writes it; the earlier passes below that
   read "90 sec" were before it.
+
+A pass on 2026-12-17 at chat after the end, with backend 87ff820's chat
+reads, `OPPONENT_RESIGNS=1` and the stand-in's `OPPONENT_SAYS_AFTER`, found
+no QML warning:
+
+- With "gg" typed 1 s after the end and "Thanks for the game" at 6 s, the
+  result card read "Opp: gg" after the backend's read at 3 s, then "Opp:
+  Thanks for the game" after its next. The card kept its place throughout,
+  as its line was held blank from the start.
+- A "gg" typed 50 ms after the end still showed, as the backend's first read
+  came before it. A line Lichess holds before that first read counts as one
+  the stream showed, so one typed in that instant would be missed; no human
+  types that fast.
+- With `CHAT_FAILS=lost`, Good game tapped after the end read "Not sent"
+  while its answer was lost. Lichess took it a second later, and the next
+  read found it, so it showed its check. "bye" typed at 9 s showed too.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 

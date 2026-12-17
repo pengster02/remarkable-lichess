@@ -1673,7 +1673,8 @@ Rectangle {
                 }
             } else if (msg.type === "SettingsState" && msg.from_lichess === true) {
                 // Settings a first sign-in started from the account's Lichess
-                // preferences answer no request: a save on its way replaces
+                // preferences (or the next start, when that sign-in's read got
+                // no answer) answer no request: a save on its way replaces
                 // them on disk and its own reply stands, so they apply only
                 // without one, and count as no older backend's reply.
                 if (root.pendingSettingsSaveId === 0) root.applySettings(msg)
