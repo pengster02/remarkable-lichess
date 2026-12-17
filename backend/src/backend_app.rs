@@ -568,6 +568,10 @@ struct AccountGames {
     rules_read: std::sync::Mutex<VecDeque<String>>,
     // Arenas read as made without berserk, by tournament id.
     arenas_without_berserk: std::sync::Mutex<HashSet<String>>,
+    // Arena games to read their tournament for, as (game, tournament): a
+    // board asks too, since lila keeps only the last 32 announcements of the
+    // account stream's connect burst, which leads with clock games.
+    arena_reads: std::sync::OnceLock<mpsc::Sender<(String, String)>>,
     // Lichess refused add-time for want of challenge:write: a pasted token
     // may hold only board:play. Scopes alone can miss other grants.
     give_time_denied: std::sync::atomic::AtomicBool,
@@ -608,6 +612,13 @@ impl AccountGames {
 
     fn arena_refuses_berserk(&self, tournament_id: &str) -> bool {
         self.arenas_without_berserk.lock().expect("arena lock poisoned").contains(tournament_id)
+    }
+
+    /// Asks for an arena's berserk rule, read once per arena and sign-in.
+    fn read_arena(&self, game_id: &str, tournament_id: &str) {
+        if let Some(reads) = self.arena_reads.get() {
+            let _ = reads.try_send((game_id.to_owned(), tournament_id.to_owned()));
+        }
     }
 
     fn challenge_rules(&self, id: &str) -> ChallengeRules {
@@ -4195,6 +4206,7 @@ impl LichessBackend {
         self.resume_lost_challenges(&client, &replier, &challenge_list);
         let list = challenge_list.clone();
         let home_games = Arc::new(AccountGames::default());
+        let _ = home_games.arena_reads.set(arena_reads.clone());
         let games = home_games.clone();
         let board_session = self.session.clone();
         // Only an explicit server denial proves the list is unavailable.
@@ -8472,8 +8484,11 @@ fn spawn_game_stream(
                                             // A finished board keeps a fixed result.
                                             read_rules = !is_over && s.may_carry_challenge_rules()
                                                 && account.home_games.claim_rules_read(&s.game_id);
-                                            s.berserk_refused = full.tournament_id.as_deref()
-                                                .is_some_and(|id| account.home_games.arena_refuses_berserk(id));
+                                            let arena = full.tournament_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+                                            s.berserk_refused = arena.is_some_and(|id| account.home_games.arena_refuses_berserk(id));
+                                            if let Some(id) = arena.filter(|_| !is_over) {
+                                                account.home_games.read_arena(&game_id, id);
+                                            }
                                             s.give_time_refused = account.home_games.give_time_denied.load(Ordering::Relaxed);
                                             chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
                                             let fresh = !guard.as_ref().is_some_and(|session| session.game_id == s.game_id);

@@ -3997,9 +3997,14 @@ fn an_arena_game_berserks_claims_a_draw_and_is_left() {
     drop((frontend, lichess));
 
     // An arena made without berserk: its tournament lists no berserkable, read
-    // once when Lichess announces the game, and the open board stops offering it.
+    // once, and the open board stops offering it. The board asks for the read
+    // itself: lila keeps only the last 32 announcements of the account
+    // stream's connect burst, which leads with clock games, so an account
+    // with many games may never hear of this one.
     let (lichess, mut frontend) = signed_in("arena-no-berserk");
-    lichess.route("GET /api/tournament/arena2", 200, json!({"id": "arena2", "fullName": "No Berserk Arena", "system": "arena"}));
+    const ARENA: &str = "GET /api/tournament/arena2";
+    lichess.route(ARENA, 200, json!({"id": "arena2", "fullName": "No Berserk Arena", "system": "arena"}));
+    lichess.hold_next(ARENA);
     let mut full = game_full(&[], human());
     full["tournamentId"] = json!("arena2");
     frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
@@ -4007,6 +4012,11 @@ fn an_arena_game_berserks_claims_a_draw_and_is_left() {
     let mut board = BoardModel::default();
     board.read(&mut frontend, "the arena board", 0);
     assert_eq!(board.last["can_berserk"], true, "unread, berserk stays on offer");
+    lichess.wait_for_request(ARENA);
+    lichess.release(ARENA);
+    frontend.read_until("the board without berserk, never announced", |replies| {
+        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["can_berserk"] == false)
+    });
     let start = json!({"type": "gameStart", "game": {
         "id": "g1", "gameId": "g1", "fullId": "g1abcd", "color": "white", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
         "hasMoved": false, "isMyTurn": true, "lastMove": "", "source": "arena", "speed": "rapid", "rated": true,
@@ -4014,16 +4024,13 @@ fn an_arena_game_berserks_claims_a_draw_and_is_left() {
         "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
         "tournamentId": "arena2",
     }});
+    // Announced, twice, the arena is not read again.
     lichess.push("/api/stream/event", start.clone());
-    let refused = frontend.read_until("the board without berserk", |replies| {
-        replies.iter().any(|reply| reply["type"] == "BoardState" && reply["can_berserk"] == false)
-    });
-    assert!(!refused.iter().any(|reply| reply["type"] == "BoardState" && reply["game_id"] != "g1"), "{refused:#?}");
-    // Announced again, the arena is not read again.
     lichess.push("/api/stream/event", start);
     let until = Instant::now() + Duration::from_millis(300);
-    frontend.read_until("a second announcement", |_| Instant::now() >= until);
-    let reads = lichess.requests().iter().filter(|request| *request == "GET /api/tournament/arena2").count();
+    let replies = frontend.read_until("the announcements", |_| Instant::now() >= until);
+    assert!(!replies.iter().any(|reply| reply["type"] == "BoardState" && reply["can_berserk"] == true), "{replies:#?}");
+    let reads = lichess.requests().iter().filter(|request| *request == ARENA).count();
     assert_eq!(reads, 1, "{:#?}", lichess.requests());
 
     // A board opened again keeps what the arena said.
