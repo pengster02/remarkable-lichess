@@ -203,44 +203,47 @@ ends, as on a real wake. The scenarios:
   chat (our own preset echoed by the game stream counts as sent, the
   opponent's lines after the end, when Lichess has closed the game stream, are
   read from the game's chat for two minutes while the board stays open, from
-  the stream's own last line on, so a line said as it closed or while it was
-  down still shows, and a failed read is tried again at the next, and after a
-  429 every preset is held on the tablet for the wait, which the refusal
-  names, then posts again) and a claimed win (sent a second after a countdown
-  of 0, which Lichess rounds down, and a claim refused once the opponent is
-  back), leaving a board (a rested draw offer stays rested on return),
-  switching between two games, a Chess960 game that offers and posts castling
-  as king-takes-rook, even from e1, and whose Rematch is a Chess960 challenge,
-  the refusal of a variant with other rules (Crazyhouse, and Atomic for a new
-  challenge), a starting position the board cannot replay, and a 90-second
-  start (as a 1.5-minute game's Rematch carries it, and whose board reads 1.5
-  min as Lichess writes it) sent as clock.limit=90 to a challenge and as
-  time=1.5 to a seek, while a start Lichess does not offer is refused on the
-  tablet.
+  the stream's own last line on (Lichess's own notices such as "Black + 15
+  seconds", which it never keeps, left out of the match; a board opened
+  mid-game takes the first read as already shown), so a line said as it closed
+  or while it was down still shows, and a failed read is tried again at the
+  next, and after a 429 every preset is held on the tablet for the wait, which
+  the refusal names, then posts again) and a claimed win (sent a second after
+  a countdown of 0, which Lichess rounds down, and a claim refused once the
+  opponent is back), leaving a board (a rested draw offer stays rested on
+  return), switching between two games, a Chess960 game that offers and posts
+  castling as king-takes-rook, even from e1, and whose Rematch is a Chess960
+  challenge, the refusal of a variant with other rules (Crazyhouse, and Atomic
+  for a new challenge), a starting position the board cannot replay, and a
+  90-second start (as a 1.5-minute game's Rematch carries it, and whose board
+  reads 1.5 min as Lichess writes it) sent as clock.limit=90 to a challenge
+  and as time=1.5 to a seek, while a start Lichess does not offer is refused
+  on the tablet.
 - Unreliable connections: a dropped game stream, a dropped account stream that
-  repeats the games in progress, a reload mid-game, a chat limit that stays
-  with the account it held, a sixth chat line within 10 s (held as a limit, as
-  Lichess drops it while still answering ok, counting only lines Lichess took
-  or may have), a seek whose connection drops (withdrawn, as lila may not
-  notice for 10 s), a rate-limited move, a move whose answer is lost to a
-  timeout or to a gateway 504 (the next waits for the game stream to show the
-  board, its next line even a keepalive, however long that takes), a move
-  while the account's own takeback stands and the game stream is down (it
-  waits until the board shows whether the takeback was accepted), replies that
-  overtake a slow move or resignation, garbled stream lines, a move in a board
-  frame not read (the stream is opened again), a move or offer still on its
-  way when the board is left, the screen reloads, the app closes, or the
-  account signs out or switches (it still reaches Lichess, with the token
-  revoked at sign-out only once it is answered, holds the next move or
-  takeback on that game until Lichess shows it, and a board opened again
-  learns its answer, even one that landed with no board open: a declined draw
-  (only while the board shows the offer it answered, so a later offer still
-  shows), a berserk, a gift Lichess refused), an unknown ending, Home (a full
-  list of Lichess's 50 games says more may be on Lichess, and how many on the
-  player's move it left out) and game-stream outages that are waited out, an
-  account-stream outage, a limit on that stream that holds only its own
-  account, and a token revoked while it reconnects or before a move or any
-  other request, an aborted game Lichess has since removed, a game or
+  repeats the games in progress, a reload mid-game, a chat or draw/abort limit
+  that stays with the account it held (kept for it when the answer lands after
+  a switch or sign-out, and shown again at its next sign-in), a sixth chat
+  line within 10 s (held as a limit, as Lichess drops it while still answering
+  ok, counting only lines Lichess took or may have), a seek whose connection
+  drops (withdrawn, as lila may not notice for 10 s), a rate-limited move, a
+  move whose answer is lost to a timeout or to a gateway 504 (the next waits
+  for the game stream to show the board, its next line even a keepalive,
+  however long that takes), a move while the account's own takeback stands and
+  the game stream is down (it waits until the board shows whether the takeback
+  was accepted), replies that overtake a slow move or resignation, garbled
+  stream lines, a move in a board frame not read (the stream is opened again),
+  a move or offer still on its way when the board is left, the screen reloads,
+  the app closes, or the account signs out or switches (it still reaches
+  Lichess, with the token revoked at sign-out only once it is answered, holds
+  the next move or takeback on that game until Lichess shows it, and a board
+  opened again learns its answer, even one that landed with no board open: a
+  declined draw (only while the board shows the offer it answered, so a later
+  offer still shows), a berserk, a gift Lichess refused), an unknown ending,
+  Home (a full list of Lichess's 50 games says more may be on Lichess, and how
+  many on the player's move it left out) and game-stream outages that are
+  waited out, an account-stream outage, a limit on that stream that holds only
+  its own account, and a token revoked while it reconnects or before a move or
+  any other request, an aborted game Lichess has since removed, a game or
   challenge id Lichess could not have made (refused unsent), a game that ended
   while the board was away or that the account stream reported as over while
   the board reconnects, and action and Home waits that a reloaded screen is
@@ -275,7 +278,8 @@ ends, as on a real wake. The scenarios:
   correspondence one lost with such a token at lichess.org rather than Home),
   and after the app is closed and started again within those three hours (kept
   in the config folder's lost-challenges.json for the account's next sign-in,
-  also after a refused token, and tried once more before a sign-out or switch
+  where a row another version wrote is written back unchanged for a day, also
+  after a refused token, and tried once more before a sign-out or switch
   revokes the token or the app exits, or as soon as the account stream is back
   after an outage, while an earlier sign-in's withdrawal finishing later shows
   Home nothing), unless the friend has accepted it, one Lichess no longer has

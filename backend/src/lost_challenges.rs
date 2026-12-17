@@ -36,13 +36,18 @@ fn elapsed(lost: &Lost, now: SystemTime) -> Duration {
     Duration::from_secs(wall_seconds(now).saturating_sub(lost.lost_at))
 }
 
+// How long a row this version cannot read is kept for the version that
+// wrote it: well past the three hours Lichess keeps the challenge.
+const OTHER_ROW_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// The rows on disk, each read on its own so one this version cannot read
-/// (another version's) leaves the rest. None when the file is there but
-/// cannot be read at all, so nothing overwrites it.
-fn read(config_dir: &Path) -> Option<Vec<Lost>> {
+/// (another version's) leaves the rest; those come back as they are, to be
+/// written back unchanged while the day they were lost lasts. None when the
+/// file is there but cannot be read at all, so nothing overwrites it.
+fn read(config_dir: &Path) -> Option<(Vec<Lost>, Vec<serde_json::Value>)> {
     let bytes = match std::fs::read(config_dir.join(FILE)) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Default::default()),
         Err(error) => {
             log::warn!("could not read {FILE}: {error}");
             return None;
@@ -52,20 +57,34 @@ fn read(config_dir: &Path) -> Option<Vec<Lost>> {
         Ok(rows) => rows,
         Err(error) => {
             log::warn!("ignoring unreadable {FILE}: {error}");
-            return Some(Vec::new());
+            return Some(Default::default());
         }
     };
-    Some(rows.into_iter().filter_map(|row| serde_json::from_value(row)
-        .inspect_err(|error| log::warn!("ignoring an unreadable row of {FILE}: {error}"))
-        .ok()).collect())
+    let now = wall_seconds(SystemTime::now());
+    let (mut kept, mut other) = (Vec::new(), Vec::new());
+    for row in rows {
+        match serde_json::from_value::<Lost>(row.clone()) {
+            Ok(lost) => kept.push(lost),
+            Err(error) => {
+                log::warn!("leaving a row of {FILE} this version cannot read: {error}");
+                let lost_at = row.get("lost_at").and_then(serde_json::Value::as_u64);
+                if lost_at.is_some_and(|at| now.saturating_sub(at) < OTHER_ROW_LIFETIME.as_secs()) {
+                    other.push(row);
+                }
+            }
+        }
+    }
+    Some((kept, other))
 }
 
-fn write(config_dir: &Path, kept: &[Lost]) {
+fn write(config_dir: &Path, kept: &[Lost], other: &[serde_json::Value]) {
     let path = config_dir.join(FILE);
-    let result = if kept.is_empty() {
+    let result = if kept.is_empty() && other.is_empty() {
         crate::storage::remove(&path)
     } else {
-        serde_json::to_vec(kept).map_err(std::io::Error::other)
+        kept.iter().map(serde_json::to_value).chain(other.iter().cloned().map(Ok))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|rows| serde_json::to_vec(&rows)).map_err(std::io::Error::other)
             .and_then(|contents| crate::storage::replace(&path, &contents))
     };
     if let Err(error) = result {
@@ -76,9 +95,9 @@ fn write(config_dir: &Path, kept: &[Lost]) {
 // `change` says whether it changed anything worth writing.
 fn update(config_dir: &Path, change: impl FnOnce(&mut Vec<Lost>) -> bool) {
     let _guard = FILE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some(mut kept) = read(config_dir) else { return };
+    let Some((mut kept, other)) = read(config_dir) else { return };
     if change(&mut kept) {
-        write(config_dir, &kept);
+        write(config_dir, &kept, &other);
     }
 }
 
@@ -167,11 +186,19 @@ mod tests {
         let dir = folder("unreadable-row");
         keep(&dir, "me", &row("lost0001"), HOURS);
         let mut rows: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
-        rows.insert(0, serde_json::json!({"account": "me", "challenge": {"id": 7}, "lost_at": 1}));
+        // Another version's row, lost an hour ago, and an old one.
+        let other = serde_json::json!({"account": "me", "challenge": {"id": 7},
+            "lost_at": wall_seconds(SystemTime::now()) - 3600});
+        rows.insert(0, other.clone());
+        rows.insert(0, serde_json::json!({"account": "me", "challenge": {"id": 8}, "lost_at": 1}));
         std::fs::write(dir.join(FILE), serde_json::to_vec(&rows).unwrap()).unwrap();
         let mine = of_account(&dir, "me", HOURS);
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0].0, row("lost0001"));
+        // A write keeps the other version's row as it was, not the old one.
+        forget(&dir, "lost0001");
+        let rows: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(rows, [other]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -180,11 +207,11 @@ mod tests {
         let dir = folder("expired");
         let old = Lost { account: "me".into(), challenge: row("old00001"), lost_at: wall_seconds(SystemTime::now()) - HOURS.as_secs() };
         let ahead = Lost { account: "me".into(), challenge: row("ahead001"), lost_at: wall_seconds(SystemTime::now()) + 600 };
-        write(&dir, &[old, ahead]);
+        write(&dir, &[old, ahead], &[]);
         let mine = of_account(&dir, "me", HOURS);
         assert_eq!(mine.iter().map(|(sent, _)| sent.id.as_str()).collect::<Vec<_>>(), ["ahead001"]);
         assert_eq!(mine[0].1, Duration::ZERO, "a time ahead of the clock counts as just lost");
-        assert_eq!(read(&dir).unwrap().len(), 1, "the expired one is dropped from disk");
+        assert_eq!(read(&dir).unwrap().0.len(), 1, "the expired one is dropped from disk");
         std::fs::write(dir.join(FILE), b"not json").unwrap();
         assert!(of_account(&dir, "me", HOURS).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
