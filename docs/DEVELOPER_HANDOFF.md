@@ -1858,7 +1858,9 @@ also serves the game's JSON export, so Review opens on it. Its header lists
 what else it plays as lila does: draw offers, takeback answers,
 resigning and aborting, an opponent who leaves (`OPPONENT_LEAVES`) so a win
 or draw can be claimed, an opponent who offers a draw or a takeback at given
-plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`), and
+plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`),
+time given to the opponent (lila's `apiAddTime`, held to 5 to 60 s, with
+its "Black + 15 seconds" notice on the stream but in no chat read), and
 player chat: the player's lines echoed on the board stream as lila echoes
 them, and lines the opponent says at given plies (`OPPONENT_SAYS`; one at
 the ply whose move ends the game comes just before that move, as one said
@@ -2118,6 +2120,14 @@ no QML warning:
   `"OPPONENT_SAYS_AFTER=0:gg"` added, "gg" was in the first read after the
   end, and the card read "Opp: gg" and never "hello there". With the board
   open throughout, the stream's own "hello there" was not shown again.
+- Give opponent 15s, with `REPLY_AFTER=2 OPPONENT_RESIGNS=3
+  "OPPONENT_SAYS_AFTER=0:gg"`: Game actions asked "Confirm 15s gift",
+  which sent `add-time/15`; the board read "Your move · 15 seconds added
+  to opponent" and Opp's clock rose by 15 s. The stream's only chat line
+  was then lila's notice, which no read keeps: the case 498477b's
+  message names, where such a board took no line of the first read
+  after the end as new. With 498477b "gg", in that first read, showed as
+  "Opp: gg" on the card. No QML warning.
 - With backend 00e13fa, which waits for the reads to stop when the board
   is left, Home tapped on the card during the reads showed Home within
   1.5 s. No read came after it, and "still there?", typed at 9 s, was never

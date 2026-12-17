@@ -36,6 +36,14 @@ As on Lichess:
 - RULES (comma-separated lila game rules, such as noEarlyDraw) are served on
   the game's public stream, where the backend reads a friend game's rules.
   Under noEarlyDraw, draw offers and claim-draw are refused before ply 60.
+- Giving Opp time (POST /api/round/ID/add-time/SECONDS) is answered as
+  lila's apiAddTime answers it, which forces past both players' moretime
+  preference and noGiveTime: refused once the game is over, and otherwise
+  Opp's clock gets the seconds, held to 5 to 60, with lila's notice
+  ("Black + 15 seconds") on the board stream in the player room but never
+  kept, so no chat read finds it, and the new times after it. A
+  correspondence game says "Black gets more time" and restarts the turn's
+  days.
 - OPPONENT_OFFERS (comma-separated PLY:draw or PLY:takeback, such as
   "2:draw,4:takeback") has Opp offer a draw or propose a takeback with the
   move that brings the game to that ply, as Opp's flag on the stream (bdraw,
@@ -858,6 +866,37 @@ class Game:
             flag.daemon = True
             flag.start()
 
+    def add_time(self, seconds):
+        """lila's apiAddTime (lock held), which forces Moretimer past the
+        players' preferences and noGiveTime: refused unless the game is on
+        and timed. On a clock Opp gets 5 to 60 s, lila's notice ("Black + 15
+        seconds", volatile: in the player room on the stream, never kept, so
+        no chat read finds it) and the new times on the stream
+        (BoardMoretime). On a correspondence clock lila says "Black gets more
+        time" and restarts the turn's clock, with no new state on the stream.
+        Returns the refusal, or None."""
+        if self.status != "started" or not (self.limit or self.days):
+            return "This game doesn't allow giving time"
+        name = self.side(self.opp).title()
+        if self.days:
+            self.push(BOARD_STREAM, self.chat_line("lichess", f"{name} gets more time"))
+            if self.turn_began is not None:
+                self.start_turn()
+            print(f"player gives Opp more time: {name} gets more time", flush=True)
+            return None
+        given = min(60, max(5, seconds))
+        if self.turn_began is not None and self.board.turn == self.opp:
+            # Opp's running turn: what it has spent so far stays spent.
+            self.charge(increment=False)
+            self.times[self.opp] += given * 1000
+            self.start_turn()
+        else:
+            self.times[self.opp] += given * 1000
+        self.push(BOARD_STREAM, self.chat_line("lichess", f"{name} + {given} seconds"))
+        self.push(BOARD_STREAM, self.state_line())
+        print(f"player gives Opp {given} s", flush=True)
+        return None
+
     def flag_falls(self, color, began):
         with self.lock:
             if self.status != "started" or self.turn_began != began:
@@ -1433,6 +1472,17 @@ class Handler(BaseHTTPRequestHandler):
             game.seek_withdrawn.set()
             return self.reply(200, {"ok": True})
         parts = path.split("/")
+        if self.command == "POST" and len(parts) == 6 and parts[1:3] == ["api", "round"] and parts[4] == "add-time":
+            # lila takes the game's ID or the player's full ID.
+            with game.lock:
+                if not parts[5].isdigit():
+                    return self.refuse("Invalid seconds")
+                if parts[3] in game.past:
+                    return self.refuse("This game doesn't allow giving time")
+                if not game.started or parts[3] not in (game.id, game.id + "abcd"):
+                    return self.reply(404, {"error": "Not found"})
+                refusal = game.add_time(int(parts[5]))
+            return self.refuse(refusal) if refusal else self.reply(200, {"ok": True})
         if self.command == "POST" and len(parts) == 5 and parts[1:3] == ["api", "challenge"] and parts[4] == "cancel":
             with game.lock:
                 sent = [challenge for challenge in game.outgoing if challenge["id"] == parts[3]]
