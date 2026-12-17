@@ -1804,7 +1804,17 @@ With `NO_GAME` it starts with no game, and New game makes one:
   as a Rematch, is refused with its terms logged ("90+3").
 Its game runs on `CLOCK` (`600+0` by default, `90+3` for 1.5+3), which sets
 the clock, speed and perf that `gameFull`, the stream and the playing list
-report.
+report. As on lila the clocks run once each side has moved: each move is
+charged to its side with the increment added, and a side whose time runs
+out loses on time. `OPPONENT_MOVES` scripts Opp's moves (so a mate can be
+set up either way) and `OPPONENT_RESIGNS` has Opp resign at a given ply.
+Once its game is over it is the account's history (`/api/games/user`,
+ndjson, with the rated, color and until filters), so History and Review
+can be opened on it.
+With `INCOMING`, Opp challenges the player on that clock, taking Black: the
+challenge is listed and sent as the event stream opens, as lila does, and
+stays (`stay`) or is withdrawn that many seconds after the start. Accepting
+it starts the game on its ID; declining logs the reason sent.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
 game actions, chat lines and New game's requests treated the same way
@@ -1953,6 +1963,27 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   level 3) read "Casual Blitz • 30 sec + 5 sec/move"; its Rematch went as
   `clock.limit` 30, increment 5, and the refusal opened Play the computer
   at level 3, ½ + 5, Black.
+- An incoming challenge (`INCOMING`, `CLOCK=180+2`) showed under Challenges
+  as "Opp 1580 · You play White · 3+2 · Casual · Standard" with Accept and
+  Decline. Decline sent one decline (reason `generic`: the backend names a
+  reason only for a challenge the board cannot play) and the row went.
+  Accept opened its board on the challenge's ID as "Casual Blitz • 3 min +
+  2 sec/move", White to move. Withdrawn by Opp while shown, the row went
+  once the cancel arrived and Home read the list again.
+- Endings from the other side of the board: mated by Opp (`OPPONENT_MOVES=
+  e7e5,d8h4` after f3 and g4) read "You lost · Checkmate" with the king
+  marked; Opp resigning at ply 3 read "You won · Black resigned", Opp's
+  clock charged for its turn. At ¼ + 5 (Blitz, so the board takes it) the
+  player's clock ran down from 0:13 once each side had moved, and lila's
+  `outoftime` read "You lost · White ran out of time". At 15 + 0
+  (UltraBullet) Home listed the game as too fast for tablet play.
+- History and Review: after Opp resigned a 3 + 2 game, History listed "Win
+  · vs Opp (1580) · White · Blitz 3+2 · Casual · Black resigned", and the
+  card opened Review on the exported game ("Casual Blitz · Black resigned",
+  1. e4 b6 2. d4).
+- Backend 6ad47da's abort for a game nobody claims: a computer game whose
+  answer was lost, with New game left at once, was found once the stand-in
+  started it and aborted (`POST .../abort`); Home listed no game.
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.

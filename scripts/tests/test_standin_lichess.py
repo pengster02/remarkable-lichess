@@ -431,6 +431,48 @@ class StandinLichessTest(unittest.TestCase):
         start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
         self.assertEqual(start["id"], sent[0]["id"])
 
+    def test_an_incoming_challenge_is_listed_then_accepted(self):
+        self.start(NO_GAME="1", INCOMING="stay", CLOCK="180+2")
+        listed = self.request("GET", "/api/challenge")[1]["in"]
+        self.assertEqual(len(listed), 1)
+        challenge = listed[0]
+        self.assertEqual((challenge["challenger"]["name"], challenge["destUser"]["id"], challenge["finalColor"],
+                          challenge["direction"]), ("Opp", "me", "black", "in"), "Opp takes Black")
+        self.assertEqual((challenge["timeControl"]["show"], challenge["speed"]), ("3+2", "blitz"))
+        events = self.open_stream("/api/stream/event")
+        self.assertEqual(self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"], challenge,
+                         "the event stream sends it as it opens, as lila's does")
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept"), (200, {"ok": True}))
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual((start["id"], start["source"], start["color"]), (challenge["id"], "friend", "white"))
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [])
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept")[0], 404)
+        stream = self.open_stream(f"/api/board/game/stream/{challenge['id']}")
+        self.assertEqual(json.loads(stream.readline())["clock"], {"initial": 180_000, "increment": 2_000})
+
+    def test_an_incoming_challenge_is_declined_withdrawn_or_refused(self):
+        self.start(NO_GAME="1", INCOMING="stay")
+        challenge = self.request("GET", "/api/challenge")[1]["in"][0]
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/decline", b"reason=later"),
+                         (200, {"ok": True}))
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [])
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept")[0], 404)
+        self.assertFalse(self.game.started)
+
+        self.start(NO_GAME="1", INCOMING="0.3")
+        events = self.open_stream("/api/stream/event")
+        challenge = self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"]
+        canceled = self.read_until(events, lambda line: line.get("type") == "challengeCanceled")["challenge"]
+        self.assertEqual((canceled["id"], canceled["status"]), (challenge["id"], "canceled"))
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [])
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/decline")[0], 404)
+
+        self.start(INCOMING="stay")
+        challenge = self.request("GET", "/api/challenge")[1]["in"][0]
+        status, refused = self.request("POST", f"/api/challenge/{challenge['id']}/accept")
+        self.assertEqual(status, 400, "one game per run")
+        self.assertIn("NO_GAME", refused["error"])
+
     def test_the_game_runs_on_the_clock_asked(self):
         self.start(CLOCK="90+3")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
@@ -442,6 +484,73 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual((playing["speed"], playing["secondsLeft"]), ("blitz", 81))
         status, _ = self.request("POST", "/api/challenge/Opp", b"rated=false&clock.limit=90&clock.increment=3")
         self.assertEqual(status, 400, "one game per run: a Rematch is refused")
+
+    def test_the_clocks_run_once_each_side_has_moved_and_a_flag_ends_the_game(self):
+        self.start(CLOCK="2+1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["state"]["wtime"], 1_800)
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        state = self.read_until(stream, self.played(2))
+        self.assertEqual((state["wtime"], state["btime"]), (1_800, 1_800), "lila starts the clocks at ply 2")
+        time.sleep(0.3)
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        state = self.read_until(stream, self.played(3))
+        self.assertAlmostEqual(state["wtime"], 1_800 - 300 + 1_000, delta=150, msg="this turn charged, increment added")
+        state = self.read_until(stream, self.played(4))
+        self.assertAlmostEqual(state["btime"], 1_800 - 50 + 1_000, delta=150)
+        flagged = time.monotonic()
+        ended = self.read_until(stream, lambda line: line.get("status") != "started")
+        self.assertAlmostEqual(time.monotonic() - flagged, 2.5, delta=0.4)
+        self.assertEqual((ended["status"], ended["winner"], ended["wtime"]), ("outoftime", "black", 0))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/g1f3")[0], 400)
+
+    def test_the_opponent_plays_the_moves_given_and_resigns_at_the_ply_given(self):
+        self.start(OPPONENT_MOVES="e7e5,b8c6,g8f6")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        for ply, move in enumerate(["e2e4", "f1c4", "d1h5", "h5f7"]):
+            self.request("POST", f"/api/board/game/StandIn1/move/{move}")
+            self.read_until(stream, self.played(2 * ply + (1 if move == "h5f7" else 2)))
+        self.assertEqual(self.game.moves, "e2e4 e7e5 f1c4 b8c6 d1h5 g8f6 h5f7".split())
+        self.assertEqual((self.game.status, self.game.winner), ("mate", "white"))
+
+        self.start(OPPONENT_MOVES="e7e5,d8h4")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/f2f3")
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/move/g2g4")
+        ended = self.read_until(stream, self.played(4))
+        self.assertEqual((ended["status"], ended["winner"]), ("mate", "black"), "Opp can mate the player")
+
+        self.start(OPPONENT_RESIGNS="3")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        ended = self.read_until(stream, lambda line: line.get("status") != "started")
+        self.assertEqual((ended["status"], ended["winner"], len(ended["moves"].split())), ("resign", "white", 3))
+
+    def history(self, query=""):
+        request = urllib.request.Request(f"{self.base}/api/games/user/Me?max=10&moves=true&lastFen=true{query}",
+                                         headers={"Accept": "application/x-ndjson"})
+        with urllib.request.urlopen(request, timeout=WAIT) as response:
+            self.assertEqual(response.headers["content-type"], "application/x-ndjson")
+            return self.lines(response)
+
+    def test_a_finished_game_is_in_the_history(self):
+        self.start(OPPONENT_RESIGNS="1")
+        self.assertEqual(self.history(), [], "a game in progress is not history yet")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        [row] = self.history()
+        self.assertEqual((row["id"], row["status"], row["winner"], row["moves"], row["speed"]),
+                         ("StandIn1", "resign", "white", "e4", "rapid"))
+        self.assertEqual(row["lastFen"], "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")
+        self.assertGreater(row["lastMoveAt"], row["createdAt"])
+        self.assertEqual(self.history("&rated=true"), [], "the game is casual")
+        self.assertEqual(self.history("&color=black"), [], "the player had White")
+        self.assertEqual(self.history(f"&until={row['createdAt']}"), [], "until is exclusive")
+        self.assertEqual(len(self.history("&color=white&rated=false")), 1)
 
     def test_the_board_stream_is_cut_once(self):
         self.start(DROP_STREAM_AFTER="0.3")
