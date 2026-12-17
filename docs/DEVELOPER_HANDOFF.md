@@ -2082,6 +2082,10 @@ no QML warning:
   line from the stream to start after, the first read counts every line
   as new. Reported to the backend. With the board open throughout, the
   stream's own "hello there" was not shown again.
+- With backend 00e13fa, which waits for the reads to stop when the board
+  is left, Home tapped on the card during the reads showed Home within
+  1.5 s. No read came after it, and "still there?", typed at 9 s, was never
+  read.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
