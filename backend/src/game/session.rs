@@ -263,6 +263,12 @@ fn start_ply(initial_fen: &str) -> usize {
     (fullmove - 1) * 2 + usize::from(black)
 }
 
+/// Whether a Rematch may repeat a 15, 30, 45 or 90 s start. The backend
+/// takes one (`limit_seconds`), but New game, which a Rematch fills, has no
+/// such start yet and drops the field: the button would then send nothing.
+/// Off until New game can hold one.
+const REMATCH_STARTS_IN_SECONDS: bool = false;
+
 fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<RematchTerms> {
     let your_color = known_color?;
     if full.tournament_id.is_some() {
@@ -286,6 +292,9 @@ fn rematch_terms(full: &GameFull, known_color: Option<&'static str>) -> Option<R
         (None, Some(days)) if CORRESPONDENCE_DAYS.contains(&days) => (None, None, None, Some(days)),
         _ => return None,
     };
+    if limit_seconds.is_some() && !REMATCH_STARTS_IN_SECONDS {
+        return None;
+    }
     let opponent = opponent(full, your_color);
     let fen = (full.variant.key == "fromPosition" && full.initial_fen != "startpos").then(|| full.initial_fen.clone());
     // A Chess960 rematch repeats the start with the sides swapped, as
@@ -4829,6 +4838,12 @@ mod rematch_tests {
     // HookConfig.validateTime), which goes as seconds in place of minutes.
     #[test]
     fn a_start_under_whole_minutes_is_repeated_in_seconds() {
+        if !REMATCH_STARTS_IN_SECONDS {
+            // Until New game can hold such a start, none is offered.
+            assert!(rematch(&finished(json!({"clock": {"initial": 90000, "increment": 3000}})), true).is_null());
+            assert_eq!(rematch(&finished(json!({"clock": {"initial": 60000, "increment": 3000}})), false)["minutes"], json!(1));
+            return;
+        }
         assert_eq!(rematch(&finished(json!({"clock": {"initial": 90000, "increment": 3000}})), false),
             json!({"username": "Bob", "limit_seconds": 90, "increment": 3, "rated": true, "color": "black"}));
         for (initial, seconds) in [(15_000, 15), (30_000, 30), (45_000, 45)] {

@@ -8723,6 +8723,11 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
             let random = self.next() as u32;
             json!(self.pick(&[0, 1, 2, 3, 7, 59, 60, 180, 181, 10_000, u32::MAX - 1, u32::MAX, random]))
         }
+        // Mostly absent, as older clients send it; otherwise a start Lichess
+        // takes in seconds, or one it does not.
+        fn limit_seconds(&self) -> Value {
+            if self.chance(75) { Value::Null } else { json!(self.pick(&[15, 30, 45, 90, 0, 20, 60, u32::MAX])) }
+        }
         fn maybe(&self, value: Value) -> Value {
             if self.chance(20) { Value::Null } else { value }
         }
@@ -8765,19 +8770,22 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
             6 => json!({"type": "RequestHomeRatings", "request_id": r.number(), "replay_cached": r.chance(50)}),
             7 => json!({"type": r.pick(&["ResumeGame", "RequestBoardSnapshot", "LeaveGame"]), "game_id": r.id()}),
             8 => json!({
-                "type": "CreateSeek", "minutes": r.number(), "increment": r.number(), "days": r.maybe(r.number()),
+                "type": "CreateSeek", "minutes": r.number(), "limit_seconds": r.limit_seconds(), "increment": r.number(),
+                "days": r.maybe(r.number()),
                 "rated": r.chance(50), "color": r.pick(&["white", "black", "random", "", "purple"]),
                 "rating_range": r.maybe(json!({"min": r.number(), "max": r.number()})),
                 "variant": r.maybe(json!(r.pick(&["standard", "chess960", "fromPosition", "atomic", ""]))), "request_id": request_id,
             }),
             9 => json!({
-                "type": "CreateChallenge", "username": r.id(), "minutes": r.number(), "increment": r.number(),
+                "type": "CreateChallenge", "username": r.id(), "minutes": r.number(), "limit_seconds": r.limit_seconds(),
+                "increment": r.number(),
                 "days": r.maybe(r.number()), "rated": r.chance(50), "color": r.pick(&["white", "black", "random", ""]),
                 "fen": r.maybe(r.fen()), "variant": r.maybe(json!(r.pick(&["standard", "chess960", "fromPosition"]))),
                 "request_id": request_id,
             }),
             10 => json!({
-                "type": "ChallengeAi", "level": r.pick(&[0, 1, 4, 8, 9, 255]), "minutes": r.number(), "increment": r.number(),
+                "type": "ChallengeAi", "level": r.pick(&[0, 1, 4, 8, 9, 255]), "minutes": r.number(),
+                "limit_seconds": r.limit_seconds(), "increment": r.number(),
                 "days": r.maybe(r.number()), "color": r.maybe(json!(r.pick(&["white", "black", "random"]))),
                 "fen": r.maybe(r.fen()), "variant": r.maybe(json!("chess960")), "request_id": request_id,
             }),
@@ -8818,7 +8826,8 @@ fn random_messages_never_stop_the_backend(count: usize, seed: u64) {
             24 => json!({"type": r.pick(&["CancelGameHistory", "CancelPgnExport"]), "request_id": r.number()}),
             25 => json!({"type": "RequestPgnExport", "game_id": r.id(), "request_id": r.number()}),
             26 => json!({
-                "type": "CreateOpenChallenge", "minutes": r.number(), "increment": r.number(), "rated": r.chance(50),
+                "type": "CreateOpenChallenge", "minutes": r.number(), "limit_seconds": r.limit_seconds(),
+                "increment": r.number(), "rated": r.chance(50),
                 "variant": r.maybe(json!("chess960")), "request_id": request_id,
             }),
             27 => json!({

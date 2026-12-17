@@ -1387,7 +1387,8 @@ impl MatchRequest {
     }
 
     fn clock_limit_seconds(&self) -> u32 {
-        self.limit_seconds.unwrap_or(self.minutes * 60)
+        // Saturates: an unchecked request's minutes can be anything.
+        self.limit_seconds.unwrap_or(self.minutes.saturating_mul(60))
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -2335,12 +2336,17 @@ async fn settle_chat(
     let result = client.write_player_chat(&game_id, preset).await;
     let sent = presets.settle(&game_id, preset, result.is_ok());
     let text = preset.text().to_owned();
+    // The wait holds the next preset even when the stream showed this one.
+    let wait = match &result {
+        Err(error) if !is_unauthorized(error) => still_signed_in().then(|| cooldown.start_wait(error)).flatten(),
+        _ => None,
+    };
     match result {
         Ok(()) => Some(BackendMessage::ChatSent { game_id, text }),
         Err(error) if is_unauthorized(&error) => None,
         // The game stream showed it posted before the lost answer failed.
         Err(_) if sent => Some(BackendMessage::ChatSent { game_id, text }),
-        Err(error) => match still_signed_in().then(|| cooldown.start_wait(&error)).flatten() {
+        Err(error) => match wait {
             Some((wait, reason)) => Some(chat_wait_failure(game_id, text, wait, reason)),
             // Shown on the board after "Not sent ·", so in words, not as a URL and status.
             None => Some(BackendMessage::ChatFailed {
@@ -11247,6 +11253,22 @@ mod chat_tests {
         // A preset already sent still reads as sent during a wait.
         assert_eq!(admit_chat("g1", "Well played", true, Some(("g1", true)), wait, &presets), Err(ChatRefusal::Sent));
         assert_eq!(server.received_requests().await.unwrap().len(), 5);
+    }
+
+    // A limit answered for a line the stream already showed still holds the
+    // next preset: the line went, the limit stands.
+    #[tokio::test]
+    async fn a_limit_answered_for_a_shown_line_still_starts_the_wait() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST")).and(path("/api/board/game/g1/chat"))
+            .respond_with(ResponseTemplate::new(429)).expect(1).mount(&server).await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        let (presets, cooldown) = (SentPresets::default(), HeaderRetryCooldown::default());
+        let wp = admit_chat("g1", "Well played", true, Some(("g1", true)), None, &presets).unwrap();
+        assert!(!presets.confirm("g1", wp));
+        assert_eq!(settle_chat(&client, "g1".into(), wp, &presets, &cooldown, || true).await,
+            Some(BackendMessage::ChatSent { game_id: "g1".into(), text: "Well played".into() }));
+        assert!(matches!(cooldown.remaining_with_reason(), Some((_, ReadWaitReason::RateLimited))));
     }
 
     // A wait Lichess asked of an account signed out meanwhile is not kept
