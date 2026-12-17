@@ -49,8 +49,8 @@ As on Lichess:
   as "0:Hi there;2:Good luck") has Opp say a line with the move that brings
   the game to that ply; ply 0 as the board first opens; at the ply
   OPPONENT_RESIGNS names, just before Opp resigns; at a ply whose move ends
-  the game, just before that move, as one said after it never arrives (see
-  below). A line lila's flood
+  the game, just before that move, as the stream ends with it (see below).
+  A line lila's flood
   rule drops (security.Flood: a sixth within 10 s of the fifth before it,
   or one near either of the last two, presets aside) is answered ok and
   never echoed, as lila answers and never publishes it. GET .../chat reads

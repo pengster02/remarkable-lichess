@@ -2042,6 +2042,10 @@ no QML warning:
 - With `CHAT_FAILS=lost`, Good game tapped after the end read "Not sent"
   while its answer was lost. Lichess took it a second later, and the next
   read found it, so it showed its check. "bye" typed at 9 s showed too.
+- With "gg" at 5 s, Show board put "You won · Black resigned" and "Opp: gg"
+  on the status band. Home, tapped about 12 s after the end, stopped the
+  reads: none came after the one at 7 s, and "still there?", typed at 20 s,
+  was never read.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
