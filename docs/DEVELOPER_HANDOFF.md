@@ -298,7 +298,9 @@ ends, as on a real wake. The scenarios:
   set-position review proven by the board or kept for it, the opening explorer
   (a Chess960 review looks its positions up in the Lichess database, as
   Masters has no Chess960 games) and saved variations (a damaged file, or
-  other replays' branches that leave no room, kept aside under another name).
+  other replays' branches that leave no room, kept aside under another name,
+  and lines larger than the tablet's AppLoad socket can send, neither saved
+  nor sent).
 
 Each scenario ends by closing the socket, and the backend must then exit
 cleanly, whatever it still had open. One scenario runs the built `backend`

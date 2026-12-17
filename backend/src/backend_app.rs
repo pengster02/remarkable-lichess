@@ -3469,8 +3469,19 @@ impl LichessBackend {
         };
         Some(match variations::load(config_dir, account_id, &scope.game_id, &archive_line.fens) {
             Ok(variations::Loaded { variations, set_aside, kept_aside }) => {
+                let reply = BackendMessage::ReviewVariations { review_id, variations, set_aside, kept_aside };
+                // A reply past what the AppLoad socket holds is dropped on
+                // the way, and Review would wait on it for good. Saves stay
+                // refused, so the lines are not overwritten unseen.
+                if encode_bounded_reply(&reply).is_none() {
+                    scope.loaded_variations = false;
+                    log::warn!("saved review variations exceed the AppLoad reply limit");
+                    return Some(BackendMessage::ReviewVariationsLoadFailed {
+                        review_id, message: "Saved variations are too large to open on this tablet.".into(),
+                    });
+                }
                 scope.loaded_variations = true;
-                BackendMessage::ReviewVariations { review_id, variations, set_aside, kept_aside }
+                reply
             }
             Err(error) => {
                 scope.loaded_variations = false;
@@ -3500,6 +3511,15 @@ impl LichessBackend {
         };
         if scope.review_id != review_id {
             return None;
+        }
+        // Lines this tablet could not load again are not saved.
+        let reloadable = || encode_bounded_reply(&BackendMessage::ReviewVariations {
+            review_id, variations: variations.clone(), set_aside: true, kept_aside: true,
+        }).is_some();
+        if scope.archive_line.get().is_some() && scope.loaded_variations && !reloadable() {
+            return Some(BackendMessage::ReviewVariationsSaveFailed {
+                review_id, request_id, message: "Saved variations are full for this game.".into(), full: true,
+            });
         }
         Some(match scope.archive_line.get().filter(|_| scope.loaded_variations) {
             Some(archive_line) => match variations::save(config_dir, account_id, &scope.game_id, &archive_line.fens, variations) {
@@ -5409,9 +5429,23 @@ fn send_json_locked(replier: &BackendReplier<LichessBackend>, lock: &Arc<std::sy
     let _ = replier.send_message(MSG_TYPE_BACKEND_TO_FRONTEND, json);
 }
 
+#[cfg(test)]
+thread_local! {
+    // A test's own reply limit, apart from the limit other tests read.
+    static TEST_REPLY_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn reply_limit() -> usize {
+    #[cfg(test)]
+    if let Some(limit) = TEST_REPLY_LIMIT.with(std::cell::Cell::get) {
+        return limit;
+    }
+    APPLOAD_REPLY_LIMIT.load(Ordering::Relaxed)
+}
+
 fn encode_bounded_reply(reply: &BackendMessage) -> Option<String> {
     let json = serde_json::to_string(reply).expect("BackendMessage always serializes");
-    (json.len() <= APPLOAD_REPLY_LIMIT.load(Ordering::Relaxed)).then_some(json)
+    (json.len() <= reply_limit()).then_some(json)
 }
 
 fn retain_finished_board(cache: &OnceLock<Box<str>>, reply: &BackendMessage) {
@@ -5452,7 +5486,8 @@ fn review_move_analysis(analysis: &[GameMoveAnalysis], fens: &[String], plies: u
                 .map_or((None, None), |judgment| (Some(judgment.name.clone()), judgment.comment.clone()));
             let best = entry.best.as_ref()
                 .and_then(|best| review_best_move(fens.get(ply)?, best));
-            let best_line = entry.variation.as_deref().filter(|_| judgment.is_some())
+            // A best move Lichess named that is not legal here leaves its line unchecked: none.
+            let best_line = entry.variation.as_deref().filter(|_| judgment.is_some() && (entry.best.is_none() || best.is_some()))
                 .and_then(|variation| crate::game::replay::review_best_line(fens.get(ply)?, variation, best.as_deref()));
             MoveAnalysis { eval_cp, mate_in, judgment, judgment_comment, best, best_line }
         })
@@ -10377,6 +10412,14 @@ mod review_packet_tests {
             // A line that does not start with the best move is not Lichess's.
             None,
         ]);
+        // A best move not legal there leaves nothing to check the line against.
+        let export: GameExport = serde_json::from_value(json!({
+            "id": "abcd1234", "moves": "e4",
+            "analysis": [{"eval": 20, "best": "e7e5", "variation": "e4 e5", "judgment": {"name": "Inaccuracy"}}]
+        })).unwrap();
+        let replay = replay_export(None, None, &["e4"]).unwrap();
+        let analysis = review_move_analysis(&export.analysis, &replay.fens, replay.moves.len());
+        assert_eq!((&analysis[0].best, &analysis[0].best_line), (&None, &None));
     }
 
     #[test]
@@ -10943,6 +10986,34 @@ mod review_variation_reply_tests {
         assert!(matches!(full, BackendMessage::ReviewVariationsSaveFailed { request_id: 3, full: true, .. }));
         assert!(serde_json::to_string(&full).unwrap().contains("\"full\":true"));
         assert!(backend.save_variations_reply(8, 4, knight_shuffle(4)).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // The AppLoad socket can hold less than the largest saved lines: lines
+    // past it are neither saved nor sent, and saves stay refused after a
+    // load that could not be sent.
+    #[test]
+    fn saved_variations_stay_within_the_reply_limit() {
+        let dir = std::env::temp_dir().join(format!("rm-lichess-review-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut backend = backend_with_review(&dir, true);
+        assert!(matches!(backend.save_variations_reply(7, 1, knight_shuffle(60)).unwrap(),
+            BackendMessage::ReviewVariationsSaved { .. }));
+        let sent = serde_json::to_string(&backend.load_variations_reply(7).unwrap()).unwrap();
+        super::TEST_REPLY_LIMIT.with(|limit| limit.set(Some(sent.len() - 1)));
+        let failed = backend.load_variations_reply(7).unwrap();
+        assert!(matches!(&failed, BackendMessage::ReviewVariationsLoadFailed { message, .. }
+            if message == "Saved variations are too large to open on this tablet."), "{failed:?}");
+        assert!(matches!(backend.save_variations_reply(7, 2, knight_shuffle(2)).unwrap(),
+            BackendMessage::ReviewVariationsSaveFailed { full: false, .. }), "refused until a load is sent");
+        super::TEST_REPLY_LIMIT.with(|limit| limit.set(Some(sent.len())));
+        assert!(matches!(backend.load_variations_reply(7).unwrap(), BackendMessage::ReviewVariations { .. }));
+        super::TEST_REPLY_LIMIT.with(|limit| limit.set(Some(sent.len() - 1)));
+        assert!(matches!(backend.save_variations_reply(7, 3, knight_shuffle(60)).unwrap(),
+            BackendMessage::ReviewVariationsSaveFailed { request_id: 3, full: true, .. }));
+        assert!(matches!(backend.save_variations_reply(7, 4, knight_shuffle(2)).unwrap(),
+            BackendMessage::ReviewVariationsSaved { request_id: 4, .. }));
+        super::TEST_REPLY_LIMIT.with(|limit| limit.set(None));
         let _ = std::fs::remove_dir_all(dir);
     }
 
