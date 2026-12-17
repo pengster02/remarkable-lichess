@@ -1796,8 +1796,10 @@ With `NO_GAME` it starts with no game, and New game makes one:
 - A correspondence seek is only posted.
 - A game against the computer starts at once, and a takeback there goes
   back at once, as lila's does.
-- A challenge is listed, then accepted or declined as `CHALLENGE_ANSWER`
-  says; the accepted game takes the challenge's ID, as on lila.
+- A challenge is listed with the terms asked (its `timeControl` and
+  `show`, such as "1.5+3", and speed), then accepted or declined as
+  `CHALLENGE_ANSWER` says; the accepted game takes the challenge's ID, as
+  on lila, though every game it plays is 10+0.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
 game actions, chat lines and New game's requests treated the same way
@@ -1930,6 +1932,11 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   increment 3. Declined, its form came back still at 1.5 + 3. A computer game
   at ½ + 5 went as 30 + 5. A seek at 1.5 + 10 was posted as `time=1.5`,
   waited as "1.5+10 Rapid · Casual · Random color", and Cancel withdrew it.
+  A 1.5 + 3 challenge whose answer was lost stayed listed on Home as "You
+  play White · 1.5+3 · Casual · Standard", with Withdraw.
+- A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
+  answer. The seek may be posted; a game it pairs shows on Home." on one
+  line, with Find an opponent offered again.
 
 The small box over the account name at the top right of every emulator
 shot belongs to the emulator, not the app: it stays with the app's top bar
