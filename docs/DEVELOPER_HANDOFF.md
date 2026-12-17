@@ -2018,6 +2018,15 @@ QML warning:
   "Takeback pending" with no failure, and the opponent's yes took the game
   back. A lost resignation ended the game as "You lost · White resigned",
   with no failure left behind it.
+- With `ACTION_FAILS=503:8 CHAT_FAILS=503:8` (maintenance, Retry-After
+  8 s), a confirmed draw offer left the button reading "Actions paused".
+  The panel read "Lichess game actions are temporarily unavailable. Try
+  again shortly." with the offers, Give opponent 15s and Resign greyed,
+  while the chat presets, Flip board, Draw on board and Refresh screen
+  stayed. With the panel left open, the line went and every action came
+  back once the 8 s had passed. Hello, then answered 503 on its own route,
+  read "Not sent · Lichess chat is temporarily unavailable. Wait before
+  trying again." with only the presets greyed. No QML warning.
 - With `DROP_STREAM_AFTER`, the backend opened the board stream again at
   once, whether the cut came before any move, just after the opponent's
   reply, or while its draw offer stood. The board kept its moves and
