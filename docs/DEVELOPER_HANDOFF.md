@@ -2110,6 +2110,28 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.
+- Lichess gone quiet (the stand-in stopped with `kill -STOP`, as a lost
+  Wi-Fi link leaves connections open with nothing answering, then resumed
+  with `kill -CONT`): d4 played into the silence read "Submitting d4",
+  then "Reconnecting · d4 wasn't played. Lichess didn't answer in time.
+  Try again. · Waiting for the board…", with the pawn back on d2 and the
+  player's clock charged for the wait; the board took no move while it
+  waited for its stream. Resumed, the stand-in read the move the app had
+  given up on and played it, as lila would, and the board followed the
+  reopened stream to d4. Stopped while Opp thought, the board read
+  "Reconnecting…" and, resumed, showed Opp's reply. A computer game started
+  into the silence read "Lichess didn't answer. If the game started, it is
+  on Home."; Home, opened then, read "Offline — Lichess unreachable" and
+  "Can't reach Lichess. Check your connection and retry.", keeping the
+  last ratings. Resumed, Home listed the game Lichess had made from that
+  request and the bar read Online again. A real-time seek posted into the
+  silence read "Connecting to matchmaking…", then "Lichess didn't answer
+  in time. Try again."; resumed, the stand-in found the seek's connection
+  closed and, as lila drops such a seek, paired nothing. Before this pass
+  the ratings kept "Couldn't refresh ratings." until Retry was tapped;
+  Home now reads them again with the games once the account's stream is
+  back. The stand-in as first written played a move the app had hung up
+  on but never answered it; its opponent now plays on either way.
 
 The small box over the account name at the top right of every emulator
 shot belongs to the emulator, not the app: it stays with the app's top bar

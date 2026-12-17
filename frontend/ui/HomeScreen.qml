@@ -1154,8 +1154,10 @@ Rectangle {
         } else if (msg.type === "AccountEventsResumed") {
             homeScreen.queueGamesRefresh()
             // A reconnect replays starts, not finishes: with games listed,
-            // one may have ended rated while the stream was down.
-            if (homeScreen.ongoingGames.length > 0) homeScreen.queueRatingsRefresh()
+            // one may have ended rated while the stream was down. Ratings
+            // a lost connection left unread are read again too, as the
+            // games are; a wait Lichess asked for still holds them.
+            if (homeScreen.ongoingGames.length > 0 || homeScreen.ratingsRetryOffered) homeScreen.queueRatingsRefresh()
         } else if (msg.type === "PendingChallenges") {
             // Only a read shows the token may read challenges: after a
             // refused one the backend still replays the rematch offers the
