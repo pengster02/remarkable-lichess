@@ -3257,30 +3257,46 @@ fn a_chat_limit_stays_with_its_account() {
 }
 
 /// Lichess closes the game stream at the end, while the players can still
-/// chat: the opponent's lines said after it are read from the game's chat,
-/// and so is our own preset's echo.
+/// chat: the opponent's lines the stream did not show, said as it closed or
+/// after, are read from the game's chat, and so is our own preset's echo. A
+/// failed read is tried again at the next.
 #[cfg(feature = "test-endpoint")]
 fn the_opponents_chat_after_the_end_still_shows() {
     const CHAT: &str = "GET /api/board/game/g1/chat";
     let (lichess, mut frontend, mut board) = signed_in_board("chat-after-end", &["e2e4"], human());
-    lichess.route(CHAT, 200, json!([{"text": "Good luck", "user": "opp"}]));
+    let line = |reply: &Value| reply["type"] == "ChatLine";
+    lichess.push(GAME, json!({"type": "chatLine", "room": "player", "username": "Opp", "text": "Good luck"}));
+    frontend.read_until("the line the stream showed", |replies| replies.iter().any(line));
+    lichess.route(CHAT, 503, json!({"error": "Service unavailable"}));
     let finished = ["e2e4", "e7e5"];
     lichess.push(GAME, game_state(&finished, "resign", Some("white")));
     board.read(&mut frontend, "the finished board", finished.len());
     lichess.wait_for_request(CHAT);
+    // Said as the stream closed: after the stream's own line, so new.
     lichess.route(CHAT, 200, json!([
-        {"text": "Good luck", "user": "opp"}, {"text": "Thank you", "user": "me"},
-        {"text": "Good game", "user": "opp"}, {"text": "Game over", "user": "lichess"},
+        {"text": "Good luck", "user": "opp"}, {"text": "Well played", "user": "opp"},
+        {"text": "Thank you", "user": "me"}, {"text": "Game over", "user": "lichess"},
     ]));
-    let line = |reply: &Value| reply["type"] == "ChatLine";
-    let replies = frontend.read_until("the opponent's line after the end", |replies| replies.iter().any(line));
+    let confirmed = |reply: &Value| reply["type"] == "ChatSent" && reply["text"] == "Thank you";
+    let replies = frontend.read_until("the line said as the stream closed", |replies| {
+        replies.iter().any(line) && replies.iter().any(confirmed)
+    });
+    let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert_eq!(lines[0]["text"], "Well played", "not the line the stream showed: {lines:#?}");
+    assert_eq!(lines[0]["game_id"], "g1", "{lines:#?}");
+    assert_eq!(lines[0]["username"], "Opp", "named as the stream names the opponent: {lines:#?}");
+    // (Our own line there confirms the preset, as the stream's echo would.)
+    // Said later: the next read shows it.
+    lichess.route(CHAT, 200, json!([
+        {"text": "Good luck", "user": "opp"}, {"text": "Well played", "user": "opp"},
+        {"text": "Thank you", "user": "me"}, {"text": "Game over", "user": "lichess"},
+        {"text": "Good game", "user": "opp"},
+    ]));
+    let replies = frontend.read_until("the line said after", |replies| replies.iter().any(line));
     let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert_eq!(lines[0]["text"], "Good game", "{lines:#?}");
-    assert_eq!(lines[0]["game_id"], "g1", "{lines:#?}");
-    assert_eq!(lines[0]["username"], "Opp", "named as the stream names the opponent: {lines:#?}");
-    // Our own line there confirms the preset, as the stream's echo would.
-    assert!(replies.iter().any(|reply| reply["type"] == "ChatSent" && reply["text"] == "Thank you"), "{replies:#?}");
     drop((frontend, lichess));
 }
 

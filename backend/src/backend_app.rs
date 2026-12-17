@@ -359,37 +359,86 @@ fn new_chat_lines<'a>(seen: &[BoardChatLine], lines: &'a [BoardChatLine]) -> &'a
     &lines[overlap..]
 }
 
-/// Shows the opponent's chat lines said after the game's stream closed at
-/// the end, and confirms a preset of ours whose answer was lost, as the
-/// stream did. What the chat held when the stream closed, the stream showed.
-async fn follow_after_game_chat(
+/// Where the game stream's own player-room lines end in a chat read: the
+/// longest run of the stream's latest lines found in the read, at its latest
+/// place. None when no line matches.
+fn after_stream_lines(shown: &[BoardChatLine], lines: &[BoardChatLine]) -> Option<usize> {
+    (1..=shown.len().min(lines.len())).rev().find_map(|run| {
+        let tail = &shown[shown.len() - run..];
+        lines.windows(run).rposition(|window| window == tail).map(|start| start + run)
+    })
+}
+
+/// How many of the game stream's latest player-room lines are kept to find
+/// where they end in the first chat read.
+const STREAM_CHAT_KEPT: usize = 16;
+
+/// What a finished game's chat is read for after its stream closed.
+struct AfterGameChatRead {
     client: LichessClient,
     game_id: String,
-    (opponent_id, opponent_name): (String, Option<String>),
-    (player_id, presets): (String, SentPresets),
+    opponent_id: String,
+    opponent_name: Option<String>,
+    player_id: String,
+    presets: SentPresets,
+    credential_rejected: Arc<AtomicBool>,
+    // The game stream's latest player-room lines, user IDs lowercased.
+    shown: Vec<BoardChatLine>,
+}
+
+/// Shows the opponent's chat lines the game stream did not, as it closed at
+/// the end (lila stops at FinishGame, with lines said meanwhile still
+/// queued, or the end came while the stream was down), and confirms a
+/// preset of ours whose answer was lost, as the stream did. A failed read
+/// is tried again at the next; a refused token or a rate limit ends them.
+async fn follow_after_game_chat(
+    read: AfterGameChatRead,
     replier: BackendReplier<LichessBackend>,
     write_lock: Arc<std::sync::Mutex<()>>,
 ) {
-    let Ok(mut seen) = client.game_chat(&game_id).await else { return };
-    for gap in AFTER_GAME_CHAT_GAPS {
-        crate::wake_timer::sleep(gap).await;
-        let Ok(lines) = client.game_chat(&game_id).await else { return };
-        for line in new_chat_lines(&seen, &lines) {
-            // The read names the author by user ID, the stream by name.
-            let username = opponent_name.clone().filter(|name| name.eq_ignore_ascii_case(&line.user))
-                .unwrap_or_else(|| line.user.clone());
-            let line = ChatLine { room: ChatRoom::Player, username, text: line.text.clone() };
-            let reply = match chat::own_preset(&line, &player_id) {
-                Some(preset) => presets.confirm(&game_id, preset).then(|| {
-                    BackendMessage::ChatSent { game_id: game_id.clone(), text: preset.text().to_owned() }
-                }),
-                None => chat::opponent_line(&game_id, &line, Some(&opponent_id)),
-            };
-            if let Some(reply) = reply {
-                send_locked(&replier, &write_lock, &reply);
+    let AfterGameChatRead { client, game_id, opponent_id, opponent_name, player_id, presets, credential_rejected, shown } = read;
+    let mut seen: Option<Vec<BoardChatLine>> = None;
+    let mut gaps = AFTER_GAME_CHAT_GAPS.into_iter();
+    loop {
+        match client.game_chat(&game_id).await {
+            Ok(lines) => {
+                // The first read: what follows the stream's own lines, or all
+                // of it when the stream showed none. With no line of the
+                // stream's there (lines deleted), nothing is taken as new.
+                let new_from = match &seen {
+                    Some(seen) => lines.len() - new_chat_lines(seen, &lines).len(),
+                    None if shown.is_empty() => 0,
+                    None => after_stream_lines(&shown, &lines).unwrap_or(lines.len()),
+                };
+                for (index, line) in lines.iter().enumerate() {
+                    // The read names the author by user ID, the stream by name.
+                    let username = opponent_name.clone().filter(|name| name.eq_ignore_ascii_case(&line.user))
+                        .unwrap_or_else(|| line.user.clone());
+                    let line = ChatLine { room: ChatRoom::Player, username, text: line.text.clone() };
+                    // Our own line confirms a preset wherever it is: only one
+                    // not yet logged as sent is reported.
+                    let reply = match chat::own_preset(&line, &player_id) {
+                        Some(preset) => presets.confirm(&game_id, preset).then(|| {
+                            BackendMessage::ChatSent { game_id: game_id.clone(), text: preset.text().to_owned() }
+                        }),
+                        None if index >= new_from => chat::opponent_line(&game_id, &line, Some(&opponent_id)),
+                        None => None,
+                    };
+                    if let Some(reply) = reply {
+                        send_locked(&replier, &write_lock, &reply);
+                    }
+                }
+                seen = Some(lines);
             }
+            Err(error) if is_unauthorized(&error) => {
+                report_account_rejection(&replier, &credential_rejected);
+                return;
+            }
+            Err(error) if is_rate_limited(&error) => return,
+            Err(error) => log::info!("game {game_id}'s chat unread after the end: {error}"),
         }
-        seen = lines;
+        let Some(gap) = gaps.next() else { return };
+        crate::wake_timer::sleep(gap).await;
     }
 }
 
@@ -9012,6 +9061,9 @@ fn spawn_game_stream(
         // The human opponent of the game the stream ended with, as the session
         // closes with it.
         let mut finished_opponent: Option<crate::protocol::PlayerIdentity> = None;
+        // The player room's latest lines as the stream showed them, across
+        // its reconnects, so the chat read after the end starts after them.
+        let mut stream_chat: Vec<BoardChatLine> = Vec::new();
         let mut reconnect = StreamReconnectDelay::new(Duration::from_secs(5));
         let mut stream_finished = false;
         let mut awaiting_final_position = false;
@@ -9310,13 +9362,21 @@ fn spawn_game_stream(
                                             }
                                         })
                                 }
-                                GameStreamMessage::Chat(line) => match chat::own_preset(&line, &account.player_id) {
-                                    // Reported once, for a preset whose answer was lost.
-                                    Some(preset) => account.chat_presets.confirm(&game_id, preset).then(|| {
-                                        BackendMessage::ChatSent { game_id: game_id.clone(), text: preset.text().to_owned() }
-                                    }),
-                                    None => chat_line_reply(&game_id, &line, guard.as_ref()),
-                                },
+                                GameStreamMessage::Chat(line) => {
+                                    if line.room == ChatRoom::Player {
+                                        if stream_chat.len() >= STREAM_CHAT_KEPT {
+                                            stream_chat.remove(0);
+                                        }
+                                        stream_chat.push(BoardChatLine { user: line.username.to_lowercase(), text: line.text.clone() });
+                                    }
+                                    match chat::own_preset(&line, &account.player_id) {
+                                        // Reported once, for a preset whose answer was lost.
+                                        Some(preset) => account.chat_presets.confirm(&game_id, preset).then(|| {
+                                            BackendMessage::ChatSent { game_id: game_id.clone(), text: preset.text().to_owned() }
+                                        }),
+                                        None => chat_line_reply(&game_id, &line, guard.as_ref()),
+                                    }
+                                }
                             };
                             if let Some(mut m) = board_msg {
                                 let terminal = matches!(&m, BackendMessage::BoardState { outcome: Some(_), .. });
@@ -9364,9 +9424,13 @@ fn spawn_game_stream(
         }
         drop((clock_probe, player_status_requests));
         let opponent = finished_opponent.and_then(|opponent| Some((opponent.id?, opponent.name)));
-        if let Some(opponent) = opponent.filter(|_| watched_live && chat_kind.load(Ordering::Relaxed)) {
-            let own = (account.player_id.clone(), account.chat_presets.clone());
-            chat_after_end.start(follow_after_game_chat(client, game_id, opponent, own, replier, write_lock));
+        if let Some((opponent_id, opponent_name)) = opponent.filter(|_| watched_live && chat_kind.load(Ordering::Relaxed)) {
+            let read = AfterGameChatRead {
+                client, game_id, opponent_id, opponent_name, player_id: account.player_id.clone(),
+                presets: account.chat_presets.clone(), credential_rejected: account.credential_rejected.clone(),
+                shown: stream_chat,
+            };
+            chat_after_end.start(follow_after_game_chat(read, replier, write_lock));
         }
     });
     GameStream { game_id: attached_game_id, task, finished_board, player_chat, after_game_chat }
@@ -11523,6 +11587,19 @@ mod chat_tests {
         assert_eq!(new(&["a", "b", "c"], &["b", "c", "d"]), ["d"], "the oldest line fell off");
         assert_eq!(new(&["gg"], &["gg", "gg"]), ["gg"], "said again");
         assert_eq!(new(&["a", "b"], &["x"]), ["x"], "nothing shared");
+    }
+
+    // Where the stream's own lines end in the first read after the end.
+    #[test]
+    fn the_first_read_starts_after_the_streams_own_lines() {
+        let line = |text: &str| super::BoardChatLine { text: text.into(), user: "opp".into() };
+        let lines = |texts: &[&str]| texts.iter().map(|t| line(t)).collect::<Vec<_>>();
+        let after = |shown: &[&str], read: &[&str]| super::after_stream_lines(&lines(shown), &lines(read));
+        assert_eq!(after(&["hi", "gl"], &["hi", "gl", "gg"]), Some(2));
+        assert_eq!(after(&["gl"], &["gl", "x", "gl", "gg"]), Some(3), "at its latest place");
+        assert_eq!(after(&["old", "gl"], &["gl", "gg"]), Some(1), "older lines dropped from the read");
+        assert_eq!(after(&["gl"], &["x"]), None);
+        assert_eq!(after(&[], &["x"]), None);
     }
 
     fn stream_line(json: &str) -> ChatLine {
