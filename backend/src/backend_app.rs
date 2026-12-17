@@ -324,19 +324,22 @@ struct GameStream {
 
 /// The task that reads a finished game's chat, stopped with its board.
 #[derive(Clone, Default)]
-struct AfterGameChat(Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>);
+struct AfterGameChat(Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>);
 
 impl AfterGameChat {
     fn start(&self, task: impl Future<Output = ()> + Send + 'static) {
-        let handle = tokio::spawn(task).abort_handle();
+        let handle = tokio::spawn(task);
         if let Some(earlier) = self.0.lock().expect("after-game chat lock poisoned").replace(handle) {
             earlier.abort();
         }
     }
 
-    fn stop(&self) {
-        if let Some(task) = self.0.lock().expect("after-game chat lock poisoned").take() {
-            task.abort();
+    /// Joined, as abort alone lets a read already answered still send its
+    /// lines after the board, or the account, has changed.
+    async fn stop(&self) {
+        let task = self.0.lock().expect("after-game chat lock poisoned").take();
+        if let Some(mut task) = task {
+            abort_task(&mut task).await;
         }
     }
 }
@@ -4229,7 +4232,7 @@ impl LichessBackend {
     async fn drop_game_stream(&mut self) {
         if let Some(stream) = self.game_stream.as_mut() {
             abort_task(&mut stream.task).await;
-            stream.after_game_chat.stop();
+            stream.after_game_chat.stop().await;
             self.game_stream = None;
         }
         let left = self.session.lock().await.take();
