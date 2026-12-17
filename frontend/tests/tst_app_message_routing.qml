@@ -1673,6 +1673,43 @@ TestCase {
         verify(!findChild(review, "boardSquare-d5").isLastMove)
     }
 
+    // A Chess960 castle is marked as its UCI names it on Lichess, king onto
+    // rook, wherever it is shown: live from the backend's last move, and the
+    // same when the board steps back to it or Review shows it. Here O-O
+    // leaves the king on g1 and takes the h1 rook to f1 (g1h1).
+    function test_aChess960CastleIsMarkedKingOntoRookWhereverItIsShown() {
+        var before = "qnrbb1kr/pppppppp/6n1/8/8/6N1/PPPPPPPP/QNRBB1KR w KQkq - 2 2"
+        var castled = "qnrbb1kr/pppppppp/6n1/8/8/6N1/PPPPPPPP/QNRBBRK1 b kq - 3 2"
+        var replied = "qnrbbrk1/pppppppp/6n1/8/8/6N1/PPPPPPPP/QNRBBRK1 w - - 4 3"
+        var marked = function(screenItem) {
+            return ["f1", "g1", "h1", "f8", "g8", "h8"].filter(function(square) {
+                return findChild(screenItem, "boardSquare-" + square).isLastMove
+            })
+        }
+        app.openGame("castle-960")
+        var snapshot = boardState("castle-960")
+        snapshot.variant = "chess960"
+        snapshot.fen = replied
+        snapshot.position_history = [before, castled, replied]
+        snapshot.move_history = ["O-O", "O-O"]
+        snapshot.last_move = ["g8", "h8"]
+        endpoint.reply(snapshot)
+        var board = screen.item
+        compare(marked(board), ["g8", "h8"])
+        board.showHistoryPosition(1)
+        compare(marked(board), ["g1", "h1"])
+
+        app.navigateTo("GameHistoryScreen.qml")
+        screen.item.selectGameForReview({game_id: "castle-960-review", opponent_name: "Opp", variant: "chess960"})
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: requestId, fens: [before, castled, replied], moves: ["O-O", "O-O"]})
+        var review = screen.item
+        review.goNext()
+        compare(marked(review), ["g1", "h1"])
+        review.goNext()
+        compare(marked(review), ["g8", "h8"])
+    }
+
     function test_exploreRefreshTracksTheCheckedKingWithoutPieceChanges() {
         var fen = "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1"
         var requestId = choose("check-refresh")

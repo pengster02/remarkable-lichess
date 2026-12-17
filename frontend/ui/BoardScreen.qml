@@ -1622,7 +1622,8 @@ Rectangle {
         var previousFen = boardScreen.positionHistory[boardScreen.historyIndex - 1]
         return chessDisplay.moveEndpoints(previousFen,
             boardScreen.buildPieceMap(previousFen),
-            boardScreen.buildPieceMap(boardScreen.fen)
+            boardScreen.buildPieceMap(boardScreen.fen),
+            boardScreen.chess960
         )
     }
 

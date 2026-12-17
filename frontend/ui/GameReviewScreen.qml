@@ -323,7 +323,8 @@ Rectangle {
         var previousFen = gameReviewScreen.previousFen()
         var pieces = gameReviewScreen.pieceMapFor(fen)
         var previousPieces = gameReviewScreen.pieceMapFor(previousFen)
-        var moveSquares = chessDisplay.moveEndpoints(previousFen, previousPieces, pieces)
+        var moveSquares = chessDisplay.moveEndpoints(previousFen, previousPieces, pieces,
+                                                     gameReviewScreen.chess960Review)
         return {
             fen: fen,
             previousFen: previousFen,
@@ -362,7 +363,8 @@ Rectangle {
         var arrows = []
         next.forEach(function(fen) {
             var pieces = gameReviewScreen.buildPieceMap(fen)
-            var squares = chessDisplay.moveEndpoints(appearance.fen, appearance.pieces, pieces)
+            var squares = chessDisplay.moveEndpoints(appearance.fen, appearance.pieces, pieces,
+                                                     gameReviewScreen.chess960Review)
             if (squares.length !== 2) return
             var arrow = {from: squares[0], to: squares[1], innerInk: String(theme.reviewVariationArrow)}
             var mover = appearance.pieces[squares[0]] || ""

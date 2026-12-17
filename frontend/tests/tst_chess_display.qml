@@ -90,6 +90,46 @@ TestCase {
                 "Your accuracy: 72% \u00b7 Average centipawn loss 63")
     }
 
+    function pieceMap(fen) {
+        var map = {}
+        fen.split(" ")[0].split("/").forEach(function(row, rankIndex) {
+            var file = 0
+            for (var i = 0; i < row.length; i++) {
+                var c = row.charAt(i)
+                if (/[1-8]/.test(c)) { file += Number(c); continue }
+                map[String.fromCharCode(97 + file) + (8 - rankIndex)] = c
+                file += 1
+            }
+        })
+        return map
+    }
+
+    // The squares a move is marked by are the ones its UCI names on Lichess,
+    // as the live board's last move from the backend: a castle off e1/e8
+    // with the a/h rook outside Chess960 is the king's two squares, any other
+    // castle the king's and its rook's, whichever of the two stays put.
+    // Positions and UCI are python-chess's (chess960=True for Chess960).
+    function test_moveEndpointsMarkACastleAsItsUci_data() {
+        return [
+            {tag: "standard O-O, standard squares", before: "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", after: "r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1", chess960: false, squares: ["e1", "g1"]},
+            {tag: "Chess960 O-O from the standard squares", before: "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", after: "r3k2r/8/8/8/8/8/8/R4RK1 b kq - 1 1", chess960: true, squares: ["e1", "h1"]},
+            {tag: "standard O-O-O, Black", before: "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1", after: "2kr3r/8/8/8/8/8/8/R3K2R w KQ - 1 2", chess960: false, squares: ["e8", "c8"]},
+            {tag: "Chess960 king onto the next square's rook", before: "nrbbqkrn/pppppppp/8/8/8/8/PPPPPPPP/NRBBQKRN w KQkq - 0 1", after: "nrbbqkrn/pppppppp/8/8/8/8/PPPPPPPP/NRBBQRKN b kq - 1 1", chess960: true, squares: ["f1", "g1"]},
+            {tag: "Chess960 king stays, rook crosses it", before: "qnrbb1kr/pppppppp/6n1/8/8/6N1/PPPPPPPP/QNRBB1KR w KQkq - 2 2", after: "qnrbb1kr/pppppppp/6n1/8/8/6N1/PPPPPPPP/QNRBBRK1 b kq - 3 2", chess960: true, squares: ["g1", "h1"]},
+            {tag: "Chess960 king stays, Black", before: "qnrbb1kr/pppppppp/6n1/8/8/6N1/PPPPPPPP/QNRBB1KR b KQkq - 2 2", after: "qnrbbrk1/pppppppp/6n1/8/8/6N1/PPPPPPPP/QNRBB1KR w KQ - 3 3", chess960: true, squares: ["g8", "h8"]},
+            {tag: "Chess960 rook stays, king goes two files", before: "4k3/8/8/8/8/8/8/R3KR2 w FA - 0 1", after: "4k3/8/8/8/8/8/8/R4RK1 b - - 1 1", chess960: true, squares: ["e1", "f1"]},
+            {tag: "Chess960 O-O-O both moving", before: "4k3/8/8/8/8/8/8/RK5R w HA - 0 1", after: "4k3/8/8/8/8/8/8/2KR3R b - - 1 1", chess960: true, squares: ["b1", "a1"]},
+            {tag: "Chess960 O-O-O king stays on c1", before: "4k3/8/8/8/8/8/8/R1K4R w HA - 0 1", after: "4k3/8/8/8/8/8/8/2KR3R b - - 1 1", chess960: true, squares: ["c1", "a1"]},
+            {tag: "a king step beside its rook", before: "4k3/8/8/8/8/8/8/5R1K w - - 0 1", after: "4k3/8/8/8/8/8/8/5RK1 b - - 1 1", chess960: true, squares: ["h1", "g1"]},
+            {tag: "a rook along the back rank", before: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1", after: "4k3/8/8/8/8/8/8/3RK3 b - - 1 1", chess960: false, squares: ["a1", "d1"]}
+        ]
+    }
+
+    function test_moveEndpointsMarkACastleAsItsUci(data) {
+        compare(display.moveEndpoints(data.before, pieceMap(data.before), pieceMap(data.after), data.chess960),
+                data.squares)
+    }
+
     function test_speedAndVariantIdentifiersAreReadable() {
         compare(display.speedLabel("ultraBullet"), "UltraBullet")
         compare(display.speedLabel("kingOfTheHill"), "King of the Hill")

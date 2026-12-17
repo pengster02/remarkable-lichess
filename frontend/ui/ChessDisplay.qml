@@ -48,22 +48,58 @@ QtObject {
         return squares
     }
 
-    function moveEndpoints(previousFen, previousPieces, pieces) {
+    // The squares Lichess marks for the move between two positions. A castle
+    // is marked by the squares its UCI names, as the backend's last move
+    // names them: the king's two squares for one off e1/e8 with the a- or
+    // h-file rook outside Chess960, else the king's square and its rook's,
+    // the only form Chess960 writes a castle in (g1h1 when the king stays
+    // on g1 and the rook goes to f1).
+    function moveEndpoints(previousFen, previousPieces, pieces, chess960) {
         if (!previousFen) return []
         // The validated positions identify the mover even on older packets. Wire coordinates grow the history, and SAN special cases duplicate notation rules.
         var white = sideToMove(previousFen) === "white"
         var origins = changedPiecesForSide(previousPieces, pieces, white)
         var destinations = changedPiecesForSide(pieces, previousPieces, white)
+        var castle = castleSquares(previousPieces, pieces, white, origins, destinations)
+        if (castle !== null) {
+            return !chess960 && castle.kingFrom.charAt(0) === "e" && "ah".indexOf(castle.rookFrom.charAt(0)) !== -1
+                ? [castle.kingFrom, castle.kingTo] : [castle.kingFrom, castle.rookFrom]
+        }
         if (origins.length === 1 && destinations.length === 1) {
             return [origins[0], destinations[0]]
         }
-        if (origins.length === 2 && destinations.length === 2) {
-            var king = white ? "K" : "k"
-            var from = origins.find(function(square) { return previousPieces[square] === king })
-            var to = destinations.find(function(square) { return pieces[square] === king })
-            if (from && to) return [from, to]
-        }
         return []
+    }
+
+    // The king's squares and its rook's starting square when the move was a
+    // castle, else null. A castle is the one move that changes two of the
+    // mover's pieces, but in Chess960 one of them may already stand where it
+    // ends: then only the rook moves, over its own king (no rook move can),
+    // or only the king, two files or more (no king step can).
+    function castleSquares(previousPieces, pieces, white, origins, destinations) {
+        var rank = white ? "1" : "8"
+        var rook = white ? "R" : "r"
+        var kingFrom = kingSquare(previousPieces, white ? "white" : "black")
+        var kingTo = kingSquare(pieces, white ? "white" : "black")
+        if (kingFrom.charAt(1) !== rank || kingTo.charAt(1) !== rank) return null
+        if (origins.length === 2 && destinations.length === 2) {
+            var rookFrom = origins.find(function(square) { return previousPieces[square] === rook })
+            var rookTo = destinations.find(function(square) { return pieces[square] === rook })
+            return rookFrom && rookTo ? {kingFrom: kingFrom, kingTo: kingTo, rookFrom: rookFrom} : null
+        }
+        if (origins.length !== 1 || destinations.length !== 1) return null
+        var from = origins[0]
+        var to = destinations[0]
+        var file = function(square) { return square.charCodeAt(0) }
+        if (from === kingFrom && to === kingTo) {
+            var rookStays = (file(to) > file(from) ? "f" : "d") + rank
+            return Math.abs(file(to) - file(from)) >= 2 && pieces[rookStays] === rook
+                ? {kingFrom: kingFrom, kingTo: kingTo, rookFrom: rookStays} : null
+        }
+        var crossesKing = (file(kingFrom) - file(from)) * (file(kingFrom) - file(to)) < 0
+        return previousPieces[from] === rook && pieces[to] === rook && from.charAt(1) === rank &&
+            to.charAt(1) === rank && kingFrom === kingTo && crossesKing
+            ? {kingFrom: kingFrom, kingTo: kingTo, rookFrom: from} : null
     }
 
     function humanizeIdentifier(value) {
