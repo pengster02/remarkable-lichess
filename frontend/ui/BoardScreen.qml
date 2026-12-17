@@ -2758,7 +2758,9 @@ Rectangle {
     // whole-row paging would move its action buttons onto a hidden page.
     function dockTopFitting(top, loader) {
         var item = loader.item
-        var needed = item && item.fitHeight !== undefined ? item.fitHeight : 0
+        return boardScreen.dockTopFor(top, item && item.fitHeight !== undefined ? item.fitHeight : 0)
+    }
+    function dockTopFor(top, needed) {
         return Math.max(0, Math.min(top, boardScreen.height - needed))
     }
     // Beside the board a docked prompt takes the panel under the cards, or
@@ -2767,7 +2769,9 @@ Rectangle {
     // but never part of a card.
     function sideDockTop(minHeight, loader) {
         var item = loader.item
-        var needed = Math.max(minHeight, item && item.fitHeight !== undefined ? item.fitHeight : 0)
+        return boardScreen.sideDockTopFor(Math.max(minHeight, item && item.fitHeight !== undefined ? item.fitHeight : 0))
+    }
+    function sideDockTopFor(needed) {
         var underCards = boardColumn.y + boardColumn.cardsBottom + boardColumn.spacing
         var yourCard = boardColumn.y + bottomPlayerBar.y
         var topCard = boardColumn.y + topPlayerBar.y
@@ -2781,9 +2785,25 @@ Rectangle {
     readonly property real confirmationTop: boardScreen.sideLayout
         ? sideDockTop(theme.liveDockedPromptMinHeight * 2 / 3, moveConfirmationLoader)
         : dockTopFitting(confirmDockTop, moveConfirmationLoader)
-    readonly property real resultDockTop: boardScreen.sideLayout
-        ? sideDockTop(theme.liveDockedPromptMinHeight, gameOverLoader)
-        : dockTopFitting(promptDockTop, gameOverLoader)
+    readonly property real resultDockTop: boardScreen.resultDockTopFor(
+        gameOverLoader.item && gameOverLoader.item.fitHeight !== undefined ? gameOverLoader.item.fitHeight : 0)
+    function resultDockTopFor(needed) {
+        return boardScreen.sideLayout
+            ? boardScreen.sideDockTopFor(Math.max(theme.liveDockedPromptMinHeight, needed))
+            : boardScreen.dockTopFor(boardScreen.promptDockTop, needed)
+    }
+    // The result card keeps a blank line for the opponent's chat only where
+    // that line leaves the card's dock where it is: one that would move it up
+    // over the board, or onto a card's place and so take the end presets'
+    // band, is laid out only when a line comes. The card's height without
+    // the line is read at each of its layouts, never from a binding to the
+    // line's own visibility, which the layout follows a step later.
+    readonly property bool resultChatLineFits: {
+        var card = gameOverLoader.item
+        if (!card || !(card.heightWithoutChatLine > 0)) return false
+        var without = card.heightWithoutChatLine
+        return boardScreen.resultDockTopFor(without + card.chatLineSpace) === boardScreen.resultDockTopFor(without)
+    }
 
     // The docks span the panel and its margins, so a docked card lines up
     // with the cards above it: the whole width under the board, the panel's
@@ -3624,6 +3644,13 @@ Rectangle {
                 darkMode: boardScreen.darkMode
                 dismissOnBackground: false
                 backdrop: "page"
+                // What a blank chat line would add, and the card's height
+                // without one as its last layout showed, which sees the line
+                // as it was then laid out.
+                readonly property real chatLineSpace: resultChatLine.implicitHeight + theme.spacingXs
+                property real heightWithoutChatLine: 0
+                onFitHeightChanged: heightWithoutChatLine =
+                    fitHeight - (resultChatLine.visible ? resultChatLine.height + theme.spacingXs : 0)
 
                 // The result is the headline (no "Game over" title above it:
                 // the result says so, and the card stays short enough to dock
@@ -3642,13 +3669,14 @@ Rectangle {
                 // during play holds the end presets while this card is up,
                 // so a "gg" typed as the game ended, or after, reads here:
                 // plain, on one elided line, in full ink. Its line is kept
-                // from the start whenever the opponent can write (an empty
-                // Text is a line high), so a line arriving later neither
-                // grows the card nor moves it.
+                // from the start whenever the opponent can write and the dock
+                // has room for it (an empty Text is a line high), so a line
+                // arriving later neither grows the card nor moves it.
                 Text {
+                    id: resultChatLine
                     objectName: "gameOverChatLine"
                     width: parent.width
-                    visible: gameChat.available || text.length > 0
+                    visible: text.length > 0 || (gameChat.available && boardScreen.resultChatLineFits)
                     text: gameChat.line
                     textFormat: Text.PlainText
                     maximumLineCount: 1

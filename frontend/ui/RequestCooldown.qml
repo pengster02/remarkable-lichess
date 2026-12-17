@@ -107,6 +107,22 @@ QtObject {
         }, 0)
     }
 
+    // The time awake the wait still has as far as the wall clock can tell:
+    // each count's `left` less the time since it was read. A clock behind the
+    // time a count was read went back by an amount nothing here knows, so
+    // then none is known: 0. Sleep reads as time gone by, so this can fall
+    // short of the wait, never exceed it.
+    function knownLeft() {
+        var now = cooldown.wallClock()
+        var known = 0
+        for (var i = 0; i < cooldown.counts.length; ++i) {
+            var count = cooldown.counts[i]
+            if (now < count.anchor) return 0
+            known = Math.max(known, count.left - (now - count.anchor))
+        }
+        return known
+    }
+
     function tick(count) {
         if (cooldown.counts.indexOf(count) === -1) return
         var now = cooldown.wallClock()

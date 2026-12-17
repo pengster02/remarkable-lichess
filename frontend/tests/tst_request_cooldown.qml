@@ -304,4 +304,25 @@ TestCase {
         cooldown.retryAt = 0
         compare(cooldown.longestLeft(), 0)
     }
+
+    // The time left as far as the wall clock can tell: less the time since,
+    // none once the clock reads behind when a count was read, and never more
+    // than the longest the wait can have left.
+    function test_theKnownLeftIsNoMoreThanTheWaitHas() {
+        var cooldown = shiftedCooldown()
+        compare(cooldown.knownLeft(), 0)
+        verify(cooldown.extend(5000))
+        verify(cooldown.knownLeft() <= 5000 && cooldown.knownLeft() > 4500, String(cooldown.knownLeft()))
+        clockOffset = 2000
+        verify(cooldown.knownLeft() <= 3000 && cooldown.knownLeft() > 2500, String(cooldown.knownLeft()))
+        clockOffset = 10000
+        compare(cooldown.knownLeft(), 0)
+        clockOffset = -10000
+        compare(cooldown.knownLeft(), 0)
+        verify(cooldown.running)
+        compare(cooldown.longestLeft(), 5000)
+        cooldown.retryAt = 0
+        clockOffset = 0
+        compare(cooldown.knownLeft(), 0)
+    }
 }

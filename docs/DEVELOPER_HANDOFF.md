@@ -853,8 +853,11 @@ Minimum emulator smoke test:
   `TapGuard`, so the card keeps its rows. The opponent's line that band
   held moves onto the card under the result while the card shows
   (`gameOverChatLine`: one plain elided line, within the dock's room, kept
-  blank on the card from the start wherever the opponent can write, so a
-  line that comes neither grows nor moves the card) and back to the band on
+  blank on the card from the start wherever the opponent can write and the
+  blank line leaves the dock where it is, so a line that comes neither grows
+  nor moves the card; where it would move the dock up over the board, or
+  beside it onto a card's place and so take the end presets' band, the
+  line is laid out only when one comes) and back to the band on
   Show board. lila's board
   stream ends with the game's final state (GameStateStream's `onGameOver`),
   so a line the opponent types before the end shows there, and one typed
@@ -878,7 +881,10 @@ Minimum emulator smoke test:
   sends neither again at a sign-in: main.qml's `followGameWaits` sets them
   aside when another account signs in, with or without a sign-out, and an
   account back again finds its own with the time it had left, less the time
-  since on the clock (a clock set back adds none). They are kept as long as
+  since on the clock (`RequestCooldown.knownLeft`). A clock set back while
+  the wait ran or while the account was away leaves that time unknown, and
+  the wait is dropped rather than kept too long: the backend still holds
+  it, and its refusal at the next try names the time left. They are kept as long as
   the screen runs; a reloaded screen learns an account's wait again from its
   next refusal. On a reload the backend replays the action wait before any
   sign-in, signed in or not: the screen takes it as the wait of the account
@@ -2061,8 +2067,8 @@ no QML warning:
   from its reconnect a second later. Before e4719f2, "gg", typed 0.4 s
   after the end, was already in the first read and counted as shown, so it
   never appeared. Since the reads start after the stream's own last lines,
-  the card read "Opp: gg" by 6 s after the move and "Opp: anyone?" after
-  the 12 s line, with no QML warning.
+  the card read "Opp: gg" when looked at 15 and 19 s after the move, and
+  "Opp: anyone?" at 35 s, with no QML warning.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
