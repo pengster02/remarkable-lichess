@@ -68,6 +68,7 @@ fn main() {
             signing_out_withdraws_a_challenge_lichess_creates_meanwhile,
             home_lists_and_withdraws_challenges_the_account_sent,
             a_token_without_challenge_read_still_withdraws_a_lost_challenge,
+            a_lost_challenge_is_tried_again_once_lichess_is_back,
             a_lost_challenge_is_withdrawn_after_a_restart,
             a_lost_challenge_is_tried_again_at_a_switch_and_its_old_list_stays_put,
             a_full_playing_list_says_more_games_are_on_lichess,
@@ -143,6 +144,7 @@ fn main() {
             a_removed_aborted_game_opens_as_aborted,
             a_boards_rules_are_read_from_the_game_stream,
             a_move_whose_answer_is_lost_holds_the_next,
+            a_lost_move_is_released_by_the_next_stream_line,
             a_sign_out_during_a_slow_revocation_still_signs_out,
             a_revocation_failed_under_another_sign_in_is_told_at_its_sign_out,
             a_replaced_qr_token_is_revoked_but_not_a_pasted_one,
@@ -1369,6 +1371,64 @@ fn a_token_without_challenge_read_still_withdraws_a_lost_challenge() {
     }
     std::thread::sleep(Duration::from_millis(300));
     assert!(!lichess.requests().iter().any(|request| request == CANCEL3), "{:#?}", lichess.requests());
+
+    // A correspondence challenge whose connection drops stays open, and
+    // Home, which cannot list it, is not where to withdraw it.
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 0, "increment": 0, "days": 3,
+        "rated": false, "color": "white", "request_id": 9293,
+    }));
+    lichess.push(FRIEND, json!({"id": "nr000004", "url": "https://lichess.org/nr000004", "status": "created"}));
+    frontend.read_until("the correspondence challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "nr000004")
+    });
+    lichess.close(FRIEND);
+    let replies = frontend.read_until("the lost correspondence challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "nr000004")
+    });
+    let lost = replies.iter().find(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "nr000004").unwrap();
+    assert_eq!((&lost["connection_lost"], &lost["error"]), (&json!(true),
+        &json!("Lost the connection. The challenge stays open on lichess.org, where you can withdraw it.")), "{lost}");
+}
+
+/// A lost challenge's withdrawal backs off while Lichess is out of reach,
+/// but tries again as soon as the account stream is back.
+#[cfg(feature = "test-endpoint")]
+fn a_lost_challenge_is_tried_again_once_lichess_is_back() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const EVENTS: &str = "/api/stream/event";
+    const SHOW: &str = "GET /api/challenge/lw000001/show";
+    const CANCEL: &str = "POST /api/challenge/lw000001/cancel";
+    let (lichess, mut frontend) = signed_in("lost-challenge-wake");
+    lichess.route(SHOW, 502, json!({}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9295,
+    }));
+    lichess.push(FRIEND, json!({"id": "lw000001", "url": "https://lichess.org/lw000001", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "lw000001")
+    });
+    lichess.close(FRIEND);
+    // Tried at once, then after 2 and 4 seconds: the next waits 8.
+    let reads = || lichess.requests().iter().filter(|request| request.starts_with(SHOW)).count();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while reads() < 3 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let third = Instant::now();
+    lichess.route(SHOW, 200, json!({"id": "lw000001", "status": "offline"}));
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    // The account stream drops and comes back.
+    lichess.close(EVENTS);
+    lichess.push(EVENTS, json!({"type": "notAnEventWeKnow"}));
+    frontend.read_until("the account back", |replies| has_type(replies, "AccountEventsResumed"));
+    lichess.wait_for_request(CANCEL);
+    assert!(third.elapsed() < Duration::from_secs(7), "withdrawn {:?} after the last try", third.elapsed());
+    drop((frontend, lichess));
 }
 
 /// A real-time challenge whose connection drops stays acceptable on Lichess
@@ -3312,6 +3372,48 @@ fn a_move_whose_answer_is_lost_holds_the_next() {
         "expected_game_id": "g1", "expected_position_id": board.position_id,
     }));
     lichess.wait_for_request(NEXT);
+    drop((frontend, lichess));
+}
+
+/// The hold on a lost move ends at the next line on the game stream, a
+/// keepalive too: Lichess sends a played move's frame before it. The hold
+/// keeps until then however long that takes.
+#[cfg(feature = "test-endpoint")]
+fn a_lost_move_is_released_by_the_next_stream_line() {
+    const LOST: &str = "POST /api/board/game/g1/move/e2e4";
+    const NEXT: &str = "POST /api/board/game/g1/move/d2d4";
+    let (lichess, mut frontend, board) = signed_in_board("lost-move-line", &[], human());
+    lichess.hang_up(LOST);
+    lichess.route(NEXT, 200, json!({"ok": true}));
+    let make_move = |frontend: &mut Frontend, request_id: u64, from: &str, to: &str| {
+        frontend.send(json!({
+            "type": "MakeMove", "from": from, "to": to, "request_id": request_id,
+            "expected_game_id": "g1", "expected_position_id": board.position_id,
+        }));
+    };
+    let rejection = |frontend: &mut Frontend, request_id: u64| {
+        let replies = frontend.read_until("the move's answer", |replies| {
+            replies.iter().any(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == request_id)
+        });
+        replies.into_iter().find(|reply| reply["type"] == "MoveRejected" && reply["request_id"] == request_id).unwrap()
+    };
+    make_move(&mut frontend, 1, "e2", "e4");
+    assert_eq!(rejection(&mut frontend, 1)["outcome_unknown"], true);
+    // Well past the old five-second release, nothing has come on the stream.
+    std::thread::sleep(Duration::from_secs(6));
+    make_move(&mut frontend, 2, "d2", "d4");
+    assert_eq!(rejection(&mut frontend, 2)["reason"], "Wait for the board to show whether your move was played.");
+    assert!(!lichess.requests().iter().any(|request| request.starts_with(NEXT)), "{:#?}", lichess.requests());
+    // A keepalive with no move frame before it: the move was not played.
+    lichess.push_raw(GAME, "");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut request_id = 3;
+    while !lichess.requests().iter().any(|request| request.starts_with(NEXT)) {
+        assert!(Instant::now() < deadline, "the keepalive never released the hold: {:#?}", lichess.requests());
+        make_move(&mut frontend, request_id, "d2", "d4");
+        std::thread::sleep(Duration::from_millis(200));
+        request_id += 1;
+    }
     drop((frontend, lichess));
 }
 
@@ -6686,6 +6788,32 @@ fn challenges_to_a_friend_by_link_and_declined() {
     }
     let cancels: Vec<String> = lichess.requests().into_iter().filter(|request| request.ends_with("/cancel")).collect();
     assert_eq!(cancels, ["POST /api/challenge/fc8/cancel"], "a challenge Lichess settled is not withdrawn");
+
+    // A withdrawal Lichess cannot take (out of reach) is tried again, as a
+    // lost challenge's is, with the challenge listed on Home meanwhile.
+    const CANCEL10: &str = "POST /api/challenge/fc10/cancel";
+    lichess.route(CANCEL10, 500, json!({"error": "down"}));
+    lichess.route("GET /api/challenge/fc10/show", 200, json!({"id": "fc10", "status": "offline"}));
+    lichess.stream(FRIEND);
+    frontend.send(challenge(1193));
+    lichess.push(FRIEND, json!({"id": "fc10", "url": "https://lichess.org/fc10", "status": "created"}));
+    frontend.read_until("the challenge to stop waiting for", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "fc10")
+    });
+    frontend.send(json!({"type": "CancelMatch", "request_id": 1193}));
+    let kept = |reply: &Value, listed: bool| reply["type"] == "PendingChallenges" && reply["cached"] == true
+        && reply["outgoing"].as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == "fc10")) == listed;
+    frontend.read_until("the challenge kept after a failed withdrawal", |replies| replies.iter().any(|reply| kept(reply, true)));
+    lichess.route(CANCEL10, 200, json!({"ok": true}));
+    frontend.read_until("the challenge withdrawn at last", |replies| replies.iter().any(|reply| kept(reply, false)));
+    let cancels = lichess.requests().iter().filter(|request| request.as_str() == CANCEL10).count();
+    assert!(cancels >= 2, "{:#?}", lichess.requests());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while frontend.config_dir().join("lost-challenges.json").exists() {
+        assert!(Instant::now() < deadline, "no longer kept once withdrawn");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lichess.end_stream(FRIEND, 404, json!({}));
 
     let posted = lichess.requests().iter().filter(|request| request.starts_with("POST /api/challenge/")).count();
     frontend.send(json!({

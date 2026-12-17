@@ -188,12 +188,15 @@ lichess.org and its opening explorer:
   board cannot replay.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
-  move whose answer is lost (the next waits for Lichess to show the board),
-  replies that overtake a slow move or resignation, garbled stream lines, a
-  move in a board frame not read (the stream is opened again), a move or offer
-  still on its way when the board is left, the screen reloads, the app closes,
-  or the account signs out or switches (it still reaches Lichess, with the
-  token revoked at sign-out only once it is answered, holds the next move or
+  move whose answer is lost (the next waits for the game stream to show the
+  board, its next line even a keepalive, however long that takes), a move
+  while the account's own takeback stands and the game stream is down (it
+  waits until the board shows whether the takeback was accepted), replies that
+  overtake a slow move or resignation, garbled stream lines, a move in a board
+  frame not read (the stream is opened again), a move or offer still on its
+  way when the board is left, the screen reloads, the app closes, or the
+  account signs out or switches (it still reaches Lichess, with the token
+  revoked at sign-out only once it is answered, holds the next move or
   takeback on that game until Lichess shows it, and a board opened again
   learns its answer, even one that landed with no board open: a declined draw
   (only while the board shows the offer it answered, so a later offer still
@@ -220,32 +223,35 @@ lichess.org and its opening explorer:
   (accepting fails, declining succeeds), invitations checked before accepting
   (terms gone, unreadable or too vague included, and a limit on reading them
   that leaves declining open), declines that say why in both directions, a
-  real-time challenge the player stops waiting for withdrawn (a correspondence
-  one is left open for Lichess's two weeks), challenges the account sent
-  listed on Home and withdrawn from there (a real-time one whose connection
-  dropped kept there, though Lichess lists it no more, and withdrawn by the
-  tablet once Lichess can be reached, also when Home listed it before the drop
-  (the account stream announces the challenger's own challenge) and with a
-  token that cannot read challenges (the games in progress then show whether
-  it was accepted), and after the app is closed and started again within those
-  three hours (kept in the config folder's lost-challenges.json for the
-  account's next sign-in, also after a refused token, and tried once more
-  before a sign-out or switch revokes the token or the app exits, while an
-  earlier sign-in's withdrawal finishing later shows Home nothing), unless the
-  friend has accepted it, one Lichess no longer has counts as withdrawn, one
-  whose game has started is left to it, since a cancel would abort that game,
-  even before the account stream says so (Lichess is asked where it stands
-  first), and New game's wait for one withdrawn says so), a token without
-  challenge permission (rematch offers still listed from the stream, after a
-  reload too, and dropped after Lichess forgets them), real-time and
-  correspondence seeks, and game creation that waits out maintenance and rate
-  limits (counting the time the tablet slept), even across a reload or
-  answered after a sign-out (a challenge's limit is its account's own, and a
-  correspondence seek is outside the real-time seek limit), and a seek refused
-  for a playban or a game on, shown in Lichess's words with the sign-in kept,
-  or for a seek still open from another app, or the tablet's own just
-  cancelled one Lichess is still closing (lila's one seek per account, a 429
-  that holds neither the next seek nor a computer game).
+  real-time challenge the player stops waiting for withdrawn (tried again, and
+  listed on Home, when Lichess cannot be reached; a correspondence one is left
+  open for Lichess's two weeks), challenges the account sent listed on Home
+  and withdrawn from there (a real-time one whose connection dropped kept
+  there, though Lichess lists it no more, and withdrawn by the tablet once
+  Lichess can be reached, also when Home listed it before the drop (the
+  account stream announces the challenger's own challenge) and with a token
+  that cannot read challenges (the games in progress then show whether it was
+  accepted, and New game points a correspondence one lost with such a token at
+  lichess.org rather than Home), and after the app is closed and started again
+  within those three hours (kept in the config folder's lost-challenges.json
+  for the account's next sign-in, also after a refused token, and tried once
+  more before a sign-out or switch revokes the token or the app exits, or as
+  soon as the account stream is back after an outage, while an earlier
+  sign-in's withdrawal finishing later shows Home nothing), unless the friend
+  has accepted it, one Lichess no longer has counts as withdrawn, one whose
+  game has started is left to it, since a cancel would abort that game, even
+  before the account stream says so (Lichess is asked where it stands first),
+  and New game's wait for one withdrawn says so), a token without challenge
+  permission (rematch offers still listed from the stream, after a reload too,
+  and dropped after Lichess forgets them), real-time and correspondence seeks,
+  and game creation that waits out maintenance and rate limits (counting the
+  time the tablet slept), even across a reload or answered after a sign-out (a
+  challenge's limit is its account's own, and a correspondence seek is outside
+  the real-time seek limit), and a seek refused for a playban or a game on,
+  shown in Lichess's words with the sign-in kept, or for a seek still open
+  from another app, or the tablet's own just cancelled one Lichess is still
+  closing (lila's one seek per account, a 429 that holds neither the next seek
+  nor a computer game).
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent

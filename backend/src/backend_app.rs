@@ -438,9 +438,13 @@ fn declined_message(username: &str, reason: Option<String>) -> String {
 // Lichess keeps a correspondence challenge open without the stream, and
 // lists it on Home; a real-time one goes offline soon after its stream
 // closes, still acceptable, so the tablet withdraws it (withdraw_lost_challenge).
-fn challenge_connection_lost_message(correspondence: bool) -> &'static str {
-    if correspondence {
+/// `listed`: Home can list the challenge, which a token without
+/// challenge:read cannot read.
+fn challenge_connection_lost_message(correspondence: bool, listed: bool) -> &'static str {
+    if correspondence && listed {
         "Lost the connection. The challenge stays open on Lichess; Home lists it, where you can withdraw it."
+    } else if correspondence {
+        "Lost the connection. The challenge stays open on lichess.org, where you can withdraw it."
     } else {
         "Lost the challenge connection. It is withdrawn once Lichess can be reached, unless the game started."
     }
@@ -1814,8 +1818,9 @@ fn withdrawal_out() -> WithdrawalOut {
 /// as out from the moment it is woken.
 static LOST_CHALLENGE_SLEEPERS: std::sync::Mutex<Vec<oneshot::Sender<WithdrawalOut>>> = std::sync::Mutex::new(Vec::new());
 
-/// Has every lost challenge waiting out a retry try again now, before a
-/// sign-out revokes the token or the app exits: the network may be back.
+/// Has every lost challenge waiting out a retry try again now: before a
+/// sign-out revokes the token or the app exits, as the network may be back,
+/// and once the account stream is back after an outage.
 fn wake_lost_challenges() {
     let sleepers = std::mem::take(&mut *LOST_CHALLENGE_SLEEPERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     for sleeper in sleepers {
@@ -4939,6 +4944,9 @@ async fn read_account_events(
                 if reconnecting {
                     reconnecting = false;
                     send_locked(replier, write_lock, &BackendMessage::AccountEventsResumed);
+                    // Lichess is reachable again: a lost challenge's
+                    // withdrawal need not wait out its backoff.
+                    wake_lost_challenges();
                     // Home-only refresh misses other screens. Fetching here would stall game events.
                     let _ = refresh_challenges.try_send(());
                 }
@@ -5389,8 +5397,41 @@ fn outgoing_challenge(c: IncomingChallenge) -> OutgoingChallenge {
     }
 }
 
-fn list_handle(list: &Option<Arc<std::sync::Mutex<ChallengeList>>>) -> Arc<std::sync::Mutex<ChallengeList>> {
-    list.clone().expect("a kept challenge has its list")
+/// What withdrawing a lost challenge needs besides the client, gathered
+/// where the challenge is made: for when its connection drops, or the
+/// withdrawal on leaving it fails.
+#[derive(Clone)]
+struct LostHandOff {
+    list: Option<Arc<std::sync::Mutex<ChallengeList>>>,
+    replier: BackendReplier<LichessBackend>,
+    write_lock: Arc<std::sync::Mutex<()>>,
+    signed_in: SignedInAccount,
+    account_id: Option<String>,
+    config_dir: PathBuf,
+}
+
+/// Keeps a real-time challenge Lichess may still hold, lists it on Home and
+/// on disk, and withdraws it once Lichess can be reached.
+fn start_lost_withdrawal(client: LichessClient, row: OutgoingChallenge, hand_off: LostHandOff) {
+    let LostHandOff { list, replier, write_lock, signed_in, account_id, config_dir } = hand_off;
+    let list = list.unwrap_or_default();
+    let lost_at = crate::boot_clock::now();
+    let id = row.id.clone();
+    let kept = {
+        let mut kept_list = list.lock().expect("challenge list lock poisoned");
+        let Some(challenges) = kept_list.remember_sent(row, lost_at) else { return };
+        if !kept_list.read_denied && !kept_list.retired && signed_in.is(account_id.as_deref()) {
+            send_locked(&replier, &write_lock, &kept_list.pending_message(challenges, true));
+        }
+        kept_list.remembered.last().map(|(kept, _)| kept.clone())
+    };
+    // On disk, without holding the list.
+    if let (Some(account), Some(kept)) = (&account_id, kept) {
+        crate::lost_challenges::keep(&config_dir, account, &kept, LOST_CHALLENGE_DISK_LIFETIME);
+    }
+    tokio::spawn(withdraw_lost_challenge(LostChallenge {
+        client, id, list, replier, write_lock, account: (signed_in, account_id), config_dir, lost_at,
+    }));
 }
 
 struct LostChallenge {
@@ -5538,9 +5579,9 @@ async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
 
 /// The row for a real-time challenge this tablet sent whose connection
 /// dropped, from what the request asked for.
-fn lost_challenge_row(request: &MatchRequest, id: &str, opponent: &str) -> OutgoingChallenge {
-    let MatchKind::Direct { rated, color, fen, .. } = &request.kind else { unreachable!("only a direct challenge is kept") };
-    let variant = if fen.is_some() { "fromPosition" } else if request.chess960() { "chess960" } else { "standard" };
+fn lost_challenge_row(kind: &MatchKind, minutes: u32, increment: u32, chess960: bool, id: &str, opponent: &str) -> OutgoingChallenge {
+    let MatchKind::Direct { rated, color, fen, .. } = kind else { unreachable!("only a direct challenge is kept") };
+    let variant = if fen.is_some() { "fromPosition" } else if chess960 { "chess960" } else { "standard" };
     OutgoingChallenge {
         id: id.to_owned(),
         opponent: Some(opponent.to_owned()),
@@ -5550,8 +5591,8 @@ fn lost_challenge_row(request: &MatchRequest, id: &str, opponent: &str) -> Outgo
         open: false,
         your_color: Some(color.clone()).filter(|side| matches!(side.as_str(), "white" | "black" | "random")),
         initial_placement: fen.as_deref().and_then(thumbnail_placement),
-        limit_seconds: Some(request.minutes * 60),
-        increment_seconds: Some(request.increment),
+        limit_seconds: Some(minutes * 60),
+        increment_seconds: Some(increment),
         time_control: crate::protocol::ChallengeTimeControlKind::Clock,
         days_per_turn: None,
         variant: Some(variant.to_owned()),
@@ -6277,12 +6318,14 @@ mod challenge_decline_tests {
         assert_eq!(started.elapsed(), Duration::from_secs(1), "the wait is bounded");
         assert_eq!(declined_message("Friend", None), "Friend declined the challenge.");
         assert_eq!(declined_message("Friend", Some("Later, please.".into())), "Declined: \u{201c}Later, please.\u{201d}");
-        assert!(challenge_connection_lost_message(true).contains("stays open"));
-        assert!(challenge_connection_lost_message(false).starts_with("Lost the challenge connection."));
+        assert!(challenge_connection_lost_message(true, true).contains("Home lists it"));
+        assert!(!challenge_connection_lost_message(true, false).contains("Home"), "no list to point at");
+        assert!(challenge_connection_lost_message(false, true).starts_with("Lost the challenge connection."));
+        assert_eq!(challenge_connection_lost_message(false, false), challenge_connection_lost_message(false, true));
         // New game shows it as a three-line error: about 100 characters fit
         // in its narrowest column (715 px, the Paper Pro Move in landscape).
-        for correspondence in [false, true] {
-            assert!(challenge_connection_lost_message(correspondence).chars().count() <= 100, "{correspondence}");
+        for (correspondence, listed) in [(false, true), (true, true), (true, false)] {
+            assert!(challenge_connection_lost_message(correspondence, listed).chars().count() <= 100, "{correspondence} {listed}");
         }
     }
 
@@ -7860,8 +7903,13 @@ async fn run_match_request(
     // a computer game Lichess has already started is aborted, and a link
     // withdrawn, as the player who left the request meant.
     let (sender, creation) = oneshot::channel();
+    let hand_off = LostHandOff {
+        list: challenge_list.clone(), replier: replier.clone(), write_lock: write_lock.clone(),
+        signed_in: signed_in.clone(), account_id: cooldowns.account_id.clone(), config_dir: config_dir.clone(),
+    };
     {
         let (client, kind, days, cooldowns) = (client.clone(), request.kind.clone(), request.days, cooldowns.clone());
+        let hand_off = hand_off.clone();
         tokio::spawn(async move {
             let mut out = Some(withdrawal_out());
             let created = match (&kind, days) {
@@ -7876,9 +7924,13 @@ async fn run_match_request(
                     })),
                 (MatchKind::Direct { username, rated, color, fen }, days) => client
                     .create_challenge(username, clock, *rated, color, fen.as_deref(), chess960).await
-                    .map(|(game_id, opponent_name, lines)| Created::Challenge(game_id.clone(), opponent_name, PendingChallenge {
-                        lines, id: game_id, withdraw_with: days.is_none().then(|| (client.clone(), out.take())),
-                    })),
+                    .map(|(game_id, opponent_name, lines)| {
+                        let row = lost_challenge_row(&kind, minutes, increment, chess960, &game_id,
+                            opponent_name.as_deref().unwrap_or(username));
+                        Created::Challenge(game_id.clone(), opponent_name, PendingChallenge {
+                            lines, id: game_id, withdraw_with: days.is_none().then(|| Box::new((client.clone(), out.take(), row, hand_off))),
+                        })
+                    }),
                 (MatchKind::Computer { level, color, fen }, _) => client
                     .challenge_ai(*level, clock, color, fen.as_deref(), chess960).await.map(Created::Computer),
                 (MatchKind::Open { rated }, _) => client
@@ -7935,31 +7987,17 @@ async fn run_match_request(
                     Some(declines) if declines.withdrawn_here(&game_id) => "You withdrew the challenge.",
                     _ => "The challenge was canceled on Lichess.",
                 }.into()),
-                None => Some(challenge_connection_lost_message(request.days.is_some()).into()),
-            };
-            if resolution.is_none() && request.days.is_none() {
-                if let Some(list) = &challenge_list {
-                    let row = lost_challenge_row(&request, &game_id, opponent_name.as_deref().unwrap_or(username));
-                    let mut list = list.lock().expect("challenge list lock poisoned");
-                    let lost_at = crate::boot_clock::now();
-                    if let Some(challenges) = list.remember_sent(row, lost_at) {
-                        if !list.read_denied {
-                            send_locked(&replier, &write_lock, &list.pending_message(challenges, true));
-                        }
-                        let kept = list.remembered.last().map(|(kept, _)| kept.clone());
-                        drop(list);
-                        // On disk, without holding the list.
-                        if let (Some(account), Some(kept)) = (&cooldowns.account_id, kept) {
-                            crate::lost_challenges::keep(&config_dir, account, &kept, LOST_CHALLENGE_DISK_LIFETIME);
-                        }
-                        tokio::spawn(withdraw_lost_challenge(LostChallenge {
-                            client: client.clone(), id: game_id.clone(), list: list_handle(&challenge_list),
-                            replier: replier.clone(), write_lock: write_lock.clone(),
-                            account: (signed_in.clone(), cooldowns.account_id.clone()),
-                            config_dir: config_dir.clone(), lost_at,
-                        }));
-                    }
+                None => {
+                    let listed = !challenge_list.as_ref().is_some_and(|list| {
+                        list.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).read_denied
+                    });
+                    Some(challenge_connection_lost_message(request.days.is_some(), listed).into())
                 }
+            };
+            if resolution.is_none() && request.days.is_none() && challenge_list.is_some() {
+                let row = lost_challenge_row(&request.kind, request.minutes, request.increment, request.chess960(),
+                    &game_id, opponent_name.as_deref().unwrap_or(username));
+                start_lost_withdrawal(client.clone(), row, hand_off);
             }
             Ok(BackendMessage::ChallengeResolved {
                 game_id, request_id, error, connection_lost: resolution.is_none().then_some(true),
@@ -8024,17 +8062,36 @@ enum Created {
 struct PendingChallenge {
     lines: LineStream,
     id: String,
-    withdraw_with: Option<(LichessClient, Option<WithdrawalOut>)>,
+    withdraw_with: Option<Box<LeavingWithdrawal>>,
 }
+
+// The client, the count of withdrawals under way, and the row to keep should
+// the withdrawal fail (see LostHandOff).
+type LeavingWithdrawal = (LichessClient, Option<WithdrawalOut>, OutgoingChallenge, LostHandOff);
 
 impl Drop for PendingChallenge {
     fn drop(&mut self) {
-        let Some((client, out)) = self.withdraw_with.take() else { return };
+        let Some(withdrawal) = self.withdraw_with.take() else { return };
+        let (client, out, row, hand_off) = *withdrawal;
         let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
         let id = std::mem::take(&mut self.id);
         runtime.spawn(async move {
-            if let Err(error) = client.cancel_challenge(&id).await {
-                log::warn!("could not withdraw challenge {id}: {error:#}");
+            match client.cancel_challenge(&id).await {
+                Ok(()) => {}
+                // Gone, or accepted past aborting: nothing left to withdraw.
+                Err(error) if challenge_gone(&error) || lichess_bad_request(&error) => {}
+                // The token refused (a sign-out elsewhere, say): kept on disk
+                // for the account's next sign-in.
+                Err(error) if is_unauthorized(&error) => {
+                    if let Some(account) = &hand_off.account_id {
+                        crate::lost_challenges::keep(&hand_off.config_dir, account, &row, LOST_CHALLENGE_DISK_LIFETIME);
+                    }
+                }
+                // Lichess out of reach: tried again, as a lost challenge is.
+                Err(error) => {
+                    log::warn!("could not withdraw challenge {id}: {error:#}");
+                    start_lost_withdrawal(client, row, hand_off);
+                }
             }
             drop(out);
         });
@@ -8326,6 +8383,11 @@ fn spawn_game_stream(
                     };
                     let Ok(Some(line)) = read else { break };
                     delivery.line(connected_at);
+                    // Any line, a keep-alive too, shows a move whose answer
+                    // was lost would have come by now.
+                    if let Some(s) = session_handle.lock().await.as_mut().filter(|s| s.game_id == game_id && s.move_outcome_unseen()) {
+                        s.note_stream_line();
+                    }
                     let parsed = parse_ndjson_line::<GameStreamMessage>(&line);
                     // A board frame not read may hold a move: unless a readable
                     // one follows, a fresh snapshot shows it.
