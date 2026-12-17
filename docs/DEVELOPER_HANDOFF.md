@@ -1603,7 +1603,8 @@ Minimum emulator smoke test:
   sends them the same way, as
   `limit_seconds` with `minutes` 0. Its minute steps take ¼, ½, ¾ and 1.5
   below two minutes, as lila's custom setup does, and its summaries write
-  them as Lichess does ("1.5+3 Blitz").
+  them as Lichess does ("1.5+3 Blitz"). History and Home's invitations use
+  the same notation (`ChessDisplay.clockLimitLabel`).
 - `paired_event` ("arena", "swiss", "simul") on `GameStarted` and `BoardState`
   marks an event game. `gameFull` names an arena (`tournamentId`) but never a
   Swiss, so the backend takes the event from the playing list and `gameStart`;

@@ -409,10 +409,16 @@ TestCase {
     function test_invitationTimeControl_data() {
         return [
             {tag: "legacy clock", fields: {limit_seconds: 600, increment_seconds: 0}, label: "10+0"},
+            // Lichess's notation (Clock.Config.limitString), as History and
+            // New game write it.
             {tag: "sub-minute base", fields: {time_control: "clock", limit_seconds: 30, increment_seconds: 2},
-                label: "30s + 2s"},
+                label: "½+2"},
+            {tag: "quarter-minute base", fields: {time_control: "clock", limit_seconds: 15, increment_seconds: 0},
+                label: "¼+0"},
+            {tag: "three-quarter-minute base", fields: {time_control: "clock", limit_seconds: 45, increment_seconds: 1},
+                label: "¾+1"},
             {tag: "fractional minute base", fields: {time_control: "clock", limit_seconds: 90, increment_seconds: 15},
-                label: "1m 30s + 15s"},
+                label: "1.5+15"},
             {tag: "increment only", fields: {time_control: "clock", limit_seconds: 0, increment_seconds: 5},
                 label: "0+5"},
             {tag: "missing increment", fields: {time_control: "clock", limit_seconds: 600}, label: "Real-time"},

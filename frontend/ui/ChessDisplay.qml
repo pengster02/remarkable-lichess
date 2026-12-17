@@ -274,6 +274,18 @@ QtObject {
         return parts.join(" · ")
     }
 
+    // A clock's starting time in Lichess's notation (scalachess
+    // Clock.Config.limitString): whole minutes, a fraction glyph for the
+    // sub-minute starts Lichess offers, and up to two decimals otherwise
+    // ("1.5" for 90 s). History, Home's invitations and New game agree.
+    function clockLimitLabel(seconds) {
+        if (seconds % 60 === 0) return String(seconds / 60)
+        if (seconds === 15) return "¼"
+        if (seconds === 30) return "½"
+        if (seconds === 45) return "¾"
+        return String(Math.round(seconds / 60 * 100) / 100)
+    }
+
     function formatClock(ms) {
         var totalSeconds = Math.max(0, Math.floor(ms / 1000))
         var hours = Math.floor(totalSeconds / 3600)
