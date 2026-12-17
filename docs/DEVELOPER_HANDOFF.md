@@ -205,9 +205,9 @@ ends, as on a real wake. The scenarios:
   as king-takes-rook, even from e1, and whose Rematch is a Chess960 challenge,
   the refusal of a variant with other rules (Crazyhouse, and Atomic for a new
   challenge), a starting position the board cannot replay, and a 90-second
-  start (which a 1½-minute game's Rematch will use once New game offers such
-  starts) sent as clock.limit=90 to a challenge and as time=1.5 to a seek,
-  while a start Lichess does not offer is refused on the tablet.
+  start (as a 1.5-minute game's Rematch carries it) sent as clock.limit=90 to
+  a challenge and as time=1.5 to a seek, while a start Lichess does not offer
+  is refused on the tablet.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
   move whose answer is lost (the next waits for the game stream to show the
@@ -1599,9 +1599,8 @@ Minimum emulator smoke test:
   opened before either takes it from that `gameStart`. No terms are
   sent for arena, Swiss or simul games (`paired_event`), unlimited clocks,
   a part-minute start other than 15, 30, 45 or 90 s, or an unverified side.
-  Those four starts come as `limit_seconds` in place of `minutes`, once
-  `REMATCH_STARTS_IN_SECONDS` (`backend/src/game/session.rs`) is on; until
-  then they get no terms either. New game sends them the same way, as
+  Those four starts come as `limit_seconds` in place of `minutes`. New game
+  sends them the same way, as
   `limit_seconds` with `minutes` 0. Its minute steps take ¼, ½, ¾ and 1.5
   below two minutes, as lila's custom setup does, and its summaries write
   them as Lichess does ("1.5+3 Blitz").

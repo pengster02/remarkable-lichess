@@ -1026,7 +1026,7 @@ fn a_seek_slept_on_is_withdrawn_at_the_wake() {
     drop((frontend, lichess));
 }
 
-/// A Rematch of a 1½-minute game (or a New game with such a start) sends
+/// A Rematch of a 1.5-minute game (or a New game with such a start) sends
 /// the start in seconds: a challenge takes it as clock.limit, a seek as a
 /// fraction of a minute (lila ApiConfig.clockLimitSeconds,
 /// HookConfig.validateTime). A start Lichess does not offer is refused on
@@ -1067,6 +1067,29 @@ fn a_start_in_seconds_reaches_lichess_in_its_own_units() {
     assert_eq!(replies.into_iter().find(refused).unwrap()["message"], "Choose 15, 30, 45 or 90 seconds, or whole minutes.");
     assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(FRIEND)).count(), 1,
         "{:#?}", lichess.requests());
+    // A finished 1.5+3 game's Rematch carries the start in seconds, and the
+    // challenge sent from those terms goes as clock.limit=90.
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    let mut full = game_full(&["e2e4", "e7e5"], human());
+    full["clock"] = json!({"initial": 90_000, "increment": 3_000});
+    full["state"] = game_state(&["e2e4", "e7e5"], "resign", Some("white"));
+    lichess.push(GAME, full);
+    let over = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "g1" && reply["outcome"].is_object();
+    let replies = frontend.read_until("the finished 1.5+3 board", |replies| replies.iter().any(over));
+    let rematch = replies.into_iter().rfind(over).unwrap()["rematch"].clone();
+    assert_eq!(rematch, json!({"username": "Opp", "limit_seconds": 90, "increment": 3, "rated": false, "color": "black"}));
+    const OPP: &str = "POST /api/challenge/Opp";
+    lichess.stream(OPP);
+    let mut challenge = rematch;
+    challenge["type"] = json!("CreateChallenge");
+    challenge["request_id"] = json!(9313);
+    frontend.send(challenge);
+    lichess.push(OPP, json!({"id": "re000090", "url": "https://lichess.org/re000090", "status": "created"}));
+    frontend.read_until("the 1.5+3 rematch", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["request_id"] == 9313)
+    });
+    let body = lichess.body_of(OPP).unwrap_or_default();
+    assert!(body.contains("clock.limit=90&clock.increment=3"), "{body}");
     drop((frontend, lichess));
 }
 
