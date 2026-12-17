@@ -565,39 +565,41 @@ ends, as on a real wake. The scenarios:
   why, and a link or computer game Lichess made after its request was left
   withdrawn), a challenge withdrawn while accepting or while listed or
   accepted on the phone, an accept whose answer was lost (settled by the
-  game's announcement or by Lichess's status of the challenge), an opponent's
-  rematch offer (listed, withdrawn and accepted, and refused when it is a
-  Blitz rematch of a pool game, read from Lichess first when the tablet never
-  saw that game paired, while a stored rematch challenge, which Lichess joins
-  as a friend game, plays at Blitz), rating changes after a rated finish, an
-  invitation Lichess no longer has (accepting fails, declining succeeds,
-  unless it was accepted on the phone, which is said), a sent challenge
-  Lichess cancels without a word on its stream (noticed within a minute),
-  invitations checked before accepting (terms gone, unreadable or too vague
-  included, and a limit on reading them that leaves declining open), declines
-  that say why in both directions, a real-time challenge the player stops
-  waiting for withdrawn (tried again, and listed on Home, when Lichess cannot
-  be reached; a correspondence one is left open for Lichess's two weeks),
-  challenges the account sent listed on Home and withdrawn from there (a
-  real-time one whose connection dropped kept there, though Lichess lists it
-  no more, and withdrawn by the tablet once Lichess can be reached, also when
-  Home listed it before the drop (the account stream announces the
-  challenger's own challenge) and with a token that cannot read challenges
-  (the games in progress then show whether it was accepted, and New game
-  points a correspondence one lost with such a token at lichess.org rather
-  than Home), and after the app is closed and started again within those three
-  hours (kept in the config folder's lost-challenges.json for the account's
-  next sign-in, also after a refused token, and tried once more before a
-  sign-out or switch revokes the token or the app exits, or as soon as the
-  account stream is back after an outage, while an earlier sign-in's
-  withdrawal finishing later shows Home nothing), unless the friend has
-  accepted it, one Lichess no longer has counts as withdrawn, one whose game
-  has started is left to it, since a cancel would abort that game, even before
-  the account stream says so (Lichess is asked where it stands first), and New
-  game's wait for one withdrawn says so), a token without challenge permission
-  (rematch offers still listed from the stream, after a reload too, and
-  dropped after Lichess forgets them), real-time and correspondence seeks (a
-  real-time one cancelled, or left unended, is withdrawn at once with DELETE
+  game's announcement or by Lichess's status of the challenge), a computer
+  game whose answer was lost (found among games announced since, not one the
+  next request may have started), an opponent's rematch offer (listed,
+  withdrawn and accepted, and refused when it is a Blitz rematch of a pool
+  game, read from Lichess first when the tablet never saw that game paired,
+  while a stored rematch challenge, which Lichess joins as a friend game,
+  plays at Blitz), rating changes after a rated finish, an invitation Lichess
+  no longer has (accepting fails, declining succeeds, unless it was accepted
+  on the phone, which is said), a sent challenge Lichess cancels without a
+  word on its stream (noticed within a minute), invitations checked before
+  accepting (terms gone, unreadable or too vague included, and a limit on
+  reading them that leaves declining open), declines that say why in both
+  directions, a real-time challenge the player stops waiting for withdrawn
+  (tried again, and listed on Home, when Lichess cannot be reached; a
+  correspondence one is left open for Lichess's two weeks), challenges the
+  account sent listed on Home and withdrawn from there (a real-time one whose
+  connection dropped kept there, though Lichess lists it no more, and
+  withdrawn by the tablet once Lichess can be reached, also when Home listed
+  it before the drop (the account stream announces the challenger's own
+  challenge) and with a token that cannot read challenges (the games in
+  progress then show whether it was accepted, and New game points a
+  correspondence one lost with such a token at lichess.org rather than Home),
+  and after the app is closed and started again within those three hours (kept
+  in the config folder's lost-challenges.json for the account's next sign-in,
+  also after a refused token, and tried once more before a sign-out or switch
+  revokes the token or the app exits, or as soon as the account stream is back
+  after an outage, while an earlier sign-in's withdrawal finishing later shows
+  Home nothing), unless the friend has accepted it, one Lichess no longer has
+  counts as withdrawn, one whose game has started is left to it, since a
+  cancel would abort that game, even before the account stream says so
+  (Lichess is asked where it stands first), and New game's wait for one
+  withdrawn says so), a token without challenge permission (rematch offers
+  still listed from the stream, after a reload too, and dropped after Lichess
+  forgets them), real-time and correspondence seeks (a real-time one
+  cancelled, or left unended, is withdrawn at once with DELETE
   /api/board/seek, which a pool could otherwise still pair until lila noticed
   the hang-up, and the next waits for that cancel, which withdraws any seek of
   the account, and is not posted if left while it waits; a sign-out or switch

@@ -71,6 +71,7 @@ fn main() {
             a_start_in_seconds_reaches_lichess_in_its_own_units,
             a_chat_limit_holds_the_presets_until_it_runs,
             a_computer_game_whose_answer_was_lost_is_found,
+            a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
@@ -2230,6 +2231,50 @@ fn a_computer_game_whose_answer_was_lost_is_found() {
     assert_eq!(replies.into_iter().find(failed).unwrap()["message"],
         "Lichess didn't answer. The seek may be posted; a game it pairs shows on Home.");
     drop((frontend, lichess));
+}
+
+/// A computer game request is left while Lichess is slow, and the player
+/// asks again at once. The first answer is lost (a 504) after the second
+/// game started: the first request's search does not take the second
+/// game, announced after the second was sent, and so does not abort it.
+#[cfg(feature = "test-endpoint")]
+fn a_left_computer_request_leaves_the_next_game_alone() {
+    const AI: &str = "POST /api/challenge/ai";
+    const ABORT: &str = "POST /api/board/game/next0001/abort";
+    let (lichess, mut frontend) = signed_in("left-computer-request");
+    lichess.route(AI, 201, json!({"id": "next0001", "variant": {"key": "standard"}}));
+    lichess.route(ABORT, 200, json!({"ok": true}));
+    lichess.hold_next(AI);
+    let ask = |frontend: &mut Frontend, request_id: u32| frontend.send(json!({
+        "type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": request_id,
+    }));
+    ask(&mut frontend, 9340);
+    lichess.wait_for_request(AI);
+    frontend.send(json!({"type": "CancelMatch", "request_id": 9340}));
+    ask(&mut frontend, 9341);
+    let created = |reply: &Value| reply["type"] == "ComputerGameCreated" && reply["request_id"] == 9341;
+    let replies = frontend.read_until("the second game", |replies| replies.iter().any(created));
+    assert_eq!(replies.into_iter().find(created).unwrap()["game_id"], "next0001");
+    lichess.push("/api/stream/event", json!({"type": "gameStart", "game": {
+        "id": "next0001", "gameId": "next0001", "fullId": "next0001abcd", "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "ai", "speed": "rapid", "rated": false, "status": {"id": 20, "name": "started"},
+        "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": null, "username": "A.I. level 4", "ai": 4},
+        "compat": {"bot": false, "board": true},
+    }}));
+    frontend.read_until("the second game announced", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameStarted" && reply["game_id"] == "next0001")
+    });
+    lichess.route_raw(AI, 504, "<html>504 Gateway Time-out</html>".into(), &[("content-type", "text/html")]);
+    lichess.release(AI);
+    // The first request's search runs its 5 seconds and finds nothing.
+    let released = Instant::now();
+    while released.elapsed() < Duration::from_secs(7) && !lichess.requests().iter().any(|request| request == ABORT) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!lichess.requests().iter().any(|request| request == ABORT), "{:#?}", lichess.requests());
+    assert_eq!(lichess.requests().iter().filter(|request| *request == AI).count(), 2, "{:#?}", lichess.requests());
 }
 
 /// A game against Stockfish: created from New game, then a takeback goes
