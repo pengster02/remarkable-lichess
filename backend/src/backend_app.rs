@@ -4640,7 +4640,13 @@ impl LichessBackend {
                 .any(|(offer, _, _)| offer.id == request.challenge_id);
             let result = match request.action {
                 ChallengeAction::Accept => {
-                    accept_playable_challenge(&client, &list, &games, &request.challenge_id, &details_cooldown, &export_wait).await
+                    match accept_playable_challenge(&client, &list, &games, &request.challenge_id, &details_cooldown, &export_wait).await {
+                        // The accept may have gone through though its answer
+                        // was lost: a retry would find the challenge gone.
+                        Err(ChallengeResponseError::Request(error)) if outcome_unknown(&error)
+                            && accept_went_through(&client, &list, &request.challenge_id).await => Ok(()),
+                        result => result,
+                    }
                 }
                 ChallengeAction::Decline => {
                     let reason = list.lock().expect("challenge list lock poisoned").decline_reason(&request.challenge_id);
@@ -5704,6 +5710,26 @@ async fn sent_challenge_open(client: &LichessClient, id: &str) -> anyhow::Result
             Ok(if playing.iter().any(|game| game.game_id == id) { SentChallenge::Started } else { SentChallenge::Open })
         }
         Err(error) => Err(error),
+    }
+}
+
+/// How long an accept whose answer was lost waits for its game's
+/// announcement before asking Lichess for the challenge's status.
+const LOST_ACCEPT_WAIT: Duration = Duration::from_secs(5);
+
+/// Whether an accept whose answer was lost started the game: the account
+/// stream announces it (a challenge's game has its id), or Lichess shows
+/// the challenge accepted.
+async fn accept_went_through(client: &LichessClient, list: &std::sync::Mutex<ChallengeList>, id: &str) -> bool {
+    let deadline = crate::boot_clock::now() + LOST_ACCEPT_WAIT;
+    loop {
+        if list.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).announced_games.contains(id) {
+            return true;
+        }
+        if crate::boot_clock::now() >= deadline {
+            return matches!(sent_challenge_open(client, id).await, Ok(SentChallenge::Started));
+        }
+        crate::wake_timer::sleep(Duration::from_millis(200)).await;
     }
 }
 
