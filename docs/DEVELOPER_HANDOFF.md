@@ -2181,6 +2181,24 @@ no QML warning:
   where a takeback switches the clock and restarts its timer, charging
   the thinking time to no one (scalachess `Clock.takeback`). No QML
   warning.
+- Review of a game as Black (`PLAYER_COLOR=black OPPONENT_MOVES=e2e4,g1f3
+  OPPONENT_RESIGNS=3`), opened from the card's Review game: "Win vs Opp
+  (1580)", "Casual Rapid · White resigned", the board turned as on the
+  live board, at the starting position with 1. e4 e5 2. Nf3 Nc6 listed.
+  The last-move button showed "2… Nc6" with b8 and c6 marked, and one
+  step back "2. Nf3" with g1 and f3. No QML warning.
+- The computer as White: Play the computer at level 3 with Black sent the
+  side, and the board opened turned against "Stockfish level 3" with its
+  1. b3 marked and "Your move". Before the player's first move Game
+  actions offered Abort and no takeback, as lila's abortable and
+  takebackable say. After 1… e5 2. Nc3 it offered Take back move and
+  Resign, no Abort and no draw; Take back move went back to 1. b3 at
+  once, as lila's computer takeback does. No QML warning.
+- A correspondence game as Black (`CLOCK=3d PLAYER_COLOR=black`): Home's
+  row read "Opp 1580 · Your move · 2d 23h left" once Opp's 1. b3 came,
+  its thumbnail turned with b3 marked, and the board opened as "Casual
+  Correspondence • 3 days/move", turned, with "2d 23h" on the player's
+  clock. No QML warning.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
