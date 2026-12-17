@@ -7810,9 +7810,12 @@ struct MatchCooldowns {
 /// When this app last hung up a real-time seek of an account's. lila keeps
 /// one Board API seek per account (boardApiConcurrency) and frees it once it
 /// sees the connection close, which can lag the hang-up; a seek posted
-/// meanwhile is refused as if another app's seek were open.
+/// meanwhile is refused as if another app's seek were open. The hang-up is
+/// followed by a cancel, which lila applies to the account's seek whatever
+/// it is: the gate, held while one is on its way, keeps the next seek from
+/// being posted before it and withdrawn by it.
 #[derive(Clone, Default)]
-struct SeekHangUps(Arc<std::sync::Mutex<Option<(String, Instant)>>>);
+struct SeekHangUps(Arc<std::sync::Mutex<Option<(String, Instant)>>>, Arc<tokio::sync::Mutex<()>>);
 
 impl SeekHangUps {
     fn closing_for(&self, account_id: Option<&str>) -> bool {
@@ -7821,22 +7824,48 @@ impl SeekHangUps {
             Some(account.as_str()) == account_id && crate::boot_clock::now().saturating_duration_since(*at) < SEEK_CLOSE_LAG
         })
     }
+
+    /// Waits until no cancel of an earlier seek is on its way.
+    async fn cancels_sent(&self) {
+        drop(self.1.lock().await);
+    }
 }
 
-/// A seek Lichess holds open for this app: dropping it hangs up, which is
-/// recorded unless Lichess ended the seek itself.
+/// A seek Lichess holds open for this app: dropping it hangs up and, unless
+/// Lichess ended the seek itself, is recorded and cancels the seek, which
+/// otherwise a pool could still pair until lila notices the hang-up.
 struct OpenSeek {
     lines: LineStream,
     hang_ups: SeekHangUps,
     account_id: Option<String>,
     ended_by_lichess: bool,
+    client: LichessClient,
 }
 
 impl Drop for OpenSeek {
     fn drop(&mut self) {
-        if let (false, Some(account_id)) = (self.ended_by_lichess, self.account_id.take()) {
+        if self.ended_by_lichess {
+            return;
+        }
+        if let Some(account_id) = self.account_id.take() {
             *self.hang_ups.0.lock().expect("seek hang-up lock poisoned") = Some((account_id, crate::boot_clock::now()));
         }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        // Taken now, so a seek posted next waits for this cancel.
+        let held = self.hang_ups.1.clone().try_lock_owned();
+        let (gate, client) = (self.hang_ups.1.clone(), self.client.clone());
+        // A sign-out revokes the token once the cancel is answered.
+        let out = withdrawal_out();
+        runtime.spawn(async move {
+            let _gate = match held {
+                Ok(held) => held,
+                Err(_) => gate.lock_owned().await,
+            };
+            if let Err(error) = client.cancel_seek().await {
+                log::warn!("could not cancel the seek: {error:#}");
+            }
+            drop(out);
+        });
     }
 }
 
@@ -7916,12 +7945,14 @@ async fn run_match_request(
                 (MatchKind::Seek { rated, rating_range, .. }, Some(days)) => client
                     .create_correspondence_seek(days, *rated, *rating_range, chess960).await
                     .map(|seek_id| Created::CorrespondenceSeek(seek_id, days)),
-                (MatchKind::Seek { rated, color, rating_range }, None) => client
-                    .create_seek(minutes, increment, *rated, color, *rating_range, chess960).await
-                    .map(|lines| Created::Seek(OpenSeek {
-                        lines, hang_ups: cooldowns.seek_hang_ups.clone(), account_id: cooldowns.account_id.clone(),
-                        ended_by_lichess: false,
-                    })),
+                (MatchKind::Seek { rated, color, rating_range }, None) => {
+                    cooldowns.seek_hang_ups.cancels_sent().await;
+                    client.create_seek(minutes, increment, *rated, color, *rating_range, chess960).await
+                        .map(|lines| Created::Seek(OpenSeek {
+                            lines, hang_ups: cooldowns.seek_hang_ups.clone(), account_id: cooldowns.account_id.clone(),
+                            ended_by_lichess: false, client: client.clone(),
+                        }))
+                }
                 (MatchKind::Direct { username, rated, color, fen }, days) => client
                     .create_challenge(username, clock, *rated, color, fen.as_deref(), chess960).await
                     .map(|(game_id, opponent_name, lines)| {

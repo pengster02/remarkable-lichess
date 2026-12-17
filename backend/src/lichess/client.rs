@@ -1342,6 +1342,15 @@ impl LichessClient {
         Ok(response_to_lines(resp))
     }
 
+    /// Withdraws the account's real-time seek at once (lila's
+    /// boardApiHookCancel, by the account's own sri). A hang-up alone shows
+    /// only at lila's next keep-alive write, up to 10 s later, while a pool
+    /// can still pair the seek.
+    pub async fn cancel_seek(&self) -> Result<()> {
+        self.send_with_service_wait("cancel_seek", self.no_redirect_http.delete(format!("{}/api/board/seek", self.base_url)))
+            .await.map(drop)
+    }
+
     /// Confirmed against api-board-seek.yaml: with `days` instead of
     /// `time`/`increment` the seek is not streamed. Lichess answers at once
     /// with the seek's `id`, and the seek stays open until someone joins; the
@@ -3623,6 +3632,20 @@ mod tests {
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let err = client.takeback("g1", true).await.unwrap_err();
         assert!(err.to_string().contains("Takeback not possible"));
+    }
+
+    #[tokio::test]
+    async fn cancel_seek_deletes_the_accounts_seek() {
+        let server = MockServer::start().await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/board/seek"))
+            .and(header("authorization", "Bearer test-token"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = LichessClient::with_base_url("test-token".into(), server.uri());
+        client.cancel_seek().await.unwrap();
     }
 
     #[tokio::test]

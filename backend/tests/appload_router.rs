@@ -2074,21 +2074,38 @@ fn a_seek_is_matched_and_a_cancelled_seek_is_withdrawn() {
     frontend.read_until("the second seek", |replies| {
         replies.iter().any(|reply| reply["type"] == "SeekCreated" && reply["request_id"] == 101)
     });
+    // The hang-up shows at lila only at its next write, while a pool can
+    // still pair the seek: it is cancelled as well.
+    const CANCEL_SEEK: &str = "DELETE /api/board/seek";
+    lichess.route(CANCEL_SEEK, 204, json!({}));
+    lichess.hold_next(CANCEL_SEEK);
     frontend.send(json!({"type": "CancelMatch", "request_id": 101}));
     let deadline = Instant::now() + Duration::from_secs(5);
     while lichess.requests().iter().filter(|request| *request == &format!("CLOSED {SEEK}")).count() < 1 {
         assert!(Instant::now() < deadline, "the cancelled seek was never hung up: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
+    lichess.wait_for_request(CANCEL_SEEK);
     let settle = Instant::now() + Duration::from_millis(300);
     // SeekScreen clears its wait itself; the cancel needs no answer, and no failure follows.
     let replies = frontend.read_until("the cancel to settle", |_| Instant::now() >= settle);
     assert!(!has_type(&replies, "SeekFailed") && !has_type(&replies, "ErrorMsg"), "{replies:#?}");
-    let seeks = lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count();
-    assert_eq!(seeks, 3, "each seek posted once: {:#?}", lichess.requests());
-    // lila frees its one seek per account once it sees the hang-up, which
-    // can lag: a seek posted meanwhile is told so.
-    assert_eq!(refused_seek(&mut frontend, 1011), "Lichess is still closing your last seek. Try again in a few seconds.");
+    let seeks = || lichess.requests().iter().filter(|request| request.starts_with(SEEK)).count();
+    assert_eq!(seeks(), 3, "each seek posted once: {:#?}", lichess.requests());
+    // lila cancels the account's seek whatever it is: the next waits until
+    // the cancel is answered. lila frees its one seek per account once it
+    // sees the hang-up, which can lag: a seek posted then is told so.
+    lichess.end_stream(SEEK, 429, json!({"error": "Please only run 1 request(s) at a time"}));
+    frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 1011}));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(seeks(), 3, "posted before the cancel was answered: {:#?}", lichess.requests());
+    lichess.release(CANCEL_SEEK);
+    let failed = |reply: &Value| reply["type"] == "SeekFailed" && reply["request_id"] == 1011;
+    let replies = frontend.read_until("the refused seek", |replies| replies.iter().any(failed));
+    lichess.stream(SEEK);
+    assert_eq!(replies.into_iter().find(failed).unwrap()["message"], "Lichess is still closing your last seek. Try again in a few seconds.");
+    // The seek Lichess ended itself was not cancelled.
+    assert_eq!(lichess.requests().iter().filter(|request| *request == CANCEL_SEEK).count(), 1, "{:#?}", lichess.requests());
 
     // A correspondence seek is not held open: Lichess answers with its id.
     // A day count Lichess does not offer is refused on the tablet.
