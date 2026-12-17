@@ -69,6 +69,7 @@ fn main() {
             a_seek_slept_on_is_withdrawn_at_the_wake,
             a_challenge_slept_on_is_withdrawn_at_the_wake,
             a_start_in_seconds_reaches_lichess_in_its_own_units,
+            a_chat_limit_holds_the_presets_until_it_runs,
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
             a_move_slept_on_is_settled_at_the_wake,
@@ -2966,6 +2967,42 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let stale = |reply: &Value| [145, 146].contains(&reply["request_id"].as_u64().unwrap_or(0));
     assert!(!replies.iter().chain(&later).any(stale), "{replies:#?} {later:#?}");
     assert_eq!(cloud_reads(), asked + 1, "the queued evaluation is dropped, not sent: {:#?}", lichess.requests());
+}
+
+/// Lichess limits player chat (a 429): the preset is not sent, and the
+/// presets wait out the minute Lichess asks of any rate-limited client
+/// instead of posting into it. The minute is staged as a sleep; after it a
+/// preset posts again.
+#[cfg(feature = "test-endpoint")]
+fn a_chat_limit_holds_the_presets_until_it_runs() {
+    const CHAT: &str = "POST /api/board/game/g1/chat";
+    let (lichess, mut frontend, _board) = signed_in_board("chat-limit", &["e2e4"], human());
+    lichess.route(CHAT, 429, json!({"error": "Too many requests"}));
+    let failed = |text: &'static str| move |reply: &Value| reply["type"] == "ChatFailed" && reply["text"] == text;
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    let replies = frontend.read_until("the limited preset", |replies| replies.iter().any(failed("Good luck")));
+    let limited = replies.into_iter().find(failed("Good luck")).unwrap();
+    assert_eq!(limited["message"], "Lichess is limiting chat. Wait before trying again.", "{limited}");
+    assert!(limited["retry_after_ms"].as_u64().is_some_and(|wait| (59_000..=60_000).contains(&wait)), "{limited}");
+    lichess.route(CHAT, 200, json!({"ok": true}));
+    let posts = || lichess.requests().iter().filter(|request| *request == CHAT).count();
+    // The same preset and another one alike are held on the tablet.
+    for text in ["Good luck", "Have fun!"] {
+        frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": text}));
+        let replies = frontend.read_until("the held preset", |replies| replies.iter().any(failed(text)));
+        let held = replies.into_iter().find(failed(text)).unwrap();
+        assert_eq!(held["message"], "Lichess is limiting chat. Wait before trying again.", "{held}");
+        assert!(held["retry_after_ms"].as_u64().is_some_and(|wait| wait <= 60_000), "{held}");
+    }
+    assert_eq!(posts(), 1, "{:#?}", lichess.requests());
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 61_000}));
+    std::thread::sleep(Duration::from_millis(300));
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    frontend.read_until("the preset after the wait", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChatSent" && reply["text"] == "Good luck")
+    });
+    assert_eq!(posts(), 2, "{:#?}", lichess.requests());
+    drop((frontend, lichess));
 }
 
 /// The social side of a live game: a chat preset goes to Lichess once, any

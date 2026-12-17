@@ -1605,7 +1605,17 @@ pub enum BackendMessage {
     // A SendChat preset Lichess accepted, now or earlier in the game.
     ChatSent { game_id: String, text: String },
     // A SendChat that was refused or failed; the preset can be tried again.
-    ChatFailed { game_id: String, text: String, message: String },
+    ChatFailed {
+        game_id: String,
+        text: String,
+        message: String,
+        // A wait Lichess asked chat to keep (a 429, or a 503 naming one): no
+        // preset posts until it runs. Omitted for any other failure.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_reason: Option<ReadWaitReason>,
+    },
     PlayerStatuses { game_id: String, players: Box<[PlayerStatusSummary]> },
     PendingChallenges {
         challenges: Vec<ChallengeInfo>,
@@ -2767,7 +2777,9 @@ mod tests {
             r#"{"type":"ChatLine","game_id":"g1","username":"MagnusFan","text":"Good luck!"}"#);
         let sent = BackendMessage::ChatSent { game_id: "g1".into(), text: "Hello".into() };
         assert_eq!(serde_json::to_string(&sent).unwrap(), r#"{"type":"ChatSent","game_id":"g1","text":"Hello"}"#);
-        let failed = BackendMessage::ChatFailed { game_id: "g1".into(), text: "Hello".into(), message: "Not sent".into() };
+        let failed = BackendMessage::ChatFailed {
+            game_id: "g1".into(), text: "Hello".into(), message: "Not sent".into(), retry_after_ms: None, wait_reason: None,
+        };
         assert_eq!(serde_json::to_string(&failed).unwrap(),
             r#"{"type":"ChatFailed","game_id":"g1","text":"Hello","message":"Not sent"}"#);
     }
