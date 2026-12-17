@@ -1939,7 +1939,8 @@ It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
 game actions, chat lines, New game's requests, Review's lookups and chat
 reads treated the same way (`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`,
-`LOOKUP_FAILS`, `CHAT_READ_FAILS`;
+`LOOKUP_FAILS`, `CHAT_READ_FAILS`, Home's list, History's reads and game
+exports with `PLAYING_FAILS`, `HISTORY_FAILS` and `EXPORT_FAILS`;
 `gateway` answers 504 as the
 proxy in front of lila does, then carries the request out all the same, and
 a status with seconds, such as `503:5`, names that wait in Retry-After),
@@ -2421,6 +2422,24 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   "Cloud +0.2 · best 1. d4" with its arrow. Reopened, the explorer kept
   the Lichess rated tab and loaded it at once. With `503:8,503:5` the
   retries after the waits loaded both. No QML warning in either run.
+- With `EXPORT_FAILS=503:20,503:20 HISTORY_FAILS=503:20` (maintenance,
+  Retry-After 20 s): after a resignation, Review game on the result card
+  read "Lichess game exports are temporarily unavailable. Try again
+  shortly." in the card's review column over "Retry available shortly",
+  and a second tap sent nothing; once the 20 s had passed the button read
+  "Retry review". History's first read showed "Lichess game history is
+  temporarily unavailable." over "Retry available shortly", then "Retry",
+  which listed the game. Opening it took the second export fault: History
+  said so in its banner with "Game exports available shortly" above the
+  filter, a tap on the row within the wait sent nothing, and the tap after
+  it opened Review. No QML warning.
+- With `PLAYING_FAILS=503:20`, Home's first read of the games in progress
+  after sign-in read "Lichess game-list updates are temporarily
+  unavailable. Retrying automatically." with Retry games and Refresh all
+  of Home held and the header's dot hollow; a tap on Retry games sent
+  nothing. When the 20 s had passed Home read the list again by itself and
+  showed the game on the player's move, with the dot filled. No QML
+  warning.
 - A gateway 504 (backend a8e1bb7; the stand-in's `gateway` fault answers
   504 in HTML and carries the request out a second later): e4 read
   "Checking whether e4 was played…", then showed once the stream had it,

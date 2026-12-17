@@ -176,6 +176,14 @@ Faults, to see how the app takes them:
 - CHAT_READ_FAILS does the same to the first chat reads (GET .../chat),
   the game's or one over's; a "lost" or "gateway" one is a read, so nothing
   follows. Lichess's 429 names no wait, so the app waits its minute.
+- PLAYING_FAILS does the same to the first reads of the account's games in
+  progress (GET /api/account/playing, Home's list); a "lost" or "gateway"
+  one is a read, so nothing follows.
+- HISTORY_FAILS does the same to the first reads of the account's finished
+  games (GET /api/games/user, History's pages), and EXPORT_FAILS to the
+  first game exports (GET /game/export, the game's or one over's, which
+  Review and Save PGN read); a "lost" or "gateway" one is a read, so
+  nothing follows.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -464,6 +472,9 @@ class Game:
         self.create_failures = failures(environ, "CREATE_FAILS")
         self.lookup_failures = failures(environ, "LOOKUP_FAILS")
         self.chat_read_failures = failures(environ, "CHAT_READ_FAILS")
+        self.playing_failures = failures(environ, "PLAYING_FAILS")
+        self.history_failures = failures(environ, "HISTORY_FAILS")
+        self.export_failures = failures(environ, "EXPORT_FAILS")
         cloud = environ.get("CLOUD_EVAL") or "all"
         self.cloud_up_to = None if cloud == "all" else 0 if cloud == "none" else int(cloud)
         self.explorer_empty = environ.get("EXPLORER") == "none"
@@ -1435,7 +1446,10 @@ class Handler(BaseHTTPRequestHandler):
             elif key == f"GET /api/stream/game/{ids[0]}":
                 self.reply_lines([past["public"]])
             elif key == f"GET /game/export/{ids[0]}":
-                self.reply(200, past["export"])
+                if game.export_failures:
+                    self.fail(game.export_failures.pop(0), path, lambda: None)
+                else:
+                    self.reply(200, past["export"])
             elif key == f"POST /api/board/game/{ids[0]}/chat":
                 # Lichess takes chat after the game, as the flood rule lets it.
                 form = urllib.parse.parse_qs(body.decode())
@@ -1468,6 +1482,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if key == "GET /api/account/playing":
             with game.lock:
+                if game.playing_failures:
+                    return self.fail(game.playing_failures.pop(0), path, lambda: None)
                 return self.reply(200, game.playing())
         if key == f"GET {EVENT_STREAM}":
             # As lila's opens, with the challenges waiting for the player.
@@ -1485,9 +1501,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.stream(PUBLIC_STREAM, game.public_game)
         if self.command == "GET" and path.lower() == "/api/games/user/me":
             with game.lock:
+                if game.history_failures:
+                    return self.fail(game.history_failures.pop(0), path, lambda: None)
                 return self.reply_lines(game.history(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)))
         if key == f"GET /game/export/{game.id}":
             with game.lock:
+                if game.export_failures:
+                    return self.fail(game.export_failures.pop(0), path, lambda: None)
                 return self.reply(200, game.export())
         if key in ("GET /api/cloud-eval", "GET /explorer/masters", "GET /explorer/lichess"):
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
