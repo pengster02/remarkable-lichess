@@ -68,6 +68,8 @@ fn main() {
             a_sleep_while_reconnecting_starts_the_backoff_over,
             a_seek_slept_on_is_withdrawn_at_the_wake,
             a_challenge_slept_on_is_withdrawn_at_the_wake,
+            a_start_in_seconds_reaches_lichess_in_its_own_units,
+            a_chat_limit_holds_the_presets_until_it_runs,
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
             a_move_slept_on_is_settled_at_the_wake,
@@ -1019,6 +1021,50 @@ fn a_seek_slept_on_is_withdrawn_at_the_wake() {
     });
     lichess.wait_for_request(CANCEL_SEEK);
     assert!(woke.elapsed() < Duration::from_secs(3), "withdrawn {:?} after the wake", woke.elapsed());
+    drop((frontend, lichess));
+}
+
+/// A Rematch of a 1½-minute game (or a New game with such a start) sends
+/// the start in seconds: a challenge takes it as clock.limit, a seek as a
+/// fraction of a minute (lila ApiConfig.clockLimitSeconds,
+/// HookConfig.validateTime). A start Lichess does not offer is refused on
+/// the tablet.
+#[cfg(feature = "test-endpoint")]
+fn a_start_in_seconds_reaches_lichess_in_its_own_units() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const SEEK: &str = "POST /api/board/seek";
+    let (lichess, mut frontend) = signed_in("start-in-seconds");
+    lichess.stream(FRIEND);
+    lichess.stream(SEEK);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 0, "limit_seconds": 90, "increment": 3,
+        "rated": true, "color": "white", "request_id": 9310,
+    }));
+    lichess.push(FRIEND, json!({"id": "ss000001", "url": "https://lichess.org/ss000001", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["request_id"] == 9310)
+    });
+    let body = lichess.body_of(FRIEND).unwrap_or_default();
+    assert!(body.contains("clock.limit=90&clock.increment=3"), "{body}");
+    frontend.send(json!({"type": "CancelMatch", "request_id": 9310}));
+    frontend.send(json!({
+        "type": "CreateSeek", "limit_seconds": 90, "increment": 10, "rated": false, "color": "random", "request_id": 9311,
+    }));
+    frontend.read_until("the open seek", |replies| {
+        replies.iter().any(|reply| reply["type"] == "SeekCreated" && reply["request_id"] == 9311)
+    });
+    let body = lichess.body_of(SEEK).unwrap_or_default();
+    assert!(body.contains("time=1.5&increment=10"), "{body}");
+    frontend.send(json!({"type": "CancelMatch", "request_id": 9311}));
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "limit_seconds": 20, "increment": 5,
+        "rated": false, "color": "white", "request_id": 9312,
+    }));
+    let refused = |reply: &Value| reply["type"] == "ChallengeCreateFailed" && reply["request_id"] == 9312;
+    let replies = frontend.read_until("the refused start", |replies| replies.iter().any(refused));
+    assert_eq!(replies.into_iter().find(refused).unwrap()["message"], "Choose 15, 30, 45 or 90 seconds, or whole minutes.");
+    assert_eq!(lichess.requests().iter().filter(|request| request.starts_with(FRIEND)).count(), 1,
+        "{:#?}", lichess.requests());
     drop((frontend, lichess));
 }
 
@@ -2921,6 +2967,42 @@ fn a_finished_game_opens_in_review_with_cloud_evaluations() {
     let stale = |reply: &Value| [145, 146].contains(&reply["request_id"].as_u64().unwrap_or(0));
     assert!(!replies.iter().chain(&later).any(stale), "{replies:#?} {later:#?}");
     assert_eq!(cloud_reads(), asked + 1, "the queued evaluation is dropped, not sent: {:#?}", lichess.requests());
+}
+
+/// Lichess limits player chat (a 429): the preset is not sent, and the
+/// presets wait out the minute Lichess asks of any rate-limited client
+/// instead of posting into it. The minute is staged as a sleep; after it a
+/// preset posts again.
+#[cfg(feature = "test-endpoint")]
+fn a_chat_limit_holds_the_presets_until_it_runs() {
+    const CHAT: &str = "POST /api/board/game/g1/chat";
+    let (lichess, mut frontend, _board) = signed_in_board("chat-limit", &["e2e4"], human());
+    lichess.route(CHAT, 429, json!({"error": "Too many requests"}));
+    let failed = |text: &'static str| move |reply: &Value| reply["type"] == "ChatFailed" && reply["text"] == text;
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    let replies = frontend.read_until("the limited preset", |replies| replies.iter().any(failed("Good luck")));
+    let limited = replies.into_iter().find(failed("Good luck")).unwrap();
+    assert_eq!(limited["message"], "Lichess is limiting chat. Wait before trying again.", "{limited}");
+    assert!(limited["retry_after_ms"].as_u64().is_some_and(|wait| (59_000..=60_000).contains(&wait)), "{limited}");
+    lichess.route(CHAT, 200, json!({"ok": true}));
+    let posts = || lichess.requests().iter().filter(|request| *request == CHAT).count();
+    // The same preset and another one alike are held on the tablet.
+    for text in ["Good luck", "Have fun!"] {
+        frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": text}));
+        let replies = frontend.read_until("the held preset", |replies| replies.iter().any(failed(text)));
+        let held = replies.into_iter().find(failed(text)).unwrap();
+        assert_eq!(held["message"], "Lichess is limiting chat. Wait before trying again.", "{held}");
+        assert!(held["retry_after_ms"].as_u64().is_some_and(|wait| wait <= 60_000), "{held}");
+    }
+    assert_eq!(posts(), 1, "{:#?}", lichess.requests());
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 61_000}));
+    std::thread::sleep(Duration::from_millis(300));
+    frontend.send(json!({"type": "SendChat", "game_id": "g1", "text": "Good luck"}));
+    frontend.read_until("the preset after the wait", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChatSent" && reply["text"] == "Good luck")
+    });
+    assert_eq!(posts(), 2, "{:#?}", lichess.requests());
+    drop((frontend, lichess));
 }
 
 /// The social side of a live game: a chat preset goes to Lichess once, any

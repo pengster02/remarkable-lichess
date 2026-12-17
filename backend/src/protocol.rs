@@ -178,6 +178,10 @@ pub enum FrontendMessage {
     CreateSeek {
         #[serde(default)]
         minutes: u32,
+        // A starting time of 15, 30, 45 or 90 s, which `minutes` cannot
+        // name, sent with `minutes` 0; every creation message takes it.
+        #[serde(default)]
+        limit_seconds: Option<u32>,
         #[serde(default)]
         increment: u32,
         #[serde(default)]
@@ -201,6 +205,8 @@ pub enum FrontendMessage {
         #[serde(default)]
         minutes: u32,
         #[serde(default)]
+        limit_seconds: Option<u32>,
+        #[serde(default)]
         increment: u32,
         #[serde(default)]
         days: Option<u32>,
@@ -216,6 +222,8 @@ pub enum FrontendMessage {
         level: u8,
         #[serde(default)]
         minutes: u32,
+        #[serde(default)]
+        limit_seconds: Option<u32>,
         #[serde(default)]
         increment: u32,
         #[serde(default)]
@@ -332,6 +340,8 @@ pub enum FrontendMessage {
     // they open, not the creator (see BackendMessage::OpenChallengeCreated).
     CreateOpenChallenge {
         minutes: u32,
+        #[serde(default)]
+        limit_seconds: Option<u32>,
         increment: u32,
         rated: bool,
         #[serde(default)]
@@ -777,6 +787,10 @@ pub struct RematchTerms {
     // move; never both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
+    // In place of `minutes`, a clock of 15, 30, 45 or 90 s, to send back as
+    // the creation message's `limit_seconds`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit_seconds: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub increment: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1591,7 +1605,17 @@ pub enum BackendMessage {
     // A SendChat preset Lichess accepted, now or earlier in the game.
     ChatSent { game_id: String, text: String },
     // A SendChat that was refused or failed; the preset can be tried again.
-    ChatFailed { game_id: String, text: String, message: String },
+    ChatFailed {
+        game_id: String,
+        text: String,
+        message: String,
+        // A wait Lichess asked chat to keep (a 429, or a 503 naming one): no
+        // preset posts until it runs. Omitted for any other failure.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wait_reason: Option<ReadWaitReason>,
+    },
     PlayerStatuses { game_id: String, players: Box<[PlayerStatusSummary]> },
     PendingChallenges {
         challenges: Vec<ChallengeInfo>,
@@ -2331,7 +2355,7 @@ mod tests {
                 serde_json::from_value::<FrontendMessage>(payload).unwrap(),
                 FrontendMessage::ChallengeAi {
                     level: 3,
-                    minutes: 10,
+                    minutes: 10, limit_seconds: None,
                     increment: 2,
                     days: None,
                     color: color.map(str::to_owned),
@@ -2350,27 +2374,27 @@ mod tests {
         assert_eq!(
             parse(r#"{"type":"CreateSeek","days":3,"rated":true,"request_id":4}"#),
             FrontendMessage::CreateSeek {
-                minutes: 0, increment: 0, days: Some(3), rated: true, color: "random".into(), rating_range: None,
+                minutes: 0, limit_seconds: None, increment: 0, days: Some(3), rated: true, color: "random".into(), rating_range: None,
                 variant: None, request_id: Some(4),
             },
         );
         assert_eq!(
             parse(r#"{"type":"CreateChallenge","username":"friend","days":7,"rated":false,"color":"white","request_id":5}"#),
             FrontendMessage::CreateChallenge {
-                username: "friend".into(), minutes: 0, increment: 0, days: Some(7), rated: false,
+                username: "friend".into(), minutes: 0, limit_seconds: None, increment: 0, days: Some(7), rated: false,
                 color: "white".into(), fen: None, variant: None, request_id: Some(5),
             },
         );
         assert_eq!(
             parse(r#"{"type":"ChallengeAi","level":2,"days":14,"color":"black","request_id":6}"#),
             FrontendMessage::ChallengeAi {
-                level: 2, minutes: 0, increment: 0, days: Some(14), color: Some("black".into()), fen: None, variant: None, request_id: Some(6),
+                level: 2, minutes: 0, limit_seconds: None, increment: 0, days: Some(14), color: Some("black".into()), fen: None, variant: None, request_id: Some(6),
             },
         );
         assert_eq!(
             parse(r#"{"type":"CreateSeek","days":4,"rated":false}"#),
             FrontendMessage::CreateSeek {
-                minutes: 0, increment: 0, days: Some(4), rated: false, color: "random".into(), rating_range: None,
+                minutes: 0, limit_seconds: None, increment: 0, days: Some(4), rated: false, color: "random".into(), rating_range: None,
                 variant: None, request_id: None,
             },
         );
@@ -2378,10 +2402,32 @@ mod tests {
         assert_eq!(
             parse(r#"{"type":"CreateSeek","minutes":10,"increment":5,"rated":false,"color":"black"}"#),
             FrontendMessage::CreateSeek {
-                minutes: 10, increment: 5, days: None, rated: false, color: "black".into(), rating_range: None,
+                minutes: 10, limit_seconds: None, increment: 5, days: None, rated: false, color: "black".into(), rating_range: None,
                 variant: None, request_id: None,
             },
         );
+    }
+
+    // A start of 15, 30, 45 or 90 s comes in seconds; older clients send none.
+    #[test]
+    fn creation_messages_take_a_start_in_seconds() {
+        let parse = |json: serde_json::Value| serde_json::from_value::<FrontendMessage>(json).unwrap();
+        assert_eq!(
+            parse(serde_json::json!({"type": "CreateChallenge", "username": "Friend", "limit_seconds": 90,
+                "increment": 3, "rated": true, "color": "white"})),
+            FrontendMessage::CreateChallenge {
+                username: "Friend".into(), minutes: 0, limit_seconds: Some(90), increment: 3, days: None, rated: true,
+                color: "white".into(), fen: None, variant: None, request_id: None,
+            },
+        );
+        for kind in ["CreateSeek", "ChallengeAi", "CreateOpenChallenge"] {
+            let message = parse(serde_json::json!({"type": kind, "level": 2, "minutes": 0, "limit_seconds": 45,
+                "increment": 10, "rated": false}));
+            assert!(matches!(message,
+                FrontendMessage::CreateSeek { limit_seconds: Some(45), .. }
+                | FrontendMessage::ChallengeAi { limit_seconds: Some(45), .. }
+                | FrontendMessage::CreateOpenChallenge { limit_seconds: Some(45), .. }), "{kind}");
+        }
     }
 
     // A Rematch of a From Position game sends its start; older clients send none.
@@ -2393,14 +2439,14 @@ mod tests {
             parse(serde_json::json!({"type": "CreateChallenge", "username": "Friend", "minutes": 10, "increment": 5,
                 "rated": false, "color": "black", "fen": ODDS, "request_id": 9})),
             FrontendMessage::CreateChallenge {
-                username: "Friend".into(), minutes: 10, increment: 5, days: None, rated: false,
+                username: "Friend".into(), minutes: 10, limit_seconds: None, increment: 5, days: None, rated: false,
                 color: "black".into(), fen: Some(ODDS.into()), variant: None, request_id: Some(9),
             },
         );
         assert_eq!(
             parse(serde_json::json!({"type": "ChallengeAi", "level": 4, "days": 3, "color": "white", "fen": ODDS})),
             FrontendMessage::ChallengeAi {
-                level: 4, minutes: 0, increment: 0, days: Some(3), color: Some("white".into()),
+                level: 4, minutes: 0, limit_seconds: None, increment: 0, days: Some(3), color: Some("white".into()),
                 fen: Some(ODDS.into()), variant: None, request_id: None,
             },
         );
@@ -2416,14 +2462,14 @@ mod tests {
             parse(r#"{"type":"CreateSeek","minutes":10,"increment":0,"rated":true,"color":"random",
                 "rating_range":{"min":1320,"max":1720},"request_id":3}"#).unwrap(),
             FrontendMessage::CreateSeek {
-                minutes: 10, increment: 0, days: None, rated: true, color: "random".into(),
+                minutes: 10, limit_seconds: None, increment: 0, days: None, rated: true, color: "random".into(),
                 rating_range: Some(RatingRange { min: 1320, max: 1720 }), variant: None, request_id: Some(3),
             },
         );
         assert_eq!(
             parse(r#"{"type":"CreateSeek","days":3,"rated":false,"rating_range":{"min":1300,"max":2100}}"#).unwrap(),
             FrontendMessage::CreateSeek {
-                minutes: 0, increment: 0, days: Some(3), rated: false, color: "random".into(),
+                minutes: 0, limit_seconds: None, increment: 0, days: Some(3), rated: false, color: "random".into(),
                 rating_range: Some(RatingRange { min: 1300, max: 2100 }), variant: None, request_id: None,
             },
         );
@@ -2459,7 +2505,7 @@ mod tests {
                 r#"{"type":"CreateOpenChallenge","minutes":10,"increment":0,"rated":false}"#
             )
             .unwrap(),
-            FrontendMessage::CreateOpenChallenge { minutes: 10, increment: 0, rated: false, variant: None, request_id: None }
+            FrontendMessage::CreateOpenChallenge { minutes: 10, limit_seconds: None, increment: 0, rated: false, variant: None, request_id: None }
         );
         let json = serde_json::to_string(&BackendMessage::OpenChallengeCreated {
             game_id: "ovdODEHx".into(),
@@ -2731,7 +2777,9 @@ mod tests {
             r#"{"type":"ChatLine","game_id":"g1","username":"MagnusFan","text":"Good luck!"}"#);
         let sent = BackendMessage::ChatSent { game_id: "g1".into(), text: "Hello".into() };
         assert_eq!(serde_json::to_string(&sent).unwrap(), r#"{"type":"ChatSent","game_id":"g1","text":"Hello"}"#);
-        let failed = BackendMessage::ChatFailed { game_id: "g1".into(), text: "Hello".into(), message: "Not sent".into() };
+        let failed = BackendMessage::ChatFailed {
+            game_id: "g1".into(), text: "Hello".into(), message: "Not sent".into(), retry_after_ms: None, wait_reason: None,
+        };
         assert_eq!(serde_json::to_string(&failed).unwrap(),
             r#"{"type":"ChatFailed","game_id":"g1","text":"Hello","message":"Not sent"}"#);
     }

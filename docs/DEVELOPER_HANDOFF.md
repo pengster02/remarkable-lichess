@@ -194,14 +194,18 @@ ends, as on a real wake. The scenarios:
   challenge list named, once, or again at its next start when refused), a
   refused draw claim (and none offered or posted when the opponent leaves a
   noEarlyDraw game before ply 60, where Lichess takes only the win claim),
-  chat (our own preset echoed by the game stream counts as sent) and a claimed
-  win (sent a second after a countdown of 0, which Lichess rounds down, and a
-  claim refused once the opponent is back), leaving a board (a rested draw
-  offer stays rested on return), switching between two games, a Chess960 game
-  that offers and posts castling as king-takes-rook, even from e1, and whose
-  Rematch is a Chess960 challenge, the refusal of a variant with other rules
-  (Crazyhouse, and Atomic for a new challenge) and a starting position the
-  board cannot replay.
+  chat (our own preset echoed by the game stream counts as sent, and after a
+  429 every preset is held on the tablet for the wait, which the refusal
+  names, then posts again) and a claimed win (sent a second after a countdown
+  of 0, which Lichess rounds down, and a claim refused once the opponent is
+  back), leaving a board (a rested draw offer stays rested on return),
+  switching between two games, a Chess960 game that offers and posts castling
+  as king-takes-rook, even from e1, and whose Rematch is a Chess960 challenge,
+  the refusal of a variant with other rules (Crazyhouse, and Atomic for a new
+  challenge), a starting position the board cannot replay, and a 90-second
+  start (for a 1½-minute game's Rematch) sent as clock.limit=90 to a challenge
+  and as time=1.5 to a seek, while a start Lichess does not offer is refused
+  on the tablet.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a rate-limited move, a
   move whose answer is lost (the next waits for the game stream to show the

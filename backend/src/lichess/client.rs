@@ -102,10 +102,19 @@ pub(crate) const TOO_MANY_DOWNLOADS_RETRY: std::time::Duration = std::time::Dura
 /// api-board-seek.yaml, api-challenge-username.yaml and api-challenge-ai.yaml.
 pub const CORRESPONDENCE_DAYS: [u32; 7] = [1, 2, 3, 5, 7, 10, 14];
 
+/// A seek's `time`, which is in minutes: lila takes ¼, ½, ¾ and 1½ as well
+/// as whole ones (HookConfig.validateTime). Rust writes 1.5 and 0.25 as such
+/// and a whole number without a point, as lila's form reads them.
+fn seek_minutes(limit_seconds: u32) -> String {
+    (f64::from(limit_seconds) / 60.0).to_string()
+}
+
 /// A challenge's time control: a real-time clock, or days per move.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameClock {
-    RealTime { minutes: u32, increment: u32 },
+    // The starting time in seconds: whole minutes, or lila's 15, 30, 45
+    // or 90 s (ApiConfig.clockLimitSeconds).
+    RealTime { limit_seconds: u32, increment: u32 },
     Correspondence { days: u32 },
 }
 
@@ -114,8 +123,8 @@ impl GameClock {
     // Sending both leaves the game's speed to the server's precedence.
     fn challenge_form(self) -> Result<Vec<(&'static str, String)>> {
         Ok(match self {
-            Self::RealTime { minutes, increment } => vec![
-                ("clock.limit", (minutes * 60).to_string()),
+            Self::RealTime { limit_seconds, increment } => vec![
+                ("clock.limit", limit_seconds.to_string()),
                 ("clock.increment", increment.to_string()),
             ],
             Self::Correspondence { days } => vec![("days", checked_correspondence_days(days)?.to_string())],
@@ -1375,7 +1384,7 @@ impl LichessClient {
     /// empty").
     pub async fn create_seek(
         &self,
-        minutes: u32,
+        limit_seconds: u32,
         increment: u32,
         rated: bool,
         color: &str,
@@ -1384,7 +1393,7 @@ impl LichessClient {
     ) -> Result<std::pin::Pin<Box<dyn futures_util::Stream<Item = String> + Send>>> {
         let mut form = vec![
             ("rated", rated.to_string()),
-            ("time", minutes.to_string()),
+            ("time", seek_minutes(limit_seconds)),
             ("increment", increment.to_string()),
         ];
         // Confirmed against api-board-seek.yaml: "Better left empty to automatically
@@ -1520,14 +1529,14 @@ impl LichessClient {
     /// account event stream.
     pub async fn create_open_challenge(
         &self,
-        minutes: u32,
+        limit_seconds: u32,
         increment: u32,
         rated: bool,
         chess960: bool,
     ) -> Result<ChallengeOpenJson> {
         let mut form = vec![
             ("rated", rated.to_string()),
-            ("clock.limit", (minutes * 60).to_string()),
+            ("clock.limit", limit_seconds.to_string()),
             ("clock.increment", increment.to_string()),
         ];
         form.extend(variant_form(chess960));
@@ -1722,10 +1731,10 @@ mod tests {
                     "/api/cloud-eval" => client.get_cloud_evaluation("test").await.unwrap_err(),
                     "/masters" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Masters, "test", &[], false).await.unwrap_err(),
                     "/lichess" => client.get_opening_explorer_at(&client.base_url, OpeningDatabase::Lichess, "test", &[], false).await.unwrap_err(),
-                    "/api/board/seek" => client.create_seek(10, 0, false, "random", None, false).await.err().unwrap(),
-                    "/api/challenge/opponent" => client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random", None, false).await.err().unwrap(),
-                    "/api/challenge/ai" => client.challenge_ai(3, GameClock::RealTime { minutes: 10, increment: 0 }, "random", None, false).await.unwrap_err(),
-                    "/api/challenge/open" => client.create_open_challenge(10, 0, false, false).await.unwrap_err(),
+                    "/api/board/seek" => client.create_seek(600, 0, false, "random", None, false).await.err().unwrap(),
+                    "/api/challenge/opponent" => client.create_challenge("opponent", GameClock::RealTime { limit_seconds: 600, increment: 0 }, false, "random", None, false).await.err().unwrap(),
+                    "/api/challenge/ai" => client.challenge_ai(3, GameClock::RealTime { limit_seconds: 600, increment: 0 }, "random", None, false).await.unwrap_err(),
+                    "/api/challenge/open" => client.create_open_challenge(600, 0, false, false).await.unwrap_err(),
                     "/api/challenge/invite01/accept" => client.accept_challenge("invite01").await.unwrap_err(),
                     "/api/challenge/invite01/decline" => client.decline_challenge("invite01", None).await.unwrap_err(),
                     "/api/round/testgame/add-time/15" => client.add_time("testgame", 15).await.unwrap_err(),
@@ -1769,7 +1778,7 @@ mod tests {
                 "/api/users/status" => client.get_user_statuses(&["test".into()]).await.unwrap_err(),
                 "/api/challenge" => client.get_challenges().await.unwrap_err(),
                 "/api/account/playing" => client.get_playing().await.unwrap_err(),
-                "/api/board/seek" => client.create_seek(10, 0, false, "random", None, false).await.err().unwrap(),
+                "/api/board/seek" => client.create_seek(600, 0, false, "random", None, false).await.err().unwrap(),
                 _ => client.export_game("testgame").await.unwrap_err(),
             };
             assert!(error.to_string().contains("Temporarily offline"));
@@ -2051,7 +2060,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_string("\n\n"))
             .mount(&server).await;
         let client = LichessClient::with_base_url("tok".into(), server.uri());
-        let error = client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random", None, false)
+        let error = client.create_challenge("opponent", GameClock::RealTime { limit_seconds: 600, increment: 0 }, false, "random", None, false)
             .await.err().unwrap();
         assert_eq!(error.to_string(), "Lichess closed the challenge before returning its ID");
     }
@@ -3739,7 +3748,7 @@ mod tests {
         // Deliberately not draining the returned stream here -- the point of this
         // test is just the request shape. Draining/holding-open behavior is covered
         // by `create_seek_keeps_the_stream_open_until_the_server_closes_it` below.
-        let _stream = client.create_seek(10, 0, false, "random", None, false).await.unwrap();
+        let _stream = client.create_seek(600, 0, false, "random", None, false).await.unwrap();
     }
 
     #[tokio::test]
@@ -3763,14 +3772,14 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let open = client.create_seek(10, 0, false, "random", None, false).await.err().unwrap();
+        let open = client.create_seek(600, 0, false, "random", None, false).await.err().unwrap();
         assert!(open.downcast_ref::<HttpResponseError>().is_none(), "{open}");
         assert_eq!(http_retry_after(&open, reqwest::StatusCode::TOO_MANY_REQUESTS), None);
         assert!(lichess_answered(&open));
         assert_eq!(user_facing_reason(&open),
                    "This account already has a seek open, perhaps in another app. Try again once it ends.");
 
-        let limited = client.create_seek(15, 0, false, "random", None, false).await.err().unwrap();
+        let limited = client.create_seek(900, 0, false, "random", None, false).await.err().unwrap();
         assert_eq!(limited.downcast_ref::<HttpResponseError>().map(|error| error.status),
                    Some(reqwest::StatusCode::TOO_MANY_REQUESTS));
         assert_eq!(http_retry_after(&limited, reqwest::StatusCode::TOO_MANY_REQUESTS), Some(Duration::from_secs(90)));
@@ -3782,7 +3791,7 @@ mod tests {
                 .set_body_json(serde_json::json!({"error": "Please only run 1 request(s) at a time"})))
             .mount(&server)
             .await;
-        let challenge = client.create_challenge("friend", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random", None, false)
+        let challenge = client.create_challenge("friend", GameClock::RealTime { limit_seconds: 600, increment: 0 }, false, "random", None, false)
             .await.err().unwrap();
         assert_eq!(challenge.downcast_ref::<HttpResponseError>().map(|error| error.status),
                    Some(reqwest::StatusCode::TOO_MANY_REQUESTS));
@@ -3800,7 +3809,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let _stream = client.create_seek(10, 0, true, "white", None, false).await.unwrap();
+        let _stream = client.create_seek(600, 0, true, "white", None, false).await.unwrap();
     }
 
     #[tokio::test]
@@ -3816,7 +3825,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let _stream = client.create_seek(10, 0, false, "random", None, false).await.unwrap();
+        let _stream = client.create_seek(600, 0, false, "random", None, false).await.unwrap();
 
         let requests = server.received_requests().await.unwrap();
         let body = String::from_utf8(requests[0].body.clone()).unwrap();
@@ -3834,10 +3843,10 @@ mod tests {
         }
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for error in [
-            client.create_seek(10, 0, false, "random", None, false).await.err(),
-            client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 0 }, false, "random", None, false).await.err(),
-            client.challenge_ai(3, GameClock::RealTime { minutes: 10, increment: 0 }, "random", None, false).await.err(),
-            client.create_open_challenge(10, 0, false, false).await.err(),
+            client.create_seek(600, 0, false, "random", None, false).await.err(),
+            client.create_challenge("opponent", GameClock::RealTime { limit_seconds: 600, increment: 0 }, false, "random", None, false).await.err(),
+            client.challenge_ai(3, GameClock::RealTime { limit_seconds: 600, increment: 0 }, "random", None, false).await.err(),
+            client.create_open_challenge(600, 0, false, false).await.err(),
         ] {
             let error = error.expect("a redirected request must fail");
             assert_eq!(error.downcast_ref::<HttpResponseError>().unwrap().status,
@@ -3856,7 +3865,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let (id, name, mut lines) = client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 5 }, false, "random", None, false).await.unwrap();
+        let (id, name, mut lines) = client.create_challenge("opponent", GameClock::RealTime { limit_seconds: 600, increment: 5 }, false, "random", None, false).await.unwrap();
         assert_eq!((id.as_str(), name), ("direct01", None));
         assert_eq!(lines.next().await.as_deref(), Some(r#"{"done":"accepted"}"#));
     }
@@ -3877,7 +3886,7 @@ mod tests {
                 .respond_with(ResponseTemplate::new(200).set_body_string(format!("{{\"id\":\"direct01\",\"destUser\":{dest}}}\n")))
                 .mount(&server)
                 .await;
-            let (id, name, _) = client.create_challenge("friend", GameClock::RealTime { minutes: 10, increment: 0 }, false, "white", None, false).await.unwrap();
+            let (id, name, _) = client.create_challenge("friend", GameClock::RealTime { limit_seconds: 600, increment: 0 }, false, "white", None, false).await.unwrap();
             assert_eq!((id.as_str(), name.as_deref()), ("direct01", expected), "{dest}");
         }
     }
@@ -3887,7 +3896,7 @@ mod tests {
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         for username in ["", "a", "two words", "José", "chess.example", &"a".repeat(31)] {
-            let result = client.create_challenge(username, GameClock::RealTime { minutes: 10, increment: 0 }, false, "white", None, false).await;
+            let result = client.create_challenge(username, GameClock::RealTime { limit_seconds: 600, increment: 0 }, false, "white", None, false).await;
             assert!(result.err().is_some_and(|error| error.to_string().contains("username")), "{username:?}");
         }
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -3911,7 +3920,7 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            let (id, _, _) = client.create_challenge(username, GameClock::RealTime { minutes: 10, increment: 0 }, false, "white", None, false).await.unwrap();
+            let (id, _, _) = client.create_challenge(username, GameClock::RealTime { limit_seconds: 600, increment: 0 }, false, "white", None, false).await.unwrap();
             assert_eq!(id, "direct01");
         }
     }
@@ -3930,7 +3939,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        assert_eq!(client.challenge_ai(3, GameClock::RealTime { minutes: 5, increment: 2 }, "black", None, false).await.unwrap(), "computer");
+        assert_eq!(client.challenge_ai(3, GameClock::RealTime { limit_seconds: 300, increment: 2 }, "black", None, false).await.unwrap(), "computer");
     }
 
     // A Rematch of a From Position game: FromPositionFEN.yaml's `fen`, and no
@@ -3944,7 +3953,7 @@ mod tests {
         let friend = Mock::given(method("POST")).and(path("/api/challenge/Friend"))
             .respond_with(ResponseTemplate::new(200).set_body_string("{\"id\":\"direct01\"}\n"))
             .expect(1).mount_as_scoped(&server).await;
-        let _stream = client.create_challenge("Friend", GameClock::RealTime { minutes: 10, increment: 5 }, false, "black", Some(ODDS), false)
+        let _stream = client.create_challenge("Friend", GameClock::RealTime { limit_seconds: 600, increment: 5 }, false, "black", Some(ODDS), false)
             .await.unwrap();
         assert_eq!(only_request_body(&server).await,
             format!("rated=false&clock.limit=600&clock.increment=5&keepAliveStream=true&color=black&{ODDS_FORM}"));
@@ -3964,7 +3973,7 @@ mod tests {
     async fn chess960_games_are_created_as_chess960() {
         const START_FORM: &str = "fen=bbqnnrkr%2Fpppppppp%2F8%2F8%2F8%2F8%2FPPPPPPPP%2FBBQNNRKR+w+KQkq+-+0+1";
         let start = "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w KQkq - 0 1";
-        let clock = GameClock::RealTime { minutes: 10, increment: 5 };
+        let clock = GameClock::RealTime { limit_seconds: 600, increment: 5 };
         let server = MockServer::start().await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let scoped = |route: &'static str, body: serde_json::Value, stream: bool| {
@@ -3992,7 +4001,7 @@ mod tests {
         drop(mock);
         server.reset().await;
         let mock = scoped("/api/board/seek", serde_json::json!({}), true).mount_as_scoped(&server).await;
-        let _stream = client.create_seek(10, 5, false, "random", None, true).await.unwrap();
+        let _stream = client.create_seek(600, 5, false, "random", None, true).await.unwrap();
         assert_eq!(only_request_body(&server).await, "rated=false&time=10&increment=5&variant=chess960");
         drop(mock);
         server.reset().await;
@@ -4001,7 +4010,7 @@ mod tests {
                 "id": "open0001", "url": "https://lichess.org/open0001",
                 "urlWhite": "https://lichess.org/open0001?color=white", "urlBlack": "https://lichess.org/open0001?color=black",
             }))).expect(1).mount(&server).await;
-        let _ = client.create_open_challenge(10, 5, true, true).await;
+        let _ = client.create_open_challenge(600, 5, true, true).await;
         assert_eq!(only_request_body(&server).await, "rated=true&clock.limit=600&clock.increment=5&variant=chess960");
     }
 
@@ -4020,7 +4029,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let _stream = client.create_challenge("opponent", GameClock::RealTime { minutes: 10, increment: 5 }, false, "random", None, false).await.unwrap();
+        let _stream = client.create_challenge("opponent", GameClock::RealTime { limit_seconds: 600, increment: 5 }, false, "random", None, false).await.unwrap();
     }
 
     #[tokio::test]
@@ -4040,7 +4049,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let mut lines = client.create_seek(10, 0, false, "random", None, false).await.unwrap();
+        let mut lines = client.create_seek(600, 0, false, "random", None, false).await.unwrap();
         let mut count = 0;
         while lines.next().await.is_some() {
             count += 1;
@@ -4066,7 +4075,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let challenge = client.create_open_challenge(10, 5, false, false).await.unwrap();
+        let challenge = client.create_open_challenge(600, 5, false, false).await.unwrap();
         assert_eq!(challenge.id, "ovdODEHx");
         assert_eq!(challenge.url_white, "https://lichess.org/ovdODEHx?color=white");
     }
@@ -4081,7 +4090,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let result = client.create_open_challenge(10, 0, false, false).await;
+        let result = client.create_open_challenge(600, 0, false, false).await;
         assert!(result.is_err());
     }
 
@@ -4095,7 +4104,7 @@ mod tests {
             .await;
 
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let result = client.create_seek(10, 0, false, "random", None, false).await;
+        let result = client.create_seek(600, 0, false, "random", None, false).await;
         assert!(result.is_err());
     }
 
@@ -4107,7 +4116,12 @@ mod tests {
 
     #[test]
     fn challenge_clocks_send_either_a_clock_or_days() {
-        assert_eq!(GameClock::RealTime { minutes: 5, increment: 2 }.challenge_form().unwrap(), vec![
+        for (seconds, time) in [(15, "0.25"), (30, "0.5"), (45, "0.75"), (90, "1.5"), (600, "10"), (10_800, "180")] {
+            assert_eq!(seek_minutes(seconds), time);
+        }
+        assert_eq!(GameClock::RealTime { limit_seconds: 90, increment: 3 }.challenge_form().unwrap()[0],
+                   ("clock.limit", "90".to_owned()));
+        assert_eq!(GameClock::RealTime { limit_seconds: 300, increment: 2 }.challenge_form().unwrap(), vec![
             ("clock.limit", "300".to_string()), ("clock.increment", "2".to_string()),
         ]);
         for days in CORRESPONDENCE_DAYS {
@@ -4241,7 +4255,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200)).expect(1).mount(&server).await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
         let range = RatingRange { min: 1320, max: 1720 };
-        let _stream = client.create_seek(10, 5, true, "white", Some(range), false).await.unwrap();
+        let _stream = client.create_seek(600, 5, true, "white", Some(range), false).await.unwrap();
         assert_eq!(only_request_body(&server).await,
             "rated=true&time=10&increment=5&color=white&ratingRange=1320-1720");
     }
@@ -4268,7 +4282,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": "seek0003"})))
             .expect(1).mount(&server).await;
         let client = LichessClient::with_base_url("test-token".into(), server.uri());
-        let _stream = client.create_seek(10, 0, false, "random", None, false).await.unwrap();
+        let _stream = client.create_seek(600, 0, false, "random", None, false).await.unwrap();
         client.create_correspondence_seek(3, true, None, false).await.unwrap();
         let bodies: Vec<String> = server.received_requests().await.unwrap().iter()
             .map(|request| String::from_utf8(request.body.clone()).unwrap()).collect();
@@ -4290,7 +4304,7 @@ mod tests {
         ] {
             let range = Some(RatingRange { min, max });
             for error in [
-                client.create_seek(10, 0, false, "random", range, false).await.err().unwrap(),
+                client.create_seek(600, 0, false, "random", range, false).await.err().unwrap(),
                 client.create_correspondence_seek(3, false, range, false).await.unwrap_err(),
             ] {
                 assert!(error.to_string().contains(message), "{min}-{max}: {error}");
