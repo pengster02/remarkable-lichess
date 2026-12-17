@@ -63,6 +63,7 @@ fn main() {
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_board_slept_on_is_reopened_at_the_wake,
             an_account_slept_on_catches_up_at_the_wake,
+            a_sleep_while_reconnecting_starts_the_backoff_over,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
             signing_back_in_holds_the_next_move_behind_one_on_its_way,
@@ -886,6 +887,35 @@ fn an_account_slept_on_catches_up_at_the_wake() {
         assert!(Instant::now() < deadline, "the preferences were not read again: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Lichess is out of reach long enough for the account stream's reconnect
+/// delay to grow, then the tablet sleeps in that wait. The try at the wake
+/// fails, as the Wi-Fi is not back yet; the next comes a second later, not
+/// after the grown delay, so events are back moments after the Wi-Fi is.
+#[cfg(feature = "test-endpoint")]
+fn a_sleep_while_reconnecting_starts_the_backoff_over() {
+    const EVENTS: &str = "/api/stream/event";
+    let (lichess, frontend) = signed_in("slept-backoff");
+    let opened = || lichess.requests().iter().filter(|request| **request == format!("GET {EVENTS}")).count();
+    let wait_for = |count: usize, within: Duration| {
+        let deadline = Instant::now() + within;
+        while opened() < count {
+            assert!(Instant::now() < deadline, "try {count} of the event stream did not come: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_for(1, Duration::from_secs(5));
+    // Refused at once each time, after waits of 1, 2 and 4 s: the next is 8 s off.
+    lichess.end_stream(EVENTS, 500, json!({"error": "Internal error"}));
+    wait_for(5, Duration::from_secs(15));
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 60_000}));
+    wait_for(6, Duration::from_secs(3));
+    lichess.stream(EVENTS);
+    let back = Instant::now();
+    wait_for(7, Duration::from_secs(5));
+    assert!(back.elapsed() < Duration::from_millis(2_500), "the backoff went on after the sleep: {:?}", back.elapsed());
+    drop((frontend, lichess));
 }
 
 /// Wi-Fi drops after a move is posted and before Lichess echoes it; the
@@ -2229,6 +2259,21 @@ fn a_rate_limited_move_says_to_wait_and_is_not_retried() {
     assert!(refusals[0].get("held").is_none(), "Lichess refused the first: {}", refusals[0]);
     assert_eq!(refusals[1]["held"], true, "the tablet held the second: {}", refusals[1]);
     assert_eq!(lichess.requests().iter().filter(|request| *request == RESIGN).count(), 1, "{:#?}", lichess.requests());
+
+    // The tablet sleeps through both waits, which count the time asleep:
+    // the move goes at the wake.
+    lichess.route("POST /api/board/game/g1/move/g1f3", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 125_000}));
+    frontend.send(json!({
+        "type": "MakeMove", "from": "g1", "to": "f3", "request_id": 94,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    let answered = |reply: &Value| reply["type"] == "MoveSubmitted" || (reply["type"] == "MoveRejected" && reply["request_id"] == 94);
+    let replies = frontend.read_until("the move after the sleep", |replies| replies.iter().any(answered));
+    let answer = replies.into_iter().find(answered).unwrap();
+    assert_eq!(answer["type"], "MoveSubmitted", "{answer}");
+    lichess.wait_for_request("POST /api/board/game/g1/move/g1f3");
+    assert_eq!(lichess.requests().iter().filter(|request| request.contains("/move/")).count(), 2, "{:#?}", lichess.requests());
 }
 
 /// A real-time seek stays open at Lichess while the tablet waits. One is
