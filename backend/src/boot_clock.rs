@@ -4,8 +4,9 @@
 //! still show the night's time as left. The kernel's uptime counts suspend:
 //! [`now`] adds the time slept since its first reading to `Instant::now()`,
 //! so the difference of two of its instants is the real time gone by.
-//! Waits and timeouts keep `Instant`, which the stream and retry timers use.
-//! Where there is no /proc/uptime it is `Instant::now()`.
+//! Waits and timeouts that should end on waking run on
+//! [`crate::wake_timer`], which counts suspend too. Where there is no
+//! /proc/uptime it is `Instant::now()`.
 //!
 //! Test-endpoint builds can also [`simulate_sleep`]: router scenarios have
 //! no suspend to put the backend through, so the time slept is added here,
