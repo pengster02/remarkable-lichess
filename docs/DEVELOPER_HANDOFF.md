@@ -1943,6 +1943,14 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   same terms back (`clock.limit` 90, increment 3; the stand-in logged
   "90+3"). The stand-in's refusal opened Challenge a friend at Custom
   1.5 + 3, Casual, Black, with its reason under the form.
+- New opponent and a computer Rematch kept such starts too. A 1.5 + 10
+  seek (`CLOCK=90+10`) paired as "Casual Rapid • 90 sec + 10 sec/move";
+  resigned, its result card offered New opponent, which posted the seek
+  again as `time=1.5`, increment 10, and on the refusal opened Quick
+  pairing at Custom 1.5 + 10. A computer game at ½ + 5 (`CLOCK=30+5`,
+  level 3) read "Casual Blitz • 30 sec + 5 sec/move"; its Rematch went as
+  `clock.limit` 30, increment 5, and the refusal opened Play the computer
+  at level 3, ½ + 5, Black.
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.
