@@ -470,28 +470,30 @@ boot clock moves on by the time slept, and every wake-timer wait it covers
 ends, as on a real wake. The scenarios:
 
 - Signing in: a QR sign-in from the phone, a QR code slept on past its five
-  minutes (expired at the wake, and no longer listened for), a pasted token
-  and tokens Lichess refuses or grants to another account, a BOT account (the
-  Board API refuses bots) refused at sign-in, a token Lichess has not
-  confirmed yet, a QR token revoked when it goes unused (one Lichess issues
-  after a cancel included) or is replaced by another sign-in, while a pasted
-  one is left alone (so is one an older build saved over a marked QR token:
-  the mark holds a digest of its token), a QR token whose mark cannot be
-  written neither saved nor left live, a sign-out revoked before the app
-  closes, a token from a QR trade still under way when the app closes revoked,
-  a sign-out during a slow revocation after a reload and another sign-in, a
-  revocation that fails after a reload and another sign-in reported at the
-  next sign-out, a closed account's sign-out not told its token is revoked
-  (Lichess keeps it; only "No such token" counts), settings kept across a
-  restart, a first sign-in starting from the account's Lichess preferences, an
-  outage at start-up, a reload during the sign-in check, a revoked token, a
-  rate-limited sign-in or token check (another account still signs in, a wait
-  that holds one account says so and outlasts another account's, a mistyped
-  token is still refused, and a limit answered after a sign-out or a cancelled
-  sign-in still holds), storage that cannot be read or written (at sign-out
-  too), a copy of a token a crash left mid-save removed at start-up (but not
-  while another backend still holds the settings folder, as its save may be in
-  flight), the emulator's token-only sign-in while Lichess is unreachable.
+  minutes (expired at the wake, and no longer listened for), a move posted
+  just before a sleep (its outcome unknown at the wake, then settled by the
+  board), a pasted token and tokens Lichess refuses or grants to another
+  account, a BOT account (the Board API refuses bots) refused at sign-in, a
+  token Lichess has not confirmed yet, a QR token revoked when it goes unused
+  (one Lichess issues after a cancel included) or is replaced by another
+  sign-in, while a pasted one is left alone (so is one an older build saved
+  over a marked QR token: the mark holds a digest of its token), a QR token
+  whose mark cannot be written neither saved nor left live, a sign-out revoked
+  before the app closes, a token from a QR trade still under way when the app
+  closes revoked, a sign-out during a slow revocation after a reload and
+  another sign-in, a revocation that fails after a reload and another sign-in
+  reported at the next sign-out, a closed account's sign-out not told its
+  token is revoked (Lichess keeps it; only "No such token" counts), settings
+  kept across a restart, a first sign-in starting from the account's Lichess
+  preferences, an outage at start-up, a reload during the sign-in check, a
+  revoked token, a rate-limited sign-in or token check (another account still
+  signs in, a wait that holds one account says so and outlasts another
+  account's, a mistyped token is still refused, and a limit answered after a
+  sign-out or a cancelled sign-in still holds), storage that cannot be read or
+  written (at sign-out too), a copy of a token a crash left mid-save removed
+  at start-up (but not while another backend still holds the settings folder,
+  as its save may be in flight), the emulator's token-only sign-in while
+  Lichess is unreachable.
 - Playing: a game to mate and its rematch, moves refused on the tablet,
   castling, a correspondence promotion and a gift that restarts the opponent's
   day (the board says how long until it is offered, and a board asked for once

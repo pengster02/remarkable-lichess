@@ -70,6 +70,7 @@ fn main() {
             a_challenge_slept_on_is_withdrawn_at_the_wake,
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
+            a_move_slept_on_is_settled_at_the_wake,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
             signing_back_in_holds_the_next_move_behind_one_on_its_way,
@@ -4593,6 +4594,34 @@ fn a_reply_slept_on_mid_body_fails_at_the_wake() {
     let failed = replies.into_iter().find(|reply| reply["type"] == "ChallengesLoadFailed").unwrap();
     let message = failed["message"].as_str().unwrap();
     assert!(message.starts_with("Couldn't load challenges. ") && !message.contains("timed out"), "{failed}");
+}
+
+/// A move is posted, and the tablet sleeps before Lichess answers. At the
+/// wake the move is reported as one whose outcome is unknown, at once and
+/// in plain words, and the board settles it when Lichess shows it played.
+#[cfg(feature = "test-endpoint")]
+fn a_move_slept_on_is_settled_at_the_wake() {
+    const MOVE: &str = "POST /api/board/game/g1/move/e2e4";
+    let (lichess, mut frontend, mut board) = signed_in_board("slept-move", &[], human());
+    lichess.route(MOVE, 200, json!({"ok": true}));
+    lichess.hold(MOVE);
+    frontend.send(json!({
+        "type": "MakeMove", "from": "e2", "to": "e4", "request_id": 1,
+        "expected_game_id": "g1", "expected_position_id": board.position_id,
+    }));
+    lichess.wait_for_request(MOVE);
+    // Past the request's 20 seconds, short of the stream's 30.
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 21_000}));
+    let woke = Instant::now();
+    let answered = |reply: &Value| reply["type"] == "MoveRejected" && reply["request_id"] == 1;
+    let replies = frontend.read_until("the move slept on", |replies| replies.iter().any(answered));
+    assert!(woke.elapsed() < Duration::from_secs(3), "answered {:?} after the wake", woke.elapsed());
+    let lost = replies.into_iter().find(answered).unwrap();
+    assert_eq!((&lost["outcome_unknown"], &lost["reason"]), (&json!(true), &json!("Lichess didn't answer in time. Try again.")), "{lost}");
+    lichess.push(GAME, game_state(&["e2e4"], "started", None));
+    board.read(&mut frontend, "the move Lichess played", 1);
+    assert_eq!(board.sans, ["e4"]);
+    assert_eq!(lichess.requests().iter().filter(|request| *request == MOVE).count(), 1, "{:#?}", lichess.requests());
 }
 
 /// The tablet sleeps on the QR code past its five minutes. At the wake the
