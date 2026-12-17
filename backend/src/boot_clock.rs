@@ -28,6 +28,15 @@ pub fn now() -> Instant {
     let mut clock = CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let (instant, uptime) = clock.sample(read_uptime, Instant::now);
     let reading = clock.reading(instant, uptime);
+    // In this crate's own tests the clock is tokio's, which a paused test
+    // moves by hand: a deadline on it then lands exactly on tokio's timers,
+    // however slow the host, with no uptime noise between two readings. The
+    // uptime arithmetic above still runs here, and has tests of its own.
+    #[cfg(test)]
+    let reading = {
+        let _ = reading;
+        tokio::time::Instant::now().into_std()
+    };
     #[cfg(feature = "test-endpoint")]
     let reading = reading + simulated::slept();
     reading

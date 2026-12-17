@@ -364,9 +364,7 @@ mod tests {
         let started = std::time::Instant::now();
         let deadline = crate::boot_clock::now() + Duration::from_millis(200);
         assert_eq!(timeout_at(deadline, std::future::pending::<()>()).await, Err(TimedOut));
-        // The boot clock reads uptime in hundredths: a deadline on it can
-        // come up to one hundredth early, once.
-        assert!(started.elapsed() >= Duration::from_millis(185), "{:?}", started.elapsed());
+        assert!(started.elapsed() >= Duration::from_millis(200), "{:?}", started.elapsed());
         let deadline = crate::boot_clock::now() + Duration::from_secs(5);
         assert_eq!(timeout_at(deadline, async { 7 }).await, Ok(7));
         // A deadline already gone ends at once, after the future's first try.
