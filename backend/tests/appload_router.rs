@@ -1430,6 +1430,42 @@ fn a_lost_challenge_is_tried_again_once_lichess_is_back() {
     frontend.read_until("the account back", |replies| has_type(replies, "AccountEventsResumed"));
     lichess.wait_for_request(CANCEL);
     assert!(third.elapsed() < Duration::from_secs(7), "withdrawn {:?} after the last try", third.elapsed());
+
+    // Back while an attempt is on its way, with no retry asleep to wake: the
+    // attempt that then fails is made again at once, not after its wait.
+    const SHOW2: &str = "GET /api/challenge/lw000002/show";
+    lichess.route(SHOW2, 502, json!({}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9296,
+    }));
+    lichess.push(FRIEND, json!({"id": "lw000002", "url": "https://lichess.org/lw000002", "status": "created"}));
+    frontend.read_until("the second waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "lw000002")
+    });
+    let reads = || lichess.requests().iter().filter(|request| request.starts_with(SHOW2)).count();
+    lichess.close(FRIEND);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while reads() < 2 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The third, after a 4 s wait, is held on its way.
+    lichess.hold_next(SHOW2);
+    while reads() < 3 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    lichess.close(EVENTS);
+    lichess.push(EVENTS, json!({"type": "notAnEventWeKnow"}));
+    frontend.read_until("the account back again", |replies| has_type(replies, "AccountEventsResumed"));
+    lichess.release(SHOW2);
+    let released = Instant::now();
+    while reads() < 4 {
+        assert!(released.elapsed() < Duration::from_secs(4), "the wake was lost, waited out 8 s: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
     drop((frontend, lichess));
 }
 
@@ -3308,6 +3344,37 @@ fn a_replaced_qr_token_is_revoked_but_not_a_pasted_one() {
     for (name, mark) in [("minted-replaced", digest("lio_old")), ("minted-replaced-earlier", String::new())] {
         let (lichess, mut frontend) = start(name, Some(mark), 500);
         sign_in_again(&lichess, &mut frontend);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while revokes(&lichess) == 0 {
+            assert!(Instant::now() < deadline, "the replaced QR token is revoked: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop((frontend, lichess));
+    }
+
+    // A seek open as the QR token is replaced is cancelled with it before it
+    // is revoked: a cancel after would be refused, and the seek stay open
+    // to pairing until lila noticed the hang-up.
+    {
+        const SEEK: &str = "POST /api/board/seek";
+        const CANCEL_SEEK: &str = "DELETE /api/board/seek";
+        let (lichess, mut frontend) = start("minted-replaced-seeking", Some(digest("lio_old")), 200);
+        frontend.read_until("the saved sign-in", |replies| has_type(replies, "TokenVerified"));
+        lichess.stream(SEEK);
+        lichess.route(CANCEL_SEEK, 204, json!({}));
+        lichess.hold(CANCEL_SEEK);
+        frontend.send(json!({"type": "CreateSeek", "minutes": 10, "increment": 0, "rated": false, "color": "random", "request_id": 771}));
+        frontend.read_until("the open seek", |replies| {
+            replies.iter().any(|reply| reply["type"] == "SeekCreated" && reply["request_id"] == 771)
+        });
+        frontend.send(json!({"type": "SaveToken", "token": "lip_new", "request_id": 772}));
+        frontend.read_until("the new token", |replies| has_type(replies, "SignInReady"));
+        frontend.send(json!({"type": "CompleteSignIn", "request_id": 772}));
+        frontend.read_until("the new sign-in", |replies| has_type(replies, "TokenVerified"));
+        lichess.wait_for_request(CANCEL_SEEK);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(revokes(&lichess), 0, "revoked before the seek was cancelled: {:#?}", lichess.requests());
+        lichess.release(CANCEL_SEEK);
         let deadline = Instant::now() + Duration::from_secs(5);
         while revokes(&lichess) == 0 {
             assert!(Instant::now() < deadline, "the replaced QR token is revoked: {:#?}", lichess.requests());

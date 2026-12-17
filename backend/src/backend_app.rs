@@ -1828,11 +1828,15 @@ fn withdrawal_out() -> WithdrawalOut {
 /// Lost challenges waiting out a retry: each gets one more attempt, counted
 /// as out from the moment it is woken.
 static LOST_CHALLENGE_SLEEPERS: std::sync::Mutex<Vec<oneshot::Sender<WithdrawalOut>>> = std::sync::Mutex::new(Vec::new());
+/// Counts wake_lost_challenges calls: one that came while an attempt was on
+/// its way, with no sleeper to wake, still has the next attempt made at once.
+static LOST_CHALLENGE_WAKES: AtomicUsize = AtomicUsize::new(0);
 
 /// Has every lost challenge waiting out a retry try again now: before a
 /// sign-out revokes the token or the app exits, as the network may be back,
 /// and once the account stream is back after an outage.
 fn wake_lost_challenges() {
+    LOST_CHALLENGE_WAKES.fetch_add(1, Ordering::SeqCst);
     let sleepers = std::mem::take(&mut *LOST_CHALLENGE_SLEEPERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     for sleeper in sleepers {
         // One already awake drops the count it was handed.
@@ -5567,6 +5571,7 @@ async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
         if !still_kept() {
             return false;
         }
+        let wakes_seen = LOST_CHALLENGE_WAKES.load(Ordering::SeqCst);
         let done = {
             // A sign-out revokes the token once an attempt under way is answered.
             let _out = woken.take().unwrap_or_else(withdrawal_out);
@@ -5610,6 +5615,10 @@ async fn withdraw_lost_challenge_until_done(lost: LostChallenge) -> bool {
             let mut sleepers = LOST_CHALLENGE_SLEEPERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             sleepers.retain(|sleeper| !sleeper.is_closed());
             sleepers.push(wake);
+        }
+        // Woken during the attempt, before there was a sleeper to wake.
+        if LOST_CHALLENGE_WAKES.load(Ordering::SeqCst) != wakes_seen {
+            continue;
         }
         tokio::select! {
             () = crate::wake_timer::sleep(wait) => {}
@@ -7909,10 +7918,14 @@ struct OpenSeek {
     account_id: Option<String>,
     ended_by_lichess: bool,
     client: LichessClient,
+    // Counted from creation, as a challenge's withdrawal is, so a sign-out
+    // or switch that drops the seek revokes the token only after its cancel.
+    out: Option<WithdrawalOut>,
 }
 
 impl Drop for OpenSeek {
     fn drop(&mut self) {
+        let out = self.out.take();
         if self.ended_by_lichess {
             return;
         }
@@ -7924,7 +7937,7 @@ impl Drop for OpenSeek {
         let held = self.hang_ups.1.clone().try_lock_owned();
         let (gate, client) = (self.hang_ups.1.clone(), self.client.clone());
         // A sign-out revokes the token once the cancel is answered.
-        let out = withdrawal_out();
+        let out = out.unwrap_or_else(withdrawal_out);
         runtime.spawn(async move {
             let _gate = match held {
                 Ok(held) => held,
@@ -8019,7 +8032,7 @@ async fn run_match_request(
                     client.create_seek(minutes, increment, *rated, color, *rating_range, chess960).await
                         .map(|lines| Created::Seek(OpenSeek {
                             lines, hang_ups: cooldowns.seek_hang_ups.clone(), account_id: cooldowns.account_id.clone(),
-                            ended_by_lichess: false, client: client.clone(),
+                            ended_by_lichess: false, client: client.clone(), out: out.take(),
                         }))
                 }
                 (MatchKind::Direct { username, rated, color, fen }, days) => client
