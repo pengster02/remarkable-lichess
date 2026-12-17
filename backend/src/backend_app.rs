@@ -382,6 +382,9 @@ fn after_stream_lines(shown: &[BoardChatLine], lines: &[BoardChatLine]) -> Optio
 /// Who Lichess's own notices in a game chat are from.
 const LICHESS_CHAT_USER: &str = "lichess";
 
+/// How long the end waits for a mid-game board's read as it opened.
+const CHAT_BEFORE_BOARD_WAIT: Duration = Duration::from_secs(2);
+
 /// How many of the game stream's latest player-room lines are kept to find
 /// where they end in the first chat read.
 const STREAM_CHAT_KEPT: usize = 16;
@@ -2896,12 +2899,13 @@ impl LichessBackend {
         (self.game_action_cooldown, self.chat_cooldown, self.chat_pace) =
             self.account_game_waits.entry(my_id.clone()).or_default().clone();
         self.client = Some(client);
-        self.signed_in.set(Some(my_id.clone()));
-        self.my_id = Some(my_id);
-        self.username = Some(username.clone());
-        self.send(replier, &BackendMessage::TokenVerified {
-            username, request_id: request.request_id,
+        // Switched and announced under one hold of the write lock, so no
+        // reply for this account reaches the screen before its sign-in.
+        self.signed_in.announce(my_id.clone(), replier, &self.write_lock, &BackendMessage::TokenVerified {
+            username: username.clone(), request_id: request.request_id,
         });
+        self.my_id = Some(my_id);
+        self.username = Some(username);
         // An account signing back in finds its own challenge and board
         // action waits again.
         self.send_challenge_wait(replier);
@@ -8314,9 +8318,23 @@ impl SignedInAccount {
         account_id.is_some() && self.0.lock().expect("signed-in account lock poisoned").as_deref() == account_id
     }
 
+    /// Signs `account_id` in and announces it with `msg` under one hold of
+    /// the write lock, so a reply `send_while` lets through for it follows
+    /// the announcement.
+    fn announce(
+        &self, account_id: String, replier: &BackendReplier<LichessBackend>, lock: &Arc<std::sync::Mutex<()>>,
+        msg: &BackendMessage,
+    ) {
+        let json = serde_json::to_string(msg).expect("BackendMessage always serializes");
+        let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.set(Some(account_id));
+        let _ = replier.send_message(MSG_TYPE_BACKEND_TO_FRONTEND, &json);
+    }
+
     /// Sends `msg` only while `account_id` is signed in, decided under the
-    /// write lock: the sign-in or sign-out that replaces it is announced
-    /// after, so the screen files the reply under the account it is for.
+    /// write lock: a sign-in announces itself under that lock as it switches
+    /// (`announce`), and a sign-out switches before it is announced, so the
+    /// screen files the reply under the account it is for.
     fn send_while(
         &self, account_id: Option<&str>, replier: &BackendReplier<LichessBackend>, lock: &Arc<std::sync::Mutex<()>>,
         msg: &BackendMessage,
@@ -9431,7 +9449,10 @@ fn spawn_game_stream(
                                         })
                                 }
                                 GameStreamMessage::Chat(line) => {
-                                    if line.room == ChatRoom::Player {
+                                    // Lichess's notices are no help in finding the
+                                    // stream's lines in a read, and would push the
+                                    // players' own out.
+                                    if line.room == ChatRoom::Player && !line.username.eq_ignore_ascii_case(LICHESS_CHAT_USER) {
                                         if stream_chat.len() >= STREAM_CHAT_KEPT {
                                             stream_chat.remove(0);
                                         }
@@ -9493,9 +9514,12 @@ fn spawn_game_stream(
         drop((clock_probe, player_status_requests));
         let opponent = finished_opponent.and_then(|opponent| Some((opponent.id?, opponent.name)));
         if let Some((opponent_id, opponent_name)) = opponent.filter(|_| watched_live && chat_kind.load(Ordering::Relaxed)) {
-            // The read as the board opened has long answered by the end, or
-            // is given up within the request's own deadline.
-            let before_board = chat_before_board.join_next().await.and_then(Result::ok).flatten();
+            // The read as the board opened has long answered by the end; one
+            // still out is given up (the set aborts it as it drops) rather
+            // than hold the first read after the end.
+            let before_board = crate::wake_timer::timeout(CHAT_BEFORE_BOARD_WAIT, chat_before_board.join_next()).await
+                .ok().flatten().and_then(Result::ok).flatten();
+            drop(chat_before_board);
             let read = AfterGameChatRead {
                 client, game_id, opponent_id, opponent_name, player_id: account.player_id.clone(),
                 presets: account.chat_presets.clone(), credential_rejected: account.credential_rejected.clone(),
