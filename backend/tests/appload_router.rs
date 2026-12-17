@@ -71,6 +71,7 @@ fn main() {
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
             a_move_slept_on_is_settled_at_the_wake,
+            a_challenge_canceled_quietly_is_noticed,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
             signing_back_in_holds_the_next_move_behind_one_on_its_way,
@@ -4624,6 +4625,38 @@ fn a_move_slept_on_is_settled_at_the_wake() {
     assert_eq!(lichess.requests().iter().filter(|request| *request == MOVE).count(), 1, "{:#?}", lichess.requests());
 }
 
+/// Lichess cancels a sent challenge in its store without a word on the
+/// challenge's stream, as a second challenge to the same player from
+/// lichess.org does. Within a minute the tablet reads its status and tells
+/// the player it was canceled, rather than waiting on it for good. (The
+/// minute is staged as a sleep, short of the stream's 75 idle seconds.)
+#[cfg(feature = "test-endpoint")]
+fn a_challenge_canceled_quietly_is_noticed() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const SHOW: &str = "GET /api/challenge/qc000001/show";
+    let (lichess, mut frontend) = signed_in("quiet-cancel");
+    lichess.route(SHOW, 200, json!({"id": "qc000001", "status": "created"}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9299,
+    }));
+    lichess.push(FRIEND, json!({"id": "qc000001", "url": "https://lichess.org/qc000001", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "qc000001")
+    });
+    lichess.route(SHOW, 200, json!({"id": "qc000001", "status": "canceled"}));
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 61_000}));
+    let woke = Instant::now();
+    let resolved = |reply: &Value| reply["type"] == "ChallengeResolved" && reply["game_id"] == "qc000001";
+    let replies = frontend.read_until("the quietly canceled challenge", |replies| replies.iter().any(resolved));
+    assert!(woke.elapsed() < Duration::from_secs(3), "noticed {:?} after the minute", woke.elapsed());
+    let resolution = replies.into_iter().find(resolved).unwrap();
+    assert_eq!(resolution["error"], "The challenge was canceled on Lichess.", "{resolution}");
+    assert!(resolution.get("connection_lost").is_none(), "{resolution}");
+    assert!(!lichess.requests().iter().any(|request| request.ends_with("/cancel")), "nothing to withdraw: {:#?}", lichess.requests());
+}
+
 /// The tablet sleeps on the QR code past its five minutes. At the wake the
 /// sign-in says the code expired, at once rather than five minutes later,
 /// and the tablet stops listening for the phone; nothing is traded.
@@ -6039,7 +6072,9 @@ fn an_invitation_lichess_no_longer_has_leaves_the_list() {
     let unplayable: Vec<&Value> = listed["challenges"].as_array().unwrap().iter().filter(|row| row["board_supported"] == false).collect();
     assert_eq!(unplayable.len(), 2, "{listed}");
 
-    let reads = |lichess: &mock_lichess::MockLichess| lichess.requests().iter().filter(|request| request.starts_with(LIST)).count();
+    // The list alone (its query aside), not one challenge's status.
+    let reads = |lichess: &mock_lichess::MockLichess| lichess.requests().iter()
+        .filter(|request| request.as_str() == LIST || request.starts_with(&format!("{LIST}?"))).count();
     let wait_for_reads = |lichess: &mock_lichess::MockLichess, count: usize| {
         let deadline = Instant::now() + Duration::from_secs(10);
         while reads(lichess) < count {
@@ -6123,6 +6158,22 @@ fn an_invitation_lichess_no_longer_has_leaves_the_list() {
     assert_eq!(reads(&lichess), before + 1, "{:#?}", lichess.requests());
     let listed = replies.iter().find(|reply| reply["type"] == "PendingChallenges").unwrap();
     assert_eq!(ids(listed), Some(vec![]), "a read that still lists it leaves it off: {listed}");
+
+    // Lichess answers alike for one accepted on the phone before the account
+    // stream says so: its status shows that, and the player is told the game
+    // is on rather than that it was declined.
+    lichess.route(LIST, 200, json!({"in": [invitation("phone001", standard, "rapid", 600)], "out": []}));
+    frontend.send(json!({"type": "RequestChallenges"}));
+    frontend.read_until("the invitation taken on the phone", |replies| {
+        replies.iter().any(|reply| reply["type"] == "PendingChallenges" && ids(reply) == Some(vec!["phone001".to_owned()]))
+    });
+    lichess.route("POST /api/challenge/phone001/decline", 404, json!({"error": "Not found"}));
+    lichess.route("GET /api/challenge/phone001/show", 200, json!({"id": "phone001", "status": "accepted"}));
+    frontend.send(json!({"type": "DeclineChallenge", "id": "phone001", "request_id": 766}));
+    let replies = frontend.read_until("the decline of an accepted invitation", |replies| answered(replies, 766));
+    let refused = replies.iter().find(|reply| reply["request_id"] == 766).unwrap();
+    assert_eq!(refused["type"], "ChallengeActionFailed", "{refused}");
+    assert_eq!(refused["message"], "This challenge was accepted, and its game has started.", "{refused}");
     drop((frontend, lichess));
 }
 

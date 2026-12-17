@@ -561,7 +561,9 @@ ends, as on a real wake. The scenarios:
   Lichess first when the tablet never saw that game paired, while a stored
   rematch challenge, which Lichess joins as a friend game, plays at Blitz),
   rating changes after a rated finish, an invitation Lichess no longer has
-  (accepting fails, declining succeeds), invitations checked before accepting
+  (accepting fails, declining succeeds, unless it was accepted on the phone,
+  which is said), a sent challenge Lichess cancels without a word on its
+  stream (noticed within a minute), invitations checked before accepting
   (terms gone, unreadable or too vague included, and a limit on reading them
   that leaves declining open), declines that say why in both directions, a
   real-time challenge the player stops waiting for withdrawn (tried again, and
