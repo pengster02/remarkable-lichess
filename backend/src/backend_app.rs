@@ -4284,12 +4284,25 @@ impl LichessBackend {
             // preference:read) keeps casual games only, and the tablet's
             // own settings.
             let preferences = async {
-                let prefs = match client.get_account_preferences().await {
-                    Ok(Some(prefs)) => prefs,
-                    Ok(None) => return,
-                    Err(error) => {
-                        log::info!("Lichess preferences unavailable: {error}");
-                        return;
+                // Read again until Lichess answers: without the takeback
+                // preference a rated board offers no takeback for the whole
+                // sign-in, and a first sign-in would seed no settings.
+                let mut wait = PREFERENCES_RETRY;
+                let prefs = loop {
+                    match client.get_account_preferences().await {
+                        Ok(Some(prefs)) => break prefs,
+                        Ok(None) => return,
+                        // Refused, or not there: asking again changes nothing.
+                        Err(error) if is_auth_rejection(&error) || lichess_not_found(&error) || lichess_bad_request(&error) => {
+                            log::info!("Lichess preferences unavailable: {error}");
+                            return;
+                        }
+                        Err(error) => {
+                            log::info!("Lichess preferences unavailable, reading again: {error}");
+                            let asked = RetryWait::after_error(&error).map_or(Duration::ZERO, |retry| retry.duration);
+                            crate::wake_timer::sleep(wait.max(asked)).await;
+                            wait = (wait * 2).min(PREFERENCES_RETRY_MAX);
+                        }
                     }
                 };
                 if let Some(value) = prefs.takeback.filter(|value| (1..=3).contains(value)) {
@@ -5458,6 +5471,11 @@ struct LostChallenge {
     // When it was lost, on the boot clock.
     lost_at: Instant,
 }
+
+/// The first wait before reading the account's preferences again after a
+/// failed read, doubled each time up to the last.
+const PREFERENCES_RETRY: Duration = Duration::from_secs(2);
+const PREFERENCES_RETRY_MAX: Duration = Duration::from_secs(5 * 60);
 
 /// The first wait before trying again to withdraw a lost challenge, doubled
 /// each time up to the last.

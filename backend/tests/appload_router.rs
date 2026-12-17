@@ -5274,6 +5274,30 @@ fn rated_takebacks_follow_the_account_preference() {
     });
     assert!(replies.iter().any(at), "{replies:#?}");
     drop((frontend, lichess));
+
+    // A read that fails is made again, and the open board then takes the
+    // preference: one failure would otherwise cost the whole sign-in.
+    let (lichess, mut frontend) = signed_in_with("rated-takeback-retried", |lichess| {
+        lichess.route(PREFERENCES, 500, json!({"error": "Internal error"}));
+    });
+    lichess.wait_for_request(PREFERENCES);
+    lichess.stream(RATED);
+    frontend.send(json!({"type": "ResumeGame", "game_id": "rt000001"}));
+    let mut full = game_full(&["e2e4", "e7e5"], human());
+    full["id"] = json!("rt000001");
+    full["rated"] = json!(true);
+    lichess.push(RATED, full);
+    let replies = frontend.read_until("the rated board, preferences failed", |replies| replies.iter().any(at));
+    let board = replies.iter().rfind(|reply| at(reply)).unwrap();
+    assert_eq!(board["can_offer_takeback"], false, "{board}");
+    lichess.route(PREFERENCES, 200, json!({"prefs": {"takeback": 3, "moretime": 2}, "language": "en-GB"}));
+    frontend.read_until("the preference read again", |replies| {
+        replies.iter().any(|reply| at(reply) && reply["can_offer_takeback"] == true)
+    });
+    let reads = lichess.requests().iter().filter(|request| request.as_str() == PREFERENCES).count();
+    // Two, unless the board took over the 2 s first wait to open.
+    assert!((2..=3).contains(&reads), "{:#?}", lichess.requests());
+    drop((frontend, lichess));
 }
 
 /// An opponent's Rematch reaches the tablet only as an account-stream
