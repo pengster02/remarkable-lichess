@@ -68,6 +68,7 @@ fn main() {
             signing_out_withdraws_a_challenge_lichess_creates_meanwhile,
             home_lists_and_withdraws_challenges_the_account_sent,
             a_token_without_challenge_read_still_withdraws_a_lost_challenge,
+            a_lost_challenge_is_tried_again_once_lichess_is_back,
             a_lost_challenge_is_withdrawn_after_a_restart,
             a_lost_challenge_is_tried_again_at_a_switch_and_its_old_list_stays_put,
             a_full_playing_list_says_more_games_are_on_lichess,
@@ -1370,6 +1371,64 @@ fn a_token_without_challenge_read_still_withdraws_a_lost_challenge() {
     }
     std::thread::sleep(Duration::from_millis(300));
     assert!(!lichess.requests().iter().any(|request| request == CANCEL3), "{:#?}", lichess.requests());
+
+    // A correspondence challenge whose connection drops stays open, and
+    // Home, which cannot list it, is not where to withdraw it.
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 0, "increment": 0, "days": 3,
+        "rated": false, "color": "white", "request_id": 9293,
+    }));
+    lichess.push(FRIEND, json!({"id": "nr000004", "url": "https://lichess.org/nr000004", "status": "created"}));
+    frontend.read_until("the correspondence challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "nr000004")
+    });
+    lichess.close(FRIEND);
+    let replies = frontend.read_until("the lost correspondence challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "nr000004")
+    });
+    let lost = replies.iter().find(|reply| reply["type"] == "ChallengeResolved" && reply["game_id"] == "nr000004").unwrap();
+    assert_eq!((&lost["connection_lost"], &lost["error"]), (&json!(true),
+        &json!("Lost the connection. The challenge stays open on lichess.org, where you can withdraw it.")), "{lost}");
+}
+
+/// A lost challenge's withdrawal backs off while Lichess is out of reach,
+/// but tries again as soon as the account stream is back.
+#[cfg(feature = "test-endpoint")]
+fn a_lost_challenge_is_tried_again_once_lichess_is_back() {
+    const FRIEND: &str = "POST /api/challenge/friend";
+    const EVENTS: &str = "/api/stream/event";
+    const SHOW: &str = "GET /api/challenge/lw000001/show";
+    const CANCEL: &str = "POST /api/challenge/lw000001/cancel";
+    let (lichess, mut frontend) = signed_in("lost-challenge-wake");
+    lichess.route(SHOW, 502, json!({}));
+    lichess.stream(FRIEND);
+    frontend.send(json!({
+        "type": "CreateChallenge", "username": "friend", "minutes": 5, "increment": 3,
+        "rated": false, "color": "white", "request_id": 9295,
+    }));
+    lichess.push(FRIEND, json!({"id": "lw000001", "url": "https://lichess.org/lw000001", "status": "created"}));
+    frontend.read_until("the waiting challenge", |replies| {
+        replies.iter().any(|reply| reply["type"] == "ChallengeCreated" && reply["game_id"] == "lw000001")
+    });
+    lichess.close(FRIEND);
+    // Tried at once, then after 2 and 4 seconds: the next waits 8.
+    let reads = || lichess.requests().iter().filter(|request| request.starts_with(SHOW)).count();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while reads() < 3 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let third = Instant::now();
+    lichess.route(SHOW, 200, json!({"id": "lw000001", "status": "offline"}));
+    lichess.route(CANCEL, 200, json!({"ok": true}));
+    // The account stream drops and comes back.
+    lichess.close(EVENTS);
+    lichess.push(EVENTS, json!({"type": "notAnEventWeKnow"}));
+    frontend.read_until("the account back", |replies| has_type(replies, "AccountEventsResumed"));
+    lichess.wait_for_request(CANCEL);
+    assert!(third.elapsed() < Duration::from_secs(7), "withdrawn {:?} after the last try", third.elapsed());
+    drop((frontend, lichess));
 }
 
 /// A real-time challenge whose connection drops stays acceptable on Lichess

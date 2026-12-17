@@ -438,9 +438,13 @@ fn declined_message(username: &str, reason: Option<String>) -> String {
 // Lichess keeps a correspondence challenge open without the stream, and
 // lists it on Home; a real-time one goes offline soon after its stream
 // closes, still acceptable, so the tablet withdraws it (withdraw_lost_challenge).
-fn challenge_connection_lost_message(correspondence: bool) -> &'static str {
-    if correspondence {
+/// `listed`: Home can list the challenge, which a token without
+/// challenge:read cannot read.
+fn challenge_connection_lost_message(correspondence: bool, listed: bool) -> &'static str {
+    if correspondence && listed {
         "Lost the connection. The challenge stays open on Lichess; Home lists it, where you can withdraw it."
+    } else if correspondence {
+        "Lost the connection. The challenge stays open on lichess.org, where you can withdraw it."
     } else {
         "Lost the challenge connection. It is withdrawn once Lichess can be reached, unless the game started."
     }
@@ -1814,8 +1818,9 @@ fn withdrawal_out() -> WithdrawalOut {
 /// as out from the moment it is woken.
 static LOST_CHALLENGE_SLEEPERS: std::sync::Mutex<Vec<oneshot::Sender<WithdrawalOut>>> = std::sync::Mutex::new(Vec::new());
 
-/// Has every lost challenge waiting out a retry try again now, before a
-/// sign-out revokes the token or the app exits: the network may be back.
+/// Has every lost challenge waiting out a retry try again now: before a
+/// sign-out revokes the token or the app exits, as the network may be back,
+/// and once the account stream is back after an outage.
 fn wake_lost_challenges() {
     let sleepers = std::mem::take(&mut *LOST_CHALLENGE_SLEEPERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     for sleeper in sleepers {
@@ -4939,6 +4944,9 @@ async fn read_account_events(
                 if reconnecting {
                     reconnecting = false;
                     send_locked(replier, write_lock, &BackendMessage::AccountEventsResumed);
+                    // Lichess is reachable again: a lost challenge's
+                    // withdrawal need not wait out its backoff.
+                    wake_lost_challenges();
                     // Home-only refresh misses other screens. Fetching here would stall game events.
                     let _ = refresh_challenges.try_send(());
                 }
@@ -6310,12 +6318,14 @@ mod challenge_decline_tests {
         assert_eq!(started.elapsed(), Duration::from_secs(1), "the wait is bounded");
         assert_eq!(declined_message("Friend", None), "Friend declined the challenge.");
         assert_eq!(declined_message("Friend", Some("Later, please.".into())), "Declined: \u{201c}Later, please.\u{201d}");
-        assert!(challenge_connection_lost_message(true).contains("stays open"));
-        assert!(challenge_connection_lost_message(false).starts_with("Lost the challenge connection."));
+        assert!(challenge_connection_lost_message(true, true).contains("Home lists it"));
+        assert!(!challenge_connection_lost_message(true, false).contains("Home"), "no list to point at");
+        assert!(challenge_connection_lost_message(false, true).starts_with("Lost the challenge connection."));
+        assert_eq!(challenge_connection_lost_message(false, false), challenge_connection_lost_message(false, true));
         // New game shows it as a three-line error: about 100 characters fit
         // in its narrowest column (715 px, the Paper Pro Move in landscape).
-        for correspondence in [false, true] {
-            assert!(challenge_connection_lost_message(correspondence).chars().count() <= 100, "{correspondence}");
+        for (correspondence, listed) in [(false, true), (true, true), (true, false)] {
+            assert!(challenge_connection_lost_message(correspondence, listed).chars().count() <= 100, "{correspondence} {listed}");
         }
     }
 
@@ -7977,7 +7987,12 @@ async fn run_match_request(
                     Some(declines) if declines.withdrawn_here(&game_id) => "You withdrew the challenge.",
                     _ => "The challenge was canceled on Lichess.",
                 }.into()),
-                None => Some(challenge_connection_lost_message(request.days.is_some()).into()),
+                None => {
+                    let listed = !challenge_list.as_ref().is_some_and(|list| {
+                        list.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).read_denied
+                    });
+                    Some(challenge_connection_lost_message(request.days.is_some(), listed).into())
+                }
             };
             if resolution.is_none() && request.days.is_none() && challenge_list.is_some() {
                 let row = lost_challenge_row(&request.kind, request.minutes, request.increment, request.chess960(),

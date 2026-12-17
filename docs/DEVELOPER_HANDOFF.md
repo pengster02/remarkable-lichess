@@ -231,10 +231,12 @@ lichess.org and its opening explorer:
   Lichess can be reached, also when Home listed it before the drop (the
   account stream announces the challenger's own challenge) and with a token
   that cannot read challenges (the games in progress then show whether it was
-  accepted), and after the app is closed and started again within those three
-  hours (kept in the config folder's lost-challenges.json for the account's
-  next sign-in, also after a refused token, and tried once more before a
-  sign-out or switch revokes the token or the app exits, while an earlier
+  accepted, and New game points a correspondence one lost with such a token at
+  lichess.org rather than Home), and after the app is closed and started again
+  within those three hours (kept in the config folder's lost-challenges.json
+  for the account's next sign-in, also after a refused token, and tried once
+  more before a sign-out or switch revokes the token or the app exits, or as
+  soon as the account stream is back after an outage, while an earlier
   sign-in's withdrawal finishing later shows Home nothing), unless the friend
   has accepted it, one Lichess no longer has counts as withdrawn, one whose
   game has started is left to it, since a cancel would abort that game, even
