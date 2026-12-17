@@ -502,7 +502,8 @@ ends, as on a real wake. The scenarios:
   by a second game, and a game found once the request is left aborted, and a
   lost correspondence seek is not posted again; a move and a takeback never
   post together, and a move waits until the board shows an answered takeback,
-  or one whose answer was lost), draw offers, takebacks that follow the
+  or one whose answer was lost), draw offers (one made after a move whose own
+  game-stream line Lichess dropped still shows), takebacks that follow the
   account's preference (read again after a failed read, at once if the account
   stream comes back meanwhile, so one failure does not cost a rated board its
   takebacks for the whole sign-in, and whenever the account stream is back
@@ -532,9 +533,9 @@ ends, as on a real wake. The scenarios:
   e1, and whose Rematch is a Chess960 challenge, the refusal of a variant with
   other rules (Crazyhouse, and Atomic for a new challenge), a starting
   position the board cannot replay, and a 90-second start (as a 1.5-minute
-  game's Rematch carries it) sent as clock.limit=90 to a challenge and as
-  time=1.5 to a seek, while a start Lichess does not offer is refused on the
-  tablet.
+  game's Rematch carries it, and whose board reads 1.5 min as Lichess writes
+  it) sent as clock.limit=90 to a challenge and as time=1.5 to a seek, while a
+  start Lichess does not offer is refused on the tablet.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a chat limit that stays
   with the account it held, a sixth chat line within 10 s (held as a limit, as
