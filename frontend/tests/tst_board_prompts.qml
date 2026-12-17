@@ -465,6 +465,54 @@ TestCase {
         compare(control.armLevel, 0)
     }
 
+    // lila's claimDraw needs a drawable game, which a noEarlyDraw game is not
+    // before ply 60, while the win claim stands. The backend says which in
+    // draw_claimable, on BoardState's departure and on OpponentGone alike;
+    // a notice without it offers both claims.
+    function test_aDepartureWithoutADrawableGameOffersOnlyTheWinClaim() {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.opponent_departure = {claim_win_in_seconds: 0, draw_claimable: false}
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        var victory = findChild(board, "claimVictoryButton")
+        var control = findChild(board, "claimDrawAction")
+        verify(victory.visible)
+        verify(victory.enabled)
+        verify(!control.visible)
+        compare(board.gameActionsLabel(), "Claim victory")
+
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true,
+                        claim_win_in_seconds: 0, draw_claimable: false})
+        verify(victory.enabled)
+        verify(!control.visible)
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true,
+                        claim_win_in_seconds: 0, draw_claimable: true})
+        verify(control.visible)
+        var button = findChild(control, "confirmActionPrimary")
+        button.clicked()
+        compare(button.text, "Confirm draw claim")
+        // A takeback below ply 60 makes the game undrawable again: the armed
+        // claim goes, and a confirmation already on its way sends nothing.
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true,
+                        claim_win_in_seconds: 0, draw_claimable: false})
+        verify(!control.visible)
+        var sent = endpoint.sentMessages.length
+        control.confirmed()
+        compare(endpoint.sentMessages.length, sent)
+        verify(board.pendingActionRequest === null)
+
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true,
+                        claim_win_in_seconds: 0})
+        verify(control.visible)
+        snapshot.opponent_departure = {claim_win_in_seconds: 0}
+        endpoint.reply(snapshot)
+        verify(control.visible)
+        snapshot.opponent_departure = {claim_win_in_seconds: 0, draw_claimable: false}
+        endpoint.reply(snapshot)
+        verify(!control.visible)
+        verify(victory.enabled)
+    }
+
     function test_threefoldClaimRelabelsTheSameDrawRequest() {
         var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         snapshot.position_id = 42

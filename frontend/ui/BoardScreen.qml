@@ -286,6 +286,11 @@ Rectangle {
     readonly property var claimWinInSeconds: boardScreen.opponentGone
         ? boardScreen.opponentDeparture.claim_win_in_seconds : null
     readonly property bool canClaimDeparture: boardScreen.claimWinInSeconds === 0
+    // lila takes a draw claim only in a drawable game, which a noEarlyDraw
+    // game is not before ply 60; the win claim has no such rule. A notice
+    // without draw_claimable allows both.
+    readonly property bool canClaimDepartureDraw: boardScreen.canClaimDeparture &&
+        boardScreen.opponentDeparture.draw_claimable !== false
     // User-controlled override, independent of yourColor -- XORed with the
     // yourColor-based orientation below, same as every reference client's
     // "flip board" action.
@@ -3169,9 +3174,9 @@ Rectangle {
             busy: boardScreen.pendingGameAction === "ClaimDraw"
             critical: true
             enabled: !boardScreen.gameActionCoolingDown
-            visible: boardScreen.canClaimDeparture
+            visible: boardScreen.canClaimDepartureDraw
             onConfirmed: {
-                if (boardScreen.canClaimDeparture)
+                if (boardScreen.canClaimDepartureDraw)
                     boardScreen.requestGameAction({type: "ClaimDraw"}, "ClaimDraw")
             }
         }
@@ -4682,7 +4687,7 @@ Rectangle {
         } else if (msg.type === "OpponentGone") {
             if (msg.game_id !== boardScreen.gameId || !boardScreen.gameplayAvailable) return
             boardScreen.opponentDeparture = msg.gone
-                ? {claim_win_in_seconds: msg.claim_win_in_seconds}
+                ? {claim_win_in_seconds: msg.claim_win_in_seconds, draw_claimable: msg.draw_claimable !== false}
                 : null
         } else if (msg.type === "GameMovesFailed") {
             boardScreen.reviewOpenError = msg.message || "Could not open this game for review."
