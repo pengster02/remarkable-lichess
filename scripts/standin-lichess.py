@@ -151,7 +151,9 @@ Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
   player's first legal moves, one entry each. An HTTP status answers the move
   with that status and plays none of it; Lichess answers 429 when it limits
-  a client. "drop" hangs up on the move unanswered and does not play it;
+  a client, naming no wait. A status with seconds (such as "503:5") names
+  that wait in Retry-After as well, as a server down for maintenance may.
+  "drop" hangs up on the move unanswered and does not play it;
   "lost" hangs up on it too, then plays it a second later, as when the
   answer is lost on the way back. Either way the app cannot tell from the
   answer whether the move was played. "gateway" answers 504 in HTML, as the
@@ -263,15 +265,31 @@ def env_float(name, default):
     return float(os.environ.get(name) or default)
 
 
+class Status(int):
+    """An HTTP status a fault answers with, and the wait its Retry-After
+    names (seconds), if any."""
+    def __new__(cls, code, retry_after=None):
+        status = super().__new__(cls, code)
+        status.retry_after = retry_after
+        return status
+
+
 def failures(environ, name):
-    """Reads a MOVE_FAILS-style list: HTTP statuses, drop, lost or gateway."""
+    """Reads a MOVE_FAILS-style list: HTTP statuses (each with the seconds its
+    Retry-After names, as 503:5, or none), drop, lost or gateway."""
     found = []
     for failure in (environ.get(name) or "").split(","):
         failure = failure.strip()
-        if failure:
-            if failure not in ("drop", "lost", "gateway") and not failure.isdigit():
-                raise ValueError(f"{name}: {failure} is neither a status nor drop, lost or gateway")
-            found.append(int(failure) if failure.isdigit() else failure)
+        if not failure:
+            continue
+        if failure in ("drop", "lost", "gateway"):
+            found.append(failure)
+            continue
+        code, _, wait = failure.partition(":")
+        if not code.isdigit() or (wait and not wait.isdigit()):
+            raise ValueError(f"{name}: {failure} is neither a status (with seconds to wait, or none) "
+                             "nor drop, lost or gateway")
+        found.append(Status(int(code), int(wait) if wait else None))
     return found
 
 
@@ -1127,9 +1145,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(f"{self.command} {self.path}", flush=True)
 
-    def reply(self, status, body):
+    def reply(self, status, body, headers=()):
         data = json.dumps(body).encode()
         self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -1174,8 +1194,10 @@ class Handler(BaseHTTPRequestHandler):
             print(f"{what} answered 504 by the gateway, carried out later", flush=True)
             threading.Timer(LOST_AFTER, late).start()
             return self.gateway_timeout()
-        print(f"{what} answered {failure}", flush=True)
-        return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"})
+        wait = getattr(failure, "retry_after", None)
+        print(f"{what} answered {failure}" + (f", retry after {wait} s" if wait is not None else ""), flush=True)
+        return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"},
+                          [("retry-after", str(wait))] if wait is not None else ())
 
     def stream(self, path, first=None):
         """Streams PATH's lines, FIRST (or what it returns) first. The

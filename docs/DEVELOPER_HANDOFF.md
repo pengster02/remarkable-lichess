@@ -1941,7 +1941,8 @@ game actions, chat lines, New game's requests, Review's lookups and chat
 reads treated the same way (`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`,
 `LOOKUP_FAILS`, `CHAT_READ_FAILS`;
 `gateway` answers 504 as the
-proxy in front of lila does, then carries the request out all the same),
+proxy in front of lila does, then carries the request out all the same, and
+a status with seconds, such as `503:5`, names that wait in Retry-After),
 and a board stream cut
 once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
@@ -2146,7 +2147,9 @@ no QML warning:
   is offered mid-game, had its read limited as it opened after a restart.
   Reopened from Home twice within the wait, it opened its stream each time
   and read no chat; reopened after the wait, it read the chat again. No QML
-  warning in any run.
+  warning in any run. With `CHAT_READ_FAILS=503:5`, a maintenance answer
+  naming a 5 s wait, the read after the end's 503 came 5.0 s later rather
+  than at the usual 3 s, and the card read "Opp: gg" from it.
 - With backend 00e13fa, which waits for the reads to stop when the board
   is left, Home tapped on the card during the reads showed Home within
   1.5 s. No read came after it, and "still there?", typed at 9 s, was never

@@ -468,8 +468,18 @@ class StandinLichessTest(unittest.TestCase):
     def test_chat_reads_fail_as_told_the_games_and_one_overs(self):
         # CHAT_READ_FAILS answers the first chat reads, whichever game they
         # read; a lost read carries nothing out.
-        self.start(CHAT_READ_FAILS="429,drop,503", GAMES="2", OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
+        self.start(CHAT_READ_FAILS="429,drop,503:5", GAMES="2", OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
         read = lambda game_id: self.request("GET", f"/api/board/game/{game_id}/chat")
+
+        def retry_after(game_id):
+            # The wait a fault's answer names, if it names one.
+            try:
+                urllib.request.urlopen(f"{self.base}/api/board/game/{game_id}/chat", timeout=WAIT).close()
+            except urllib.error.HTTPError as error:
+                return error.code, error.headers.get("retry-after")
+            return 200, None
+        self.assertEqual(retry_after("StandIn1"), (429, None), "lila's 429 names no wait")
+        self.start(CHAT_READ_FAILS="429,drop,503:5", GAMES="2", OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
         self.assertEqual(read("StandIn1"), (429, {"error": "Too many requests"}))
         with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
             read("StandIn1")
@@ -479,7 +489,8 @@ class StandinLichessTest(unittest.TestCase):
         sent = self.post_stream("/api/challenge/Opp", {"rated": "false", "keepAliveStream": "true"})
         next_id = json.loads(sent.readline())["id"]
         self.assertEqual(self.lines(sent), [{"done": "accepted"}])
-        self.assertEqual(read("StandIn1")[0], 503, "the game over's read takes the next fault")
+        self.assertEqual(retry_after("StandIn1"), (503, "5"), "the game over's read takes the next fault, "
+                         "with the wait it names")
         self.assertEqual(read("StandIn1"), (200, []), "the faults are spent")
         self.assertEqual(read(next_id), (200, []))
 
