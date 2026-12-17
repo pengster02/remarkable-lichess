@@ -56,6 +56,8 @@ pub const TOKEN_EXCHANGE_TIMEOUT: Duration = Duration::from_secs(20);
 const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CALLBACK_CONNECTIONS: usize = 4;
 const MAX_REQUEST_BYTES: usize = 8192;
+/// How long the listener waits after a failed accept before the next.
+const CALLBACK_ACCEPT_RETRY: Duration = Duration::from_millis(100);
 /// How long an answered connection may keep sending before it is closed.
 const CALLBACK_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// Answered connections drained at once. More are closed at once, so a
@@ -127,7 +129,17 @@ impl PendingLogin {
             let (stream, target) = tokio::select! {
                 Some(request) = requests.next(), if !requests.is_empty() => request,
                 incoming = self.listener.accept(), if requests.len() < MAX_CALLBACK_CONNECTIONS => {
-                    let (mut stream, _) = incoming.context("sign-in callback listener failed")?;
+                    // accept(2) reports a failed connection's own error, or
+                    // a short fd shortage, and the listener goes on: one
+                    // phone connection dropping is no reason to rescan.
+                    let mut stream = match incoming {
+                        Ok((stream, _)) => stream,
+                        Err(error) => {
+                            log::warn!("sign-in callback connection failed: {error}");
+                            tokio::time::sleep(CALLBACK_ACCEPT_RETRY).await;
+                            continue;
+                        }
+                    };
                     requests.push(async move {
                         let target = read_request_target(&mut stream).await;
                         (stream, target)
@@ -503,10 +515,20 @@ mod tests {
 
     #[test]
     fn callback_handles_non_ascii_query_text() {
-        assert!(matches!(
-            callback_outcome("/?code=abc123&state=%✓", "expected"),
-            CallbackOutcome::NotTheCallback
-        ));
+        // A broken escape is kept as written, as form decoding does.
+        match callback_outcome("/?code=abc123&state=%✓", "%✓") {
+            CallbackOutcome::Code(code) => assert_eq!(code, "abc123"),
+            _ => panic!("expected the code for the state as written"),
+        }
+        assert!(matches!(callback_outcome("/?code=abc123&state=%✓", "expected"), CallbackOutcome::NotTheCallback));
+        match callback_outcome("/?code=%C3%A9t%C3%A9%E2%9C%93&state=expected", "expected") {
+            CallbackOutcome::Code(code) => assert_eq!(code, "été✓"),
+            _ => panic!("expected the decoded code"),
+        }
+        match callback_outcome("/?code=caf\u{e9}&state=expected", "expected") {
+            CallbackOutcome::Code(code) => assert_eq!(code, "café"),
+            _ => panic!("expected the raw non-ASCII code"),
+        }
     }
 
     #[test]
