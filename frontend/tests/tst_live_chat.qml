@@ -335,6 +335,129 @@ TestCase {
         verify(caption.lineCount <= 2, caption.text)
     }
 
+    // The backend holds chat for the wait a 429 (or a 503 naming one) asks
+    // for, as it holds moves and game actions. Every preset waits with it,
+    // on this board and the next, while moves and game actions go on; the
+    // reason goes when the wait runs.
+    function test_aChatWaitHoldsEveryPresetUntilItRuns_data() {
+        return [
+            {tag: "rate limit", message: "Lichess is limiting chat. Wait before trying again.",
+             paused: "Chat paused · Lichess is limiting chat. Try again shortly."},
+            {tag: "maintenance", wait_reason: "unavailable",
+             message: "Lichess chat is temporarily unavailable. Wait before trying again.",
+             paused: "Chat paused · Lichess chat is temporarily unavailable. Try again shortly."}
+        ]
+    }
+
+    function test_aChatWaitHoldsEveryPresetUntilItRuns(data) {
+        open({can_offer_draw: true})
+        board.showGameActions = true
+        var caption = findChild(board, "chatPresetCaption")
+        preset("Hello").clicked()
+        var waitMs = 5000000000
+        var before = Date.now()
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Hello", message: data.message,
+                        retry_after_ms: waitMs, wait_reason: data.wait_reason})
+        var cooldown = findChild(app, "chatCooldown")
+        verify(cooldown && cooldown.running)
+        verify(cooldown.retryAt >= before + waitMs)
+        compare(caption.text, "Not sent · " + data.message)
+        verify(!caption.truncated && caption.lineCount <= 2, caption.text)
+        for (var text of ["Hello", "Good luck", "Have fun!", "You too!"])
+            verify(!preset(text).enabled, text)
+        var sent = endpoint.sentMessages.length
+        compare(findChild(board, "gameChat").send("Good luck"), false)
+        compare(endpoint.sentMessages.length, sent)
+        // Only chat waits.
+        verify(findChild(board, "drawOfferAction").enabled)
+        board.showGameActions = false
+        board.onBoardGesture("g1", "f3")
+        compare(endpoint.sentMessages[sent].type, "MakeMove")
+
+        // The reason the wait named goes with it. (Actions was closed: its
+        // page is made again.)
+        board.showGameActions = true
+        caption = findChild(board, "chatPresetCaption")
+        compare(caption.text, "Not sent · " + data.message)
+        cooldown.retryAt = Date.now() + 50
+        tryCompare(cooldown, "running", false)
+        compare(caption.text, "Say to Rival")
+        for (text of ["Hello", "Good luck", "Have fun!", "You too!"])
+            verify(preset(text).enabled, text)
+
+        // The next board waits too, saying why with no preset of its own failed.
+        preset("Good luck").clicked()
+        compare(sentChat()[sentChat().length - 1].text, "Good luck")
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Good luck", message: data.message,
+                        retry_after_ms: waitMs, wait_reason: data.wait_reason})
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("chat")
+        board = findChild(app, "screenLoader").item
+        open()
+        board.showGameActions = true
+        caption = findChild(board, "chatPresetCaption")
+        compare(caption.text, data.paused)
+        verify(!caption.truncated && caption.lineCount <= 2, caption.text)
+        verify(Qt.colorEqual(caption.color, theme.textMuted))
+        sent = sentChat().length
+        preset("Hello").clicked()
+        compare(sentChat().length, sent)
+        verify(!preset("Hello").enabled)
+        cooldown.retryAt = Date.now() + 50
+        tryCompare(cooldown, "running", false)
+        compare(caption.text, "Say to Rival")
+        verify(preset("Hello").enabled)
+        preset("Hello").clicked()
+        compare(sentChat()[sentChat().length - 1].text, "Hello")
+    }
+
+    // A failure of its own outlasts a wait that came after it.
+    function test_aChatWaitEndingLeavesAnotherFailure() {
+        open()
+        board.showGameActions = true
+        var caption = findChild(board, "chatPresetCaption")
+        var lost = "The connection to Lichess failed. Try again."
+        preset("Hello").clicked()
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Hello", message: lost})
+        // Another game's limit holds this board's chat too: the wait is the account's.
+        endpoint.reply({type: "ChatFailed", game_id: "other", text: "Hello",
+                        message: "Lichess is limiting chat. Wait before trying again.", retry_after_ms: 2000})
+        var cooldown = findChild(app, "chatCooldown")
+        verify(cooldown.running)
+        verify(!preset("Hello").enabled)
+        compare(caption.text, "Not sent · " + lost)
+        cooldown.retryAt = Date.now() + 50
+        tryCompare(cooldown, "running", false)
+        compare(caption.text, "Not sent · " + lost)
+        verify(preset("Hello").enabled)
+    }
+
+    // The result's band has no room for the reason: its label says the
+    // presets wait, and Actions' caption says why.
+    function test_aChatWaitPausesTheEndPresets() {
+        open()
+        endpoint.finishGame("chat", "white", "Checkmate")
+        var row = findChild(board, "resultChatPresets")
+        var guard = findChild(row, "resultChatTapGuard")
+        tryVerify(function() { return guard.armed }, 3000)
+        endpoint.reply({type: "ChatFailed", game_id: "other", text: "Hello",
+                        message: "Lichess is limiting chat. Wait before trying again.", retry_after_ms: 2000})
+        var label = findChild(board, "resultChatLabel")
+        compare(label.text, "Paused")
+        verify(Qt.colorEqual(label.color, theme.textMuted))
+        for (var text of ["Good game", "Well played", "Thank you"]) {
+            var button = preset(text, "resultChatPresets")
+            verify(!button.enabled, text)
+            verify(!button.contentItem.truncated, text)
+        }
+        verify(label.x + label.width <= preset("Good game", "resultChatPresets").mapToItem(row, 0, 0).x)
+        var cooldown = findChild(app, "chatCooldown")
+        cooldown.retryAt = Date.now() + 50
+        tryCompare(cooldown, "running", false)
+        compare(label.text, "Say")
+        verify(preset("Good game", "resultChatPresets").enabled)
+    }
+
     // A preset sent before signing out names nothing for the next account.
     function test_signingOutForgetsSentPresets() {
         open()

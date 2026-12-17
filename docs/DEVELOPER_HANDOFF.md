@@ -837,6 +837,12 @@ Minimum emulator smoke test:
   lines; when the POST's answer was lost but Lichess took the line, the
   backend's `ChatFailed` is followed by a `ChatSent` from the stream's echo,
   which marks it sent and takes back the failure if it was that preset's.
+  After a 429, or a 503 naming a wait, the backend holds the account's chat
+  and its `ChatFailed` carries `retry_after_ms`. main.qml's `chatCooldown`
+  then holds every preset on every board, while moves and game actions go
+  on. A board with no failure of its own says "Chat paused · Lichess is
+  limiting chat. Try again shortly.", and the result's band says "Paused".
+  A failure the wait named goes when the wait runs; any other stays.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),
@@ -1877,8 +1883,13 @@ found no QML warning:
   echo names the preset that failed. One answered 429 cut its reason to
   "Lichess is limiting requests. Wait before tryi…" on every canvas; the
   caption now takes a second line. A Hello tapped again just after that
-  429 went to Lichess: the backend holds moves and game actions for
-  Lichess's minute after a 429, and chat not yet.
+  429 went to Lichess, as the backend then held moves and game actions for
+  Lichess's minute after a 429 but not chat.
+- Once the backend held chat too (93468c5), a Hello answered 429 read "Not
+  sent · Lichess is limiting chat. Wait before trying again." and every
+  preset dimmed. Good luck tapped during the minute sent nothing. When the
+  minute ran, the caption went back to "Say to Opp", and Good luck then went
+  with one POST.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 

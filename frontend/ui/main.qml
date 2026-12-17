@@ -268,6 +268,17 @@ Rectangle {
             if (extend(msg.retry_after_ms)) unavailable = msg.wait_reason === "unavailable"
         }
     }
+    // The backend holds the account's chat for the wait a 429 (or a 503
+    // naming one) asks for; a ChatFailed names it, whichever game it was in.
+    RequestCooldown {
+        id: chatCooldown
+        objectName: "chatCooldown"
+        property bool unavailable: false
+
+        function record(msg) {
+            if (extend(msg.retry_after_ms)) unavailable = msg.wait_reason === "unavailable"
+        }
+    }
     // One timer covers both formats across navigation. Per-dialog timers miss
     // other entry points, while disabling all lookups would block the archive list.
     RequestCooldown { id: gameExportCooldown; objectName: "gameExportCooldown" }
@@ -1982,6 +1993,7 @@ Rectangle {
                         msg.game_id.length > 0 && typeof msg.text === "string") {
                     root.chatMemory.remember(msg.game_id, msg.text)
                 }
+                if (root.hasToken && msg.type === "ChatFailed") chatCooldown.record(msg)
                 // Otherwise chat belongs to the selected game's board and nowhere else.
                 if (!root.hasToken || !root.selectedGameId || msg.game_id !== root.selectedGameId) return
                 if (screenLoader.item && screenLoader.item.handleMessage) {
@@ -2425,6 +2437,10 @@ Rectangle {
             if (item.hasOwnProperty("gameActionCoolingDown")) {
                 item.gameActionCoolingDown = Qt.binding(function() { return gameActionCooldown.running })
                 item.gameActionUnavailable = Qt.binding(function() { return gameActionCooldown.unavailable })
+            }
+            if (item.hasOwnProperty("chatCoolingDown")) {
+                item.chatCoolingDown = Qt.binding(function() { return chatCooldown.running })
+                item.chatUnavailable = Qt.binding(function() { return chatCooldown.unavailable })
             }
             // After backendSender: Home's opening refresh clears its notices.
             if (root.invitationFailure && item.hasOwnProperty("actionError")) {

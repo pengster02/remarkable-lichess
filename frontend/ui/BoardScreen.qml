@@ -56,6 +56,7 @@ Rectangle {
         // players' (lila RoundGame.hasChat), and the backend refuses lines.
         available: boardScreen.opponentId.length > 0 && !boardScreen.yourColorUnverified &&
             boardScreen.pairedEvent.length === 0
+        paused: boardScreen.chatCoolingDown
         onSendRequested: (message) => { if (boardScreen.backendSender) boardScreen.backendSender(message) }
     }
     // lila's two preset groups (ui/lib/src/chat/preset.ts), chosen as
@@ -581,6 +582,9 @@ Rectangle {
     }
     property bool gameActionCoolingDown: false
     property bool gameActionUnavailable: false
+    // main.qml's chatCooldown: every preset waits it out (GameChat.paused).
+    property bool chatCoolingDown: false
+    property bool chatUnavailable: false
     onGameActionCoolingDownChanged: {
         if (boardScreen.gameActionCoolingDown) boardScreen.resetGameActionControls()
     }
@@ -3230,6 +3234,9 @@ Rectangle {
                 objectName: "chatPresetCaption"
                 width: parent.width
                 text: gameChat.failure.length > 0 ? "Not sent · " + gameChat.failure
+                    : gameChat.paused ? (boardScreen.chatUnavailable
+                        ? "Chat paused · Lichess chat is temporarily unavailable. Try again shortly."
+                        : "Chat paused · Lichess is limiting chat. Try again shortly.")
                     : "Say to " + (boardScreen.opponentName || "your opponent")
                 textFormat: Text.PlainText
                 // Reasons run longer than the page is wide ("Lichess is
@@ -3774,7 +3781,7 @@ Rectangle {
             anchors.left: parent.left
             anchors.leftMargin: theme.spacingSmall
             anchors.verticalCenter: parent.verticalCenter
-            text: gameChat.failure.length > 0 ? "Not sent" : "Say"
+            text: gameChat.failure.length > 0 ? "Not sent" : gameChat.paused ? "Paused" : "Say"
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: gameChat.failure.length > 0 ? theme.errorText : theme.textMuted
