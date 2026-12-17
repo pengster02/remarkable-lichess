@@ -5589,7 +5589,7 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     let cooldown = replies.iter().find(|reply| reply["type"] == "SignInCooldown")
         .unwrap_or_else(|| panic!("the wait is replayed: {replies:#?}"));
     assert_eq!(cooldown["account_only"], true, "{cooldown}");
-    assert_eq!(cooldown["message"], "Lichess is limiting requests for this account. Try again in a minute or sign in with another account.");
+    assert_eq!(cooldown["message"], "Lichess is limiting this account's requests. Try again in a minute or sign in with another account.");
     // A token Lichess does not know names no account: it is not held by the
     // wait, and the account read refuses it, as without one.
     lichess.route("GET /api/account", 401, json!({"error": "No such token"}));
@@ -5625,7 +5625,7 @@ fn home_ratings_and_the_challenge_list_refresh_on_request() {
     assert_eq!(refused["type"], "LoginFailed", "{refused}");
     assert!(refused["retry_after_ms"].as_u64().is_some_and(|left| left <= wait), "{refused}");
     assert_eq!(refused["account_only"], true, "another account can still sign in: {refused}");
-    let account_wait = "Lichess is limiting requests for this account. Try again in a minute or sign in with another account.";
+    let account_wait = "Lichess is limiting this account's requests. Try again in a minute or sign in with another account.";
     assert_eq!(refused["reason"], account_wait, "{refused}");
     assert_eq!(account_reads(), asked, "the account is not read again: {:#?}", lichess.requests());
     frontend.send(json!({"type": "SaveToken", "token": "lip_other", "request_id": 750}));
@@ -6807,7 +6807,7 @@ fn invitations_outside_the_list_are_checked_before_accepting() {
     assert!(!failed["message"].as_str().unwrap().contains("500"), "{failed}");
     assert!(failed.get("retryable").is_none(), "{failed}");
     lichess.route(LIST, 403, json!({"error": "Missing scope: challenge:read"}));
-    let denial = "To see incoming challenges, sign in with a token that has Read challenges (challenge:read) permission.";
+    let denial = "To see incoming challenges, sign in with a token with Read challenges (challenge:read) permission.";
     let failed = list_failure(&mut frontend);
     assert_eq!(failed["message"], denial);
     assert_eq!(failed["retryable"], false, "retrying cannot help: {failed}");

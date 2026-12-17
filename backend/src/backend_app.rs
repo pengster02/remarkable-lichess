@@ -2191,7 +2191,7 @@ impl From<anyhow::Error> for SignInError {
 
 // A sign-in wait that holds only the account that met it: the screen stays
 // open for another, so this reason is all the player is told.
-const ACCOUNT_SIGN_IN_WAIT: &str = "Lichess is limiting requests for this account. Try again in a minute or sign in with another account.";
+const ACCOUNT_SIGN_IN_WAIT: &str = "Lichess is limiting this account's requests. Try again in a minute or sign in with another account.";
 
 impl SignInRequest {
     fn cooling_down(self, remaining: Duration, wait_reason: ReadWaitReason, account_only: bool) -> BackendMessage {
@@ -6252,7 +6252,7 @@ fn challenge_list_reply(
 
 fn challenge_read_denial() -> BackendMessage {
     BackendMessage::ChallengesLoadFailed {
-        message: "To see incoming challenges, sign in with a token that has Read challenges (challenge:read) permission.".into(),
+        message: "To see incoming challenges, sign in with a token with Read challenges (challenge:read) permission.".into(),
         retryable: Some(false),
         retry_after_ms: None,
     }
