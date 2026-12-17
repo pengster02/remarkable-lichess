@@ -860,6 +860,12 @@ Minimum emulator smoke test:
   on. A board with no failure of its own says "Chat paused · Lichess is
   limiting chat. Try again shortly.", and the result's band says "Paused".
   A failure the wait named goes when the wait runs; any other stays.
+  That wait and the game-action wait (`gameActionCooldown`) are each
+  account's own, as the backend keeps them (Lichess limits each user) and
+  sends neither again at a sign-in: main.qml's `followGameWaits` sets them
+  aside when another account signs in, with or without a sign-out, and an
+  account back again finds its own still counting. The move wait stays,
+  as the backend keeps one for the tablet.
 - Player title/provisional data comes from the existing `gameFull` snapshot.
   History rows and Review mark a provisional opponent rating "(1555?)" from
   `opponent_provisional` (History) and `archive_opponent.provisional` (Review),

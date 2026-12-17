@@ -279,6 +279,35 @@ Rectangle {
             if (extend(msg.retry_after_ms)) unavailable = msg.wait_reason === "unavailable"
         }
     }
+    // The chat and game-action waits are each account's own, as the backend
+    // keeps them (Lichess limits each user): another account signs in to
+    // neither, and one back again, through a sign-out too, finds its own
+    // still counting. The move wait stays, as the backend keeps that one for
+    // the tablet.
+    property string gameWaitsAccount: ""
+    property var accountGameWaits: ({})
+
+    function followGameWaits(account) {
+        if (root.gameWaitsAccount === account) return
+        // Waits met before any account was named are the first account's.
+        if (root.gameWaitsAccount !== "") {
+            var kept = root.accountGameWaits
+            var waits = [chatCooldown, gameActionCooldown]
+            kept[root.gameWaitsAccount] = waits.map(function(wait) {
+                return wait.running ? {retryAt: wait.retryAt, unavailable: wait.unavailable} : null
+            })
+            var restored = kept[account] || []
+            delete kept[account]
+            root.accountGameWaits = kept
+            waits.forEach(function(wait, index) {
+                var held = restored[index]
+                var retryAt = held && held.retryAt > wait.wallClock() ? held.retryAt : 0
+                wait.retryAt = retryAt
+                wait.unavailable = retryAt > 0 && held.unavailable === true
+            })
+        }
+        root.gameWaitsAccount = account
+    }
     // One timer covers both formats across navigation. Per-dialog timers miss
     // other entry points, while disabling all lookups would block the archive list.
     RequestCooldown { id: gameExportCooldown; objectName: "gameExportCooldown" }
@@ -1539,6 +1568,7 @@ Rectangle {
                     if (challengeCreationCooldown.account !== "") challengeCreationCooldown.retryAt = 0
                     challengeCreationCooldown.account = verifiedAccount
                 }
+                root.followGameWaits(verifiedAccount)
                 if (otherAccount) {
                     // Another account's Home starts afresh: the open screen goes
                     // first, as its teardown can still record the old account's

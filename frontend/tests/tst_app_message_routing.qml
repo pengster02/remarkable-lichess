@@ -9866,6 +9866,74 @@ TestCase {
         verify(!challengeWait.running)
     }
 
+    // The backend keeps the chat and game-action waits with the account that
+    // met them, as Lichess limits each user, and sends neither again at a
+    // sign-in: another account signs in to neither, and one back again,
+    // through a sign-out too, finds its own still counting. The move wait is
+    // the tablet's, as the backend keeps it.
+    function test_theChatAndActionWaitsAreEachAccountsOwn_data() {
+        return [{tag: "straight to another account", signOut: false},
+                {tag: "through a sign-out", signOut: true}]
+    }
+
+    function test_theChatAndActionWaitsAreEachAccountsOwn(data) {
+        var chatWait = findChild(app, "chatCooldown")
+        var actionWait = findChild(app, "gameActionCooldown")
+        var moveWait = findChild(app, "moveSubmissionCooldown")
+        function signIn(account) {
+            if (data.signOut) endpoint.reply({type: "SignedOut", token_revoked: true})
+            endpoint.reply({type: "TokenVerified", username: account})
+            compare(app.username, account)
+        }
+        function openBoard() {
+            app.openGame("active")
+            endpoint.reply(boardState("active"))
+            return screen.item
+        }
+        endpoint.reply({type: "ChatFailed", game_id: "active", text: "Hello", message: "Wait.",
+                        retry_after_ms: 60000})
+        endpoint.reply({type: "GameActionCooldown", retry_after_ms: 90000, wait_reason: "unavailable"})
+        endpoint.reply({type: "MoveSubmissionCooldown", retry_after_ms: 120000})
+        verify(chatWait.running && actionWait.running && actionWait.unavailable && moveWait.running)
+        var chatAt = chatWait.retryAt
+        var actionAt = actionWait.retryAt
+
+        signIn("other")
+        verify(!chatWait.running && !actionWait.running && !actionWait.unavailable)
+        verify(moveWait.running)
+        var board = openBoard()
+        verify(!board.chatCoolingDown && !board.gameActionCoolingDown)
+        verify(board.moveSubmissionCoolingDown)
+        endpoint.reply({type: "ChatFailed", game_id: "active", text: "Hello", message: "Wait.",
+                        retry_after_ms: 30000})
+        verify(chatWait.running && board.chatCoolingDown)
+        var otherChatAt = chatWait.retryAt
+
+        // The first account's waits come back as they were, its cased name
+        // the same account.
+        signIn("Player")
+        compare(chatWait.retryAt, chatAt)
+        compare(actionWait.retryAt, actionAt)
+        verify(actionWait.unavailable)
+        board = openBoard()
+        verify(board.chatCoolingDown && board.gameActionCoolingDown && board.gameActionUnavailable)
+
+        // A wait that ran out while its account was signed in is not kept,
+        // nor one that ran out while its account was away brought back.
+        signIn("other")
+        compare(chatWait.retryAt, otherChatAt)
+        verify(!actionWait.running)
+        chatWait.retryAt = Date.now() + 1
+        tryCompare(chatWait, "running", false)
+        var later = Date.now() + 100000
+        chatWait.wallClock = function() { return later }
+        actionWait.wallClock = function() { return later }
+        signIn("player")
+        verify(!chatWait.running && !actionWait.running && !actionWait.unavailable)
+        signIn("other")
+        verify(!chatWait.running && !actionWait.running)
+    }
+
     function test_setupErrorKeepsRetryVisible_data() {
         return [
             {tag: "computer rejection after a share link", width: 954, height: 1696, share: true,
