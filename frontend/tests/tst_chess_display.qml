@@ -107,6 +107,19 @@ TestCase {
         compare(display.playerAnalysisLabel({accuracy: 90, inaccuracies: 3, acpl: 12}, false), "Accuracy 90%")
     }
 
+    // Accuracy is a percentage; counts and the loss fit the backend's
+    // unsigned 32-bit fields, and nothing past either edge is shown.
+    function test_analysisValuesStopAtTheirEdges() {
+        compare(display.playerAnalysisValue({accuracy: 100}, "accuracy"), 100)
+        compare(display.playerAnalysisValue({accuracy: 101}, "accuracy"), null)
+        compare(display.playerAnalysisValue({blunders: 4294967295}, "blunders"), 4294967295)
+        compare(display.playerAnalysisValue({blunders: 4294967296}, "blunders"), null)
+        compare(display.playerAnalysisValue({acpl: 0}, "acpl"), 0)
+        compare(display.playerAnalysisValue({acpl: -1}, "acpl"), null)
+        compare(display.playerAnalysisValue({acpl: "12"}, "acpl"), null)
+        compare(display.playerAnalysisValue(null, "acpl"), null)
+    }
+
     function pieceMap(fen) {
         var map = {}
         fen.split(" ")[0].split("/").forEach(function(row, rankIndex) {
