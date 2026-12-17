@@ -303,8 +303,8 @@ Rectangle {
             var waits = [chatCooldown, gameActionCooldown]
             kept[root.gameWaitsAccount] = waits.map(function(wait) {
                 var now = wait.wallClock()
-                // The time awake it has left as far as the clock can tell; its
-                // deadline reads late on a clock set back since it was read.
+                // The time it has left as far as the clock can tell; its
+                // deadline can read late on a clock set back since it was read.
                 var left = wait.running ? wait.knownLeft() : 0
                 return left > 0 ? {left: left, savedAt: now, unavailable: wait.unavailable} : null
             })

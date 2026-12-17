@@ -2949,9 +2949,10 @@ TestCase {
         verify(!findChild(screen.item, "homeRatingsCooldown").running)
     }
 
-    // Waits saved before the tablet slept (their counts read on a clock that
-    // far behind) still run what was left of them when Home reopens, and
-    // Home reads again once they end, not before.
+    // Waits saved on a clock that has since run far ahead are not read as
+    // over from their deadlines when Home reopens: Home's runs for what the
+    // saved ones can have left, and Home reads again once they end, not
+    // before. (These end on their own counts before their watches look.)
     function test_aRestoredHomeWaitOutlastsSleepUntilTheSavedOneEnds() {
         app.navigateTo("HomeScreen.qml")
         var readState = screen.item.readState
@@ -2982,6 +2983,36 @@ TestCase {
         wait(300)
         compare(reads("RequestHome"), 1)
         compare(reads("RequestHomeRatings"), 1)
+    }
+
+    // Saved waits the tablet slept through end soon after it wakes, when
+    // their watches see the sleep, and Home reads again then.
+    function test_aSavedHomeWaitSleptThroughEndsOnWaking() {
+        app.navigateTo("HomeScreen.qml")
+        var readState = screen.item.readState
+        var holds = [readState.gamesHold, readState.ratingsHold]
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeLoadFailed", request_id: request, retry_after_ms: 60000,
+                        message: "Lichess is limiting requests.", cached_games: {games: [], age_ms: 0}})
+        endpoint.reply({type: "HomeRatings", request_id: request, ratings: [], retry_after_ms: 60000,
+                        message: "Ratings will refresh shortly."})
+        holds.forEach(function(hold) { verify(hold.running) })
+        app.navigateTo("SettingsScreen.qml")
+        var before = endpoint.sentMessages.length
+        var reads = function(type) {
+            return endpoint.sentMessages.slice(before).filter(function(message) { return message.type === type }).length
+        }
+        // Two minutes asleep, as the wall clock tells it.
+        holds.forEach(function(hold) { hold.wallClock = function() { return Date.now() + 120000 } })
+        app.navigateTo("HomeScreen.qml")
+        var games = findChild(screen.item, "homeGamesCooldown")
+        var ratings = findChild(screen.item, "homeRatingsCooldown")
+        verify(games.running)
+        verify(ratings.running)
+        compare(reads("RequestHome"), 0)
+        tryVerify(function() { return !games.running && !ratings.running }, 4000)
+        verify(!readState.gamesHold.running && !readState.ratingsHold.running)
+        tryVerify(function() { return reads("RequestHome") === 1 && reads("RequestHomeRatings") === 1 }, 1000)
     }
 
     // A board's reread put off by a saved games wait stays due until a games

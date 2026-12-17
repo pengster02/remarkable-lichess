@@ -302,9 +302,10 @@ Rectangle {
         return expected > 0 && msg.request_id === expected
     }
 
-    // A saved wait is shown until its own count ends (see the Connections
-    // above). Time slept since it was saved leaves the wall clock ahead of
-    // it, so no deadline read there says when that is.
+    // A saved wait is shown until the saved one ends (see the Connections
+    // above), which its own watch sees soon after a sleep. Home's runs for
+    // the longest the saved one can have left: a deadline read on the wall
+    // clock reads late after a set-back.
     function restoreReadWaits() {
         var games = readState.gamesWait
         if (games) {

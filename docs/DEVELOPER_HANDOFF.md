@@ -1465,18 +1465,28 @@ Minimum emulator smoke test:
   Qt's timers stand still in suspend, so while a wait runs a watch
   compares the wall clock with the time its own ticks took; when the clock
   has run ahead, each count ends at its deadline on the wall clock. The
-  watch looks after a thirtieth of the time left, every 2 s at most and
-  15 s at least, so a long wait does not wake the app every 2 s. A button
-  held for a 429's minute when the tablet went to sleep is free within two
-  seconds of waking, as the backend's wait is, not a minute awake later. A clock set forward reads the same and ends a wait early by
-  as much: the backend still holds its own and answers a tap meanwhile with
-  the time it has left, which the screen then shows. A clock set back is
-  left to the counts, so it never stretches a wait. In the emulator, with
+  watch looks after a thirtieth of the time the wait still has, every 2 s
+  at most and 15 s at least, so a long wait does not wake the app every
+  2 s, and starts over at each look, so a look made late by a busy screen
+  does not bring the next one early. A button held for a 429's minute when
+  the tablet went to sleep is free within two seconds of waking, as the
+  backend's wait is, not a minute awake later; one held for an hour, within
+  15 s. A clock set forward reads the same and ends a wait early by as
+  much: the backend still holds its own and answers a tap meanwhile with
+  the time it has left, which the screen then shows. A clock set back
+  never stretches a wait: the counts keep their time awake, and once the
+  watch sees the clock behind, it moves back the deadlines it had seen, so
+  a sleep later still ends the wait when the backend's ends. (A count read
+  within the same look as the set-back may have been read on either side
+  of it; it is left to its time awake.) In the emulator, with
   libfaketime moving only the app's wall clock (its monotonic and boot
   clocks untouched), ten minutes forward during a cloud evaluation's 120 s
   maintenance wait turned "Cloud eval paused" into "try again" within four
   seconds; the tap then sent nothing to Lichess, since the backend's wait
-  still ran, and the button read "paused" again.
+  still ran, and the button read "paused" again. With the clock set back
+  20 s at 30 s into that wait and then 50 s ahead at 40 s (a set-back, then
+  a sleep), the button read "try again" at 71 s, where a sleep that long
+  ends the backend's wait (70 s), not 20 s later.
 - Move notation is directly tappable and automatically reveals the current move.
 - Clock chips use a fixed shared width so both player bars remain aligned when
   a clock changes from two-digit to one-digit minutes; a clock of an hour or
