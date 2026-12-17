@@ -310,6 +310,15 @@ pub enum ChatRoom {
     Spectator,
 }
 
+/// One line of GET /api/board/game/{id}/chat.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct BoardChatLine {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub user: String,
+}
+
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct ChatLine {
     pub room: ChatRoom,

@@ -184,33 +184,37 @@ ends, as on a real wake. The scenarios:
   takebacks for the whole sign-in, and whenever the account stream is back
   after an outage, as after every wake, so a preference changed on Lichess
   reaches a sign-in kept for weeks; settings are seeded from the first read
-  only), abort, time gifts (one refused for want of the token's
-  challenge:write scope) and a second action while one posts, resigning, an
-  arena berserk and an arena without one (read once per arena, also when the
-  board opens, as the account stream may never announce the game), a Swiss
-  game's mandatory rules and the clock Lichess starts at its missed first-move
-  deadline, a clock started with no frame by a bulk pairing or an organizer
-  (read from the playing list on the account's turn, against the clock Lichess
-  holds, so a 0+N clock and time added before the start count), a board opened
-  before the account stream announces its game taking the event or seek that
-  paired it from Home's read of the playing list too, as lila keeps only the
-  last 32 announcements of the connect burst, a challenge's own rules (read
-  from Lichess's game stream for a board no challenge list named, once, or
-  again at its next start when refused), a refused draw claim (and none
-  offered or posted when the opponent leaves a noEarlyDraw game before ply 60,
-  where Lichess takes only the win claim), chat (our own preset echoed by the
-  game stream counts as sent, and after a 429 every preset is held on the
-  tablet for the wait, which the refusal names, then posts again) and a
-  claimed win (sent a second after a countdown of 0, which Lichess rounds
-  down, and a claim refused once the opponent is back), leaving a board (a
-  rested draw offer stays rested on return), switching between two games, a
-  Chess960 game that offers and posts castling as king-takes-rook, even from
-  e1, and whose Rematch is a Chess960 challenge, the refusal of a variant with
-  other rules (Crazyhouse, and Atomic for a new challenge), a starting
-  position the board cannot replay, and a 90-second start (as a 1.5-minute
-  game's Rematch carries it, and whose board reads 1.5 min as Lichess writes
-  it) sent as clock.limit=90 to a challenge and as time=1.5 to a seek, while a
-  start Lichess does not offer is refused on the tablet.
+  only, and a first sign-in whose read got no answer before the tablet stopped
+  is seeded at the next start from the saved token), abort, time gifts (one
+  refused for want of the token's challenge:write scope) and a second action
+  while one posts, resigning, an arena berserk and an arena without one (read
+  once per arena, also when the board opens, as the account stream may never
+  announce the game), a Swiss game's mandatory rules and the clock Lichess
+  starts at its missed first-move deadline, a clock started with no frame by a
+  bulk pairing or an organizer (read from the playing list on the account's
+  turn, against the clock Lichess holds, so a 0+N clock and time added before
+  the start count), a board opened before the account stream announces its
+  game taking the event or seek that paired it from Home's read of the playing
+  list too, as lila keeps only the last 32 announcements of the connect burst,
+  a challenge's own rules (read from Lichess's game stream for a board no
+  challenge list named, once, or again at its next start when refused), a
+  refused draw claim (and none offered or posted when the opponent leaves a
+  noEarlyDraw game before ply 60, where Lichess takes only the win claim),
+  chat (our own preset echoed by the game stream counts as sent, the
+  opponent's lines after the end, when Lichess has closed the game stream, are
+  read from the game's chat for two minutes while the board stays open, and
+  after a 429 every preset is held on the tablet for the wait, which the
+  refusal names, then posts again) and a claimed win (sent a second after a
+  countdown of 0, which Lichess rounds down, and a claim refused once the
+  opponent is back), leaving a board (a rested draw offer stays rested on
+  return), switching between two games, a Chess960 game that offers and posts
+  castling as king-takes-rook, even from e1, and whose Rematch is a Chess960
+  challenge, the refusal of a variant with other rules (Crazyhouse, and Atomic
+  for a new challenge), a starting position the board cannot replay, and a
+  90-second start (as a 1.5-minute game's Rematch carries it, and whose board
+  reads 1.5 min as Lichess writes it) sent as clock.limit=90 to a challenge
+  and as time=1.5 to a seek, while a start Lichess does not offer is refused
+  on the tablet.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a chat limit that stays
   with the account it held, a sixth chat line within 10 s (held as a limit, as

@@ -73,6 +73,7 @@ fn main() {
             a_chat_limit_holds_the_presets_until_it_runs,
             a_chat_limit_stays_with_its_account,
             a_sixth_chat_line_waits_out_the_flood_window,
+            the_opponents_chat_after_the_end_still_shows,
             a_computer_game_whose_answer_was_lost_is_found,
             a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
@@ -3252,6 +3253,34 @@ fn a_chat_limit_stays_with_its_account() {
     let answer = replies.into_iter().find(answered).unwrap();
     assert_eq!(answer["type"], "ChatSent", "the first account's limit held it: {answer}");
     assert_eq!(lichess.requests().iter().filter(|request| *request == CHAT).count(), 2, "{:#?}", lichess.requests());
+    drop((frontend, lichess));
+}
+
+/// Lichess closes the game stream at the end, while the players can still
+/// chat: the opponent's lines said after it are read from the game's chat,
+/// and so is our own preset's echo.
+#[cfg(feature = "test-endpoint")]
+fn the_opponents_chat_after_the_end_still_shows() {
+    const CHAT: &str = "GET /api/board/game/g1/chat";
+    let (lichess, mut frontend, mut board) = signed_in_board("chat-after-end", &["e2e4"], human());
+    lichess.route(CHAT, 200, json!([{"text": "Good luck", "user": "opp"}]));
+    let finished = ["e2e4", "e7e5"];
+    lichess.push(GAME, game_state(&finished, "resign", Some("white")));
+    board.read(&mut frontend, "the finished board", finished.len());
+    lichess.wait_for_request(CHAT);
+    lichess.route(CHAT, 200, json!([
+        {"text": "Good luck", "user": "opp"}, {"text": "Thank you", "user": "me"},
+        {"text": "Good game", "user": "opp"}, {"text": "Game over", "user": "lichess"},
+    ]));
+    let line = |reply: &Value| reply["type"] == "ChatLine";
+    let replies = frontend.read_until("the opponent's line after the end", |replies| replies.iter().any(line));
+    let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert_eq!(lines[0]["text"], "Good game", "{lines:#?}");
+    assert_eq!(lines[0]["game_id"], "g1", "{lines:#?}");
+    assert_eq!(lines[0]["username"], "Opp", "named as the stream names the opponent: {lines:#?}");
+    // Our own line there confirms the preset, as the stream's echo would.
+    assert!(replies.iter().any(|reply| reply["type"] == "ChatSent" && reply["text"] == "Thank you"), "{replies:#?}");
     drop((frontend, lichess));
 }
 
@@ -7694,7 +7723,8 @@ fn a_pasted_token_signs_in_and_settings_survive_a_restart() {
 /// A first sign-in on a tablet with nothing chosen starts from the account's
 /// Lichess preferences: the screen is told and they are saved. A tablet with
 /// settings of its own keeps them, and the saved sign-in at the next start
-/// reads the preferences (for takebacks) but seeds nothing.
+/// reads the preferences (for takebacks) but seeds nothing, unless the first
+/// sign-in's read never got an answer.
 #[cfg(feature = "test-endpoint")]
 fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
     const PREFERENCES: &str = "GET /api/account/preferences";
@@ -7705,10 +7735,11 @@ fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
     lichess.route("GET /api/challenge", 200, json!({"in": [], "out": []}));
     lichess.route("GET /api/users/status", 200, json!([]));
     lichess.stream("/api/stream/event");
-    lichess.route(PREFERENCES, 200, json!({"prefs": {
+    let preferences = json!({"prefs": {
         "dark": true, "theme": "blue", "pieceSet": "merida", "autoQueen": 3, "premove": false, "captured": true,
         "highlight": true, "destination": false, "coords": 0, "submitMove": 16, "confirmResign": 1,
-    }, "language": "en-GB"}));
+    }, "language": "en-GB"});
+    lichess.route(PREFERENCES, 200, preferences.clone());
     let url = lichess.url();
     let preference_reads = || lichess.requests().iter().filter(|request| request.starts_with(PREFERENCES)).count();
     let sign_in = |frontend: &mut Frontend, request_id: u32| {
@@ -7747,6 +7778,7 @@ fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
     let settings_file = frontend.config_dir().join("settings.json");
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(&settings_file).unwrap()).unwrap();
     assert_eq!(saved, seeded, "the screen is shown what is saved");
+    assert!(!frontend.config_dir().join("settings-seed").exists(), "the seed is no longer owed");
     assert_eq!(preference_reads(), 1);
 
     // The saved sign-in at the next start leaves even a missing file alone.
@@ -7778,6 +7810,39 @@ fn a_first_sign_in_starts_from_the_accounts_lichess_preferences() {
     assert!(!unprompted_settings(&replies) && !unprompted_settings(&later), "{replies:#?} {later:#?}");
     assert_eq!(std::fs::read_to_string(chosen_tablet.config_dir().join("settings.json")).unwrap(), chosen);
     assert_eq!(preference_reads(), 3, "{:#?}", lichess.requests());
+    drop(chosen_tablet);
+
+    // A first sign-in whose read Lichess never answers before the tablet
+    // stops (the network down, the battery out) still owes its seed: the
+    // saved sign-in at the next start makes it.
+    lichess.route(PREFERENCES, 500, json!({"error": "Internal error"}));
+    let mut unanswered = Frontend::start_with("lichess-preferences-unanswered", |_| vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]);
+    sign_in(&mut unanswered, 803);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while preference_reads() < 4 {
+        assert!(Instant::now() < deadline, "{:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!unanswered.config_dir().join("settings.json").exists());
+    let unanswered_dir = unanswered.config_dir().to_owned();
+    let mut resumed = Frontend::start_with("lichess-preferences-resumed", |dir| {
+        for file in ["token", "settings-seed"] {
+            std::fs::copy(unanswered_dir.join(file), dir.join(file)).unwrap();
+        }
+        lichess.route(PREFERENCES, 200, preferences.clone());
+        vec![("REMARKABLE_LICHESS_TEST_BASE_URL", url.clone())]
+    });
+    drop(unanswered);
+    resumed.send_raw(NEW_COORDINATOR, "");
+    let from_lichess = |reply: &Value| reply["type"] == "SettingsState" && reply["from_lichess"] == true;
+    let mut replies = resumed.read_until("the saved sign-in", |replies| has_type(replies, "TokenVerified"));
+    if !replies.iter().any(from_lichess) {
+        replies = resumed.read_until("the owed seed", |replies| replies.iter().any(from_lichess));
+    }
+    let resumed_seed = replies.into_iter().find(from_lichess).unwrap();
+    assert_eq!(resumed_seed["piece_set"], "merida", "{resumed_seed}");
+    assert!(resumed.config_dir().join("settings.json").exists());
+    assert!(!resumed.config_dir().join("settings-seed").exists());
 }
 
 /// Challenges made from the tablet: one to a friend is declined, with the
