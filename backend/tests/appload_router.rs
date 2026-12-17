@@ -7386,8 +7386,14 @@ fn a_long_session_keeps_its_memory_flat(cycles: usize) {
 
 #[cfg(feature = "test-endpoint")]
 fn wait_for_the_board_stream_closed(lichess: &mock_lichess::MockLichess) {
+    // The stream opened last: an earlier board's close does not count.
+    let closed = || {
+        let requests = lichess.requests();
+        let opened = requests.iter().rposition(|request| *request == format!("GET {GAME}"));
+        requests.iter().rposition(|request| *request == format!("CLOSED GET {GAME}")) > opened
+    };
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !lichess.requests().iter().any(|request| *request == format!("CLOSED GET {GAME}")) {
+    while !closed() {
         assert!(Instant::now() < deadline, "the stream is closed: {:#?}", lichess.requests());
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -7458,8 +7464,13 @@ fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
     lichess.route(GIFT, 403, json!({"error": "Missing scope: challenge:write"}));
     lichess.route(DECLINE, 200, json!({"ok": true}));
     // Each answer lands with no board open, then the board opens again.
-    let left_answer = |frontend: &mut Frontend, key: &str, moves: &[&str], bdraw: bool| -> Value {
-        lichess.wait_for_request(key);
+    // `nth`: the request to wait for, as earlier ones of the route count.
+    let left_answer = |frontend: &mut Frontend, key: &str, nth: usize, moves: &[&str], bdraw: bool| -> Value {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while lichess.requests().iter().filter(|request| request.as_str() == key).count() < nth {
+            assert!(Instant::now() < deadline, "no request {nth} for {key}: {:#?}", lichess.requests());
+            std::thread::sleep(Duration::from_millis(20));
+        }
         frontend.send(json!({"type": "LeaveGame", "game_id": "g1"}));
         wait_for_the_board_stream_closed(&lichess);
         lichess.release(key);
@@ -7477,7 +7488,7 @@ fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
     };
     lichess.hold(GIFT);
     frontend.send(json!({"type": "AddTime", "seconds": 20, "request_id": 905, "expected_game_id": "g1"}));
-    let reopened = left_answer(&mut frontend, GIFT, &moves, false);
+    let reopened = left_answer(&mut frontend, GIFT, 1, &moves, false);
     assert_eq!(reopened["can_give_time"], false, "the refused gift was kept: {reopened}");
 
     let mut offered = game_state(&moves, "started", None);
@@ -7489,7 +7500,7 @@ fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
         "type": "DrawAction", "accept": false, "offer_intent": "decline", "request_id": 906,
         "expected_game_id": "g1", "expected_position_id": shown["position_id"],
     }));
-    let reopened = left_answer(&mut frontend, DECLINE, &moves, true);
+    let reopened = left_answer(&mut frontend, DECLINE, 1, &moves, true);
     assert_eq!(reopened["draw_offered_by_opponent"], false, "the decline was kept: {reopened}");
 
     // A decline holds to the offer it answered: opened again once the game
@@ -7507,7 +7518,7 @@ fn answers_landing_with_no_board_open_are_kept_for_the_board_reopened() {
     }));
     let much_later = [&later[..], &["b5a4", "g8f6", "e1g1", "f8e7", "f1e1", "b7b5", "a4b3", "d7d6", "c2c3", "e8g8",
         "h2h3", "c6b8", "d2d4", "b8d7", "c3c4", "c7c6", "c4b5", "a6b5", "b1c3", "c8b7"]].concat();
-    let reopened = left_answer(&mut frontend, DECLINE, &much_later, true);
+    let reopened = left_answer(&mut frontend, DECLINE, 2, &much_later, true);
     assert_eq!(reopened["draw_offered_by_opponent"], true, "a new offer is no declined one: {reopened}");
 }
 
