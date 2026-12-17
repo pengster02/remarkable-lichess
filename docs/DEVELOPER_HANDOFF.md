@@ -2199,6 +2199,13 @@ no QML warning:
   its thumbnail turned with b3 marked, and the board opened as "Casual
   Correspondence • 3 days/move", turned, with "2d 23h" on the player's
   clock. No QML warning.
+- Chess960 castling as Black, from "rbbqnnkr" (`VARIANT=chess960
+  PLAYER_COLOR=black OPPONENT_MOVES=a2a3,b2b3,c2c3`), where the king's
+  castle leaves it on g8. The board read "Casual Rapid • Chess960 • 10 min
+  + 0 sec/move", turned. After 1… Ng6 the king on g8, tapped, marked h8's
+  rook as its castle and f8 as a plain king move; h8 sent `g8h8`, as lila
+  takes a Chess960 castle, and the rook stood on f8 with the king still on
+  g8. No QML warning.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
