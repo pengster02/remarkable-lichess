@@ -1802,7 +1802,10 @@ With `NO_GAME` it starts with no game, and New game makes one:
   as a Rematch, is refused with its terms logged ("90+3").
 Its game runs on `CLOCK` (`600+0` by default, `90+3` for 1.5+3), which sets
 the clock, speed and perf that `gameFull`, the stream and the playing list
-report.
+report. As on lila the clocks run once each side has moved: each move is
+charged to its side with the increment added, and a side whose time runs
+out loses on time. `OPPONENT_MOVES` scripts Opp's moves (so a mate can be
+set up either way) and `OPPONENT_RESIGNS` has Opp resign at a given ply.
 With `INCOMING`, Opp challenges the player on that clock, taking Black: the
 challenge is listed and sent as the event stream opens, as lila does, and
 stays (`stay`) or is withdrawn that many seconds after the start. Accepting
@@ -1962,6 +1965,13 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   Accept opened its board on the challenge's ID as "Casual Blitz • 3 min +
   2 sec/move", White to move. Withdrawn by Opp while shown, the row went
   once the cancel arrived and Home read the list again.
+- Endings from the other side of the board: mated by Opp (`OPPONENT_MOVES=
+  e7e5,d8h4` after f3 and g4) read "You lost · Checkmate" with the king
+  marked; Opp resigning at ply 3 read "You won · Black resigned", Opp's
+  clock charged for its turn. At ¼ + 5 (Blitz, so the board takes it) the
+  player's clock ran down from 0:13 once each side had moved, and lila's
+  `outoftime` read "You lost · White ran out of time". At 15 + 0
+  (UltraBullet) Home listed the game as too fast for tablet play.
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.

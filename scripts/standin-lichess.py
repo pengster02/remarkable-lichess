@@ -64,7 +64,15 @@ As on Lichess:
   the challenge's ID. It plays one game per run: once one has started, a
   second request (a Rematch, say) is refused, and the log shows its terms.
 - CLOCK (start+increment in seconds, default 600+0, such as 90+3) is the
-  game's clock, with its speed, wherever Lichess shows them.
+  game's clock, with its speed, wherever Lichess shows them. Each side
+  starts ten seconds down (at most a tenth of its time), as if a move or
+  two had gone by. As on lila the clocks run once each side has moved: a
+  move is charged to its side and earns the increment, and a side whose
+  time runs out loses on time (outoftime).
+- OPPONENT_MOVES (comma-separated UCI, such as "e7e5,b8c6,g8f6") are Opp's
+  moves in order, each played if legal then (otherwise Opp picks one), so
+  a mate can be set up either way. OPPONENT_RESIGNS (a ply count) has Opp
+  resign instead of moving once the game reaches that ply.
 - INCOMING has Opp challenge the player on the CLOCK, Opp taking Black:
   "stay" leaves the challenge until the player answers it, and a number of
   seconds has Opp withdraw it that long after the start (challengeCanceled).
@@ -227,8 +235,15 @@ class Game:
         self.limit, self.increment = int(limit), int(increment or 0)
         self.clock_terms, self.speed = time_control({"clock.limit": [str(self.limit)],
                                                      "clock.increment": [str(self.increment)]})
-        # Ten seconds used, as if a move or two had gone by.
-        self.remaining_ms = self.limit * 1000 - min(10_000, self.limit * 100)
+        # Ten seconds used, as if a move or two had gone by; then each
+        # side's time as of the start of its turn, and when the clock of
+        # the side to move started (None while the clocks stand).
+        start_ms = self.limit * 1000 - min(10_000, self.limit * 100)
+        self.times = {chess.WHITE: start_ms, chess.BLACK: start_ms}
+        self.turn_began = None
+        self.scripted = [move.strip() for move in (environ.get("OPPONENT_MOVES") or "").split(",") if move.strip()]
+        resigns = environ.get("OPPONENT_RESIGNS")
+        self.resigns_at = int(resigns) if resigns else None
         self.challenge_answer = environ.get("CHALLENGE_ANSWER") or "accept"
         if self.challenge_answer not in ("accept", "decline"):
             raise ValueError(f"CHALLENGE_ANSWER: {self.challenge_answer} is neither accept nor decline")
@@ -248,8 +263,8 @@ class Game:
 
     # Lines, as the Board API streams them.
     def state_line(self):
-        line = {"type": "gameState", "moves": " ".join(self.moves), "wtime": self.remaining_ms,
-                "btime": self.remaining_ms, "winc": self.increment * 1000, "binc": self.increment * 1000,
+        line = {"type": "gameState", "moves": " ".join(self.moves), "wtime": self.time_left(chess.WHITE),
+                "btime": self.time_left(chess.BLACK), "winc": self.increment * 1000, "binc": self.increment * 1000,
                 "status": self.status}
         line.update({flag: True for flag, on in self.flags.items() if on})
         if self.winner:
@@ -302,7 +317,7 @@ class Game:
             "gameId": self.id, "fullId": self.id + "abcd", "color": "white", "fen": self.board.fen(),
             "hasMoved": bool(self.moves), "isMyTurn": self.board.turn == chess.WHITE,
             "lastMove": self.moves[-1] if self.moves else "", "perf": self.speed, "speed": self.speed, "rated": False,
-            "secondsLeft": self.remaining_ms // 1000, "source": self.source, "variant": {"key": "standard", "name": "Standard"},
+            "secondsLeft": self.time_left(chess.WHITE) // 1000, "source": self.source, "variant": {"key": "standard", "name": "Standard"},
             "opponent": opponent}
 
     def start(self, source, ai_level=None, game_id=GAME):
@@ -370,6 +385,43 @@ class Game:
         # flag is how an agreed draw is told from any other.
         self.status = status
         self.winner = winner
+        self.charge(increment=False)
+
+    # The clocks (lock held).
+    def time_left(self, color):
+        """The side's time in ms as Lichess reports it now."""
+        left = self.times[color]
+        if self.turn_began is not None and self.board.turn == color:
+            left -= (time.monotonic() - self.turn_began) * 1000
+        return max(0, round(left))
+
+    def charge(self, increment=True):
+        """Charges the side to move for its turn, before its move, with the
+        increment once the clocks run."""
+        if self.turn_began is not None:
+            mover = self.board.turn
+            self.times[mover] = self.time_left(mover) + (self.increment * 1000 if increment else 0)
+            self.turn_began = None
+
+    def start_turn(self):
+        """After a move or takeback: the side to move's clock runs once each
+        side has moved (lila's clock starts at ply 2), until its flag falls."""
+        running = self.status == "started" and len(self.moves) >= 2
+        self.turn_began = time.monotonic() if running else None
+        if running:
+            flag = threading.Timer(self.times[self.board.turn] / 1000, self.flag_falls,
+                                   (self.board.turn, self.turn_began))
+            flag.daemon = True
+            flag.start()
+
+    def flag_falls(self, color, began):
+        with self.lock:
+            if self.status != "started" or self.turn_began != began:
+                return
+            self.finish("outoftime", "black" if color == chess.WHITE else "white")
+            self.times[color] = 0
+            self.push_state()
+        print(f"{'player' if color == chess.WHITE else 'opponent'} runs out of time", flush=True)
 
     def finish_if_over(self):
         if self.board.is_checkmate():
@@ -379,11 +431,13 @@ class Game:
 
     def play(self, move):
         """Plays the player's move (lock held); returns what follows it."""
+        self.charge()
         self.board.push(move)
         self.moves.append(move.uci())
         # A move declines what Opp offered.
         self.flags["bdraw"] = self.flags["btakeback"] = False
         self.finish_if_over()
+        self.start_turn()
         return self.after_player_move if self.status == "started" else None
 
     def play_late(self, move):
@@ -417,6 +471,7 @@ class Game:
             self.flags["btakeback"] = False
             self.board.pop()
             self.moves.pop()
+            self.start_turn()
             print(f"player accepts the takeback; moves now {' '.join(self.moves) or '-'}", flush=True)
             return None, self.after_player_move
         if command in ("takeback/yes", "takeback/true"):
@@ -481,11 +536,22 @@ class Game:
         with self.lock:
             if self.status != "started" or self.board.turn != chess.BLACK:
                 return
-            move = self.random.choice(list(self.board.legal_moves))
+            if self.resigns_at is not None and len(self.moves) >= self.resigns_at:
+                self.finish("resign", "white")
+                self.push_state()
+                print("opponent resigns", flush=True)
+                return
+            legal = list(self.board.legal_moves)
+            scripted = self.scripted.pop(0) if self.scripted else None
+            move = next((move for move in legal if move.uci() == scripted), None) or self.random.choice(legal)
+            if scripted and move.uci() != scripted:
+                print(f"opponent cannot play {scripted} here", flush=True)
+            self.charge()
             self.board.push(move)
             self.moves.append(move.uci())
             self.flags["wdraw"] = False
             self.finish_if_over()
+            self.start_turn()
             offer = self.offers.pop(len(self.moves), None) if self.status == "started" else None
             if offer:
                 self.flags["b" + offer] = True
@@ -523,6 +589,7 @@ class Game:
         for _ in range(count):
             self.board.pop()
             self.moves.pop()
+        self.start_turn()
 
     def answer_takeback(self):
         time.sleep(self.answer_after)
