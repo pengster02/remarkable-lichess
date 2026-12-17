@@ -1594,8 +1594,12 @@ Minimum emulator smoke test:
   `lobby`/`pool` games at Rapid or slower; `gameFull` has no `source`, so
   `HomeGameList` records it from the playing list and `gameStart`, and a board
   opened before either takes it from that `gameStart`. No terms are
-  sent for arena, Swiss or simul games (`paired_event`), unlimited or
-  part-minute clocks, or an unverified side.
+  sent for arena, Swiss or simul games (`paired_event`), unlimited clocks,
+  a part-minute start other than 15, 30, 45 or 90 s, or an unverified side.
+  Those four starts come as `limit_seconds` in place of `minutes`. New game
+  sends them the same way, as `limit_seconds` with `minutes` 0. Its minute
+  steps take ¼, ½, ¾ and 1.5 below two minutes, as lila's custom setup
+  does, and its summaries write them as Lichess does ("1.5+3 Blitz").
 - `paired_event` ("arena", "swiss", "simul") on `GameStarted` and `BoardState`
   marks an event game. `gameFull` names an arena (`tournamentId`) but never a
   Swiss, so the backend takes the event from the playing list and `gameStart`;

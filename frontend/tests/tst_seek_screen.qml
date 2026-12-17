@@ -869,6 +869,94 @@ TestCase {
         compare(findChild(seek, "incrementField").text, "10")
     }
 
+    // Below two minutes the steps are Lichess's own (lila's custom-game
+    // slider): ¼, ½, ¾, 1 and 1.5, written as Lichess writes them.
+    function test_minuteStepsTakeLichessSecondsStarts() {
+        findChild(seek, "timeControlCustom").clicked()
+        var minutes = findChild(seek, "minutesField")
+        var fewer = findChild(seek, "minutesFieldDecrease")
+        var more = findChild(seek, "minutesFieldIncrease")
+        minutes.text = "0"
+        var shown = []
+        for (var i = 0; i < 6; ++i) {
+            more.clicked()
+            shown.push(minutes.text)
+        }
+        compare(shown, ["¼", "½", "¾", "1", "1.5", "2"])
+        compare(seek.clockMinutes, 2)
+        fewer.clicked()
+        compare(minutes.text, "1.5")
+        compare(seek.clockMinutes, 1.5)
+        fewer.clicked()
+        compare(minutes.text, "1")
+        fewer.clicked()
+        compare(minutes.text, "¾")
+        compare(seek.clockMinutes, 0.75)
+    }
+
+    // Each action sends a seconds start as limit_seconds with minutes 0, as
+    // the backend takes it, and its summary says it as Lichess does.
+    function test_aSecondsStartIsSentAsLimitSeconds_data() {
+        return [
+            {tag: "public seek", mode: "seek", submit: "submitSeek", type: "CreateSeek", typed: "1.5",
+             seconds: 90, increment: 10, summary: "1.5+10 Rapid · Casual · Random color"},
+            {tag: "direct challenge", mode: "challenge", submit: "submitChallenge", type: "CreateChallenge",
+             typed: "½", seconds: 30, increment: 5, summary: "opponent · ½+5 Blitz · Casual · Random color"},
+            {tag: "share link", mode: "open", submit: "submitOpenChallenge", type: "CreateOpenChallenge",
+             typed: ".75", seconds: 45, increment: 4, summary: "¾+4 Blitz · Casual"},
+            {tag: "computer", mode: "computer", submit: "submitComputerGame", type: "ChallengeAi",
+             typed: "0.25", seconds: 15, increment: 5}
+        ]
+    }
+
+    function test_aSecondsStartIsSentAsLimitSeconds(data) {
+        seek.selectMode(data.mode)
+        findChild(seek, "timeControlCustom").clicked()
+        findChild(seek, "minutesField").text = data.typed
+        findChild(seek, "incrementField").text = String(data.increment)
+        findChild(seek, "usernameField").text = "opponent"
+        seek[data.submit]()
+        compare(seek.formError, "")
+        compare(sentMessages.length, 1)
+        var sent = sentMessages[0]
+        compare(sent.type, data.type)
+        compare(sent.minutes, 0)
+        compare(sent.limit_seconds, data.seconds)
+        compare(sent.increment, data.increment)
+        if (data.summary) compare(seek.matchSummary, data.summary)
+        seek.cancelWaiting()
+    }
+
+    // Any other part of a minute is no start Lichess takes.
+    function test_aFractionLichessDoesNotTakeSaysSo_data() {
+        return [{tag: "2.5", typed: "2.5"}, {tag: "0.3", typed: "0.3"}, {tag: "1,5", typed: "1,5"}]
+    }
+
+    function test_aFractionLichessDoesNotTakeSaysSo(data) {
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "opponent"
+        findChild(seek, "timeControlCustom").clicked()
+        findChild(seek, "minutesField").text = data.typed
+        findChild(seek, "incrementField").text = "5"
+        seek.submitChallenge()
+        compare(sentMessages.length, 0)
+        compare(seek.formError, "Minutes must be whole, or ¼, ½, ¾ or 1.5.")
+    }
+
+    // The next visit shows a seconds start as it was left.
+    function test_aSecondsStartIsRemembered() {
+        seek.selectMode("challenge")
+        findChild(seek, "timeControlCustom").clicked()
+        findChild(seek, "minutesField").text = "½"
+        findChild(seek, "incrementField").text = "5"
+        compare(SeekMemory.recall().minutes, 0.5)
+        var next = openAgain()
+        compare(findChild(next, "minutesField").text, "½")
+        compare(next.clockMinutes, 0.5)
+        verify(findChild(next, "timeControlCustom").selected)
+        compare(findChild(next, "timeControlCustom").caption, "Blitz")
+    }
+
     // Every Lichess form stops increments at 180 s (lila HookConfig).
     function test_incrementStepperStopsAtTheModeLimit_data() {
         return [{tag: "quick pairing", mode: "seek", limit: 180},

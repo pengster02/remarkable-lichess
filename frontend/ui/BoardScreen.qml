@@ -3980,7 +3980,7 @@ Rectangle {
         boardScreen.playAgain({
             kind: terms.username ? "challenge" : "computer",
             username: terms.username || "", level: terms.level || 0,
-            minutes: terms.minutes, increment: terms.increment, days: terms.days,
+            minutes: terms.minutes, limit_seconds: terms.limit_seconds, increment: terms.increment, days: terms.days,
             rated: terms.rated === true, color: terms.color, fen: terms.fen || "",
             variant: terms.variant || ""
         })
@@ -4029,7 +4029,8 @@ Rectangle {
         // takes it), so a rated Chess960 game by days pairs rated again.
         var chess960ByDays = terms.variant === "chess960" && terms.days > 0
         boardScreen.playAgain({
-            kind: "seek", minutes: terms.minutes, increment: terms.increment, days: terms.days,
+            kind: "seek", minutes: terms.minutes, limit_seconds: terms.limit_seconds, increment: terms.increment,
+            days: terms.days,
             rated: terms.rated === true || (chess960ByDays && boardScreen.resultRated === true),
             variant: terms.variant || ""
         })
