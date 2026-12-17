@@ -1001,7 +1001,14 @@ struct ChallengeList {
     // Its sign-in has ended: a withdrawal finishing later shows nothing,
     // even once the same account signs in again with a list of its own.
     retired: bool,
+    // Games against the computer the account stream announced first, with
+    // the level and when (boot clock), newest last: a computer game whose
+    // creation answer was lost is found among them (lost_computer_game).
+    computer_starts: VecDeque<(String, u8, Instant)>,
 }
+
+/// How many announced computer games are kept for a lost creation answer.
+const KEPT_COMPUTER_STARTS: usize = 8;
 
 /// How long Lichess keeps a real-time challenge whose sender left.
 const OFFLINE_CHALLENGE_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
@@ -1143,6 +1150,19 @@ impl ChallengeList {
         }
         let offers = &self.rematch_offers;
         self.listed_offers.retain(|id| offers.iter().any(|(offer, _, _)| offer.id == *id));
+    }
+
+    fn note_computer_start(&mut self, id: &str, level: u8, at: Instant) {
+        if self.computer_starts.len() >= KEPT_COMPUTER_STARTS {
+            self.computer_starts.pop_front();
+        }
+        self.computer_starts.push_back((id.to_owned(), level, at));
+    }
+
+    /// Takes a computer game at `level` first announced at or after `since`.
+    fn take_computer_start(&mut self, level: u8, since: Instant) -> Option<String> {
+        let index = self.computer_starts.iter().position(|(_, at_level, at)| *at_level == level && *at >= since)?;
+        self.computer_starts.remove(index).map(|(id, _, _)| id)
     }
 
     fn observe_start(&mut self, id: &str) -> (bool, Option<Vec<ChallengeInfo>>) {
@@ -5158,6 +5178,9 @@ async fn read_account_events(
                         let first_announcement = {
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             let (first, changed) = list.observe_start(&game.id);
+                            if let Some(level) = game.opponent.as_ref().and_then(|opponent| opponent.ai).filter(|_| first) {
+                                list.note_computer_start(&game.id, level, crate::boot_clock::now());
+                            }
                             if let Some(challenges) = changed {
                                 send_locked(replier, write_lock, &list.pending_message(challenges, true));
                             }
@@ -8219,6 +8242,9 @@ async fn run_match_request(
 ) {
     let MatchCompletion { creation_done, correspondence_post, challenge_declines, challenge_list, signed_in, config_dir } = completion;
     let MatchRequest { increment, request_id, .. } = request;
+    // Before the creation POST: a computer game announced since may be one
+    // it made whose answer was lost.
+    let sent_at = crate::boot_clock::now();
     let limit_seconds = request.clock_limit_seconds();
     let clock = request.clock();
     let chess960 = request.chess960();
@@ -8350,6 +8376,13 @@ async fn run_match_request(
             url_black: challenge.url_black,
             request_id,
         }),
+        Err((error, None)) if outcome_unknown(&error) && matches!(request.kind, MatchKind::Computer { .. }) => {
+            let MatchKind::Computer { level, .. } = request.kind else { unreachable!("matched above") };
+            match lost_computer_game(challenge_list.as_ref(), level, sent_at).await {
+                Some(game_id) => Ok(BackendMessage::ComputerGameCreated { game_id, request_id }),
+                None => Err((anyhow::Error::new(LostComputerGame), None)),
+            }
+        }
         Err(failure) => Err(failure),
     };
     let reply = match result {
@@ -8377,6 +8410,44 @@ async fn run_match_request(
         post.outcome = Some((reply.clone(), crate::boot_clock::now()));
     }
     send_locked(&replier, &write_lock, &reply);
+}
+
+/// How long a computer game whose creation answer was lost is looked for
+/// among the account stream's announcements.
+const LOST_COMPUTER_GAME_WAIT: Duration = Duration::from_secs(5);
+
+/// A computer game request whose answer was lost: the game may have started.
+/// Asking again could start a second one, so the player is pointed to Home.
+#[derive(Debug)]
+struct LostComputerGame;
+
+impl std::fmt::Display for LostComputerGame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Lichess didn't answer. If the game started, it is on Home.")
+    }
+}
+
+impl std::error::Error for LostComputerGame {}
+
+/// The game Lichess started for a computer game request whose answer was
+/// lost: one at the requested level that the account stream announced first
+/// since the request was sent, within LOST_COMPUTER_GAME_WAIT.
+async fn lost_computer_game(
+    list: Option<&Arc<std::sync::Mutex<ChallengeList>>>,
+    level: u8,
+    sent_at: Instant,
+) -> Option<String> {
+    let list = list?;
+    let deadline = crate::boot_clock::now() + LOST_COMPUTER_GAME_WAIT;
+    loop {
+        if let Some(id) = list.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take_computer_start(level, sent_at) {
+            return Some(id);
+        }
+        if crate::boot_clock::now() >= deadline {
+            return None;
+        }
+        crate::wake_timer::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 // What a creation call made, for run_match_request to follow up.

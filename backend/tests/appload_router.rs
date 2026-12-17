@@ -70,6 +70,7 @@ fn main() {
             a_challenge_slept_on_is_withdrawn_at_the_wake,
             a_start_in_seconds_reaches_lichess_in_its_own_units,
             a_chat_limit_holds_the_presets_until_it_runs,
+            a_computer_game_whose_answer_was_lost_is_found,
             a_qr_code_slept_past_expires_at_the_wake,
             a_reply_slept_on_mid_body_fails_at_the_wake,
             a_move_slept_on_is_settled_at_the_wake,
@@ -2136,6 +2137,48 @@ fn resume_as_other_account(lichess: &mock_lichess::MockLichess, frontend: &mut F
     let mut board = BoardModel::default();
     board.read(frontend, "the other account's board", moves.len());
     board
+}
+
+/// The answer to a computer game request is lost, though Lichess started the
+/// game: the account stream's announcement of a game at the requested level
+/// opens it, rather than a retry starting a second one. A game against
+/// another level, or one announced before the request, is not taken for it.
+/// Without an announcement the player is pointed to Home, not told to retry.
+#[cfg(feature = "test-endpoint")]
+fn a_computer_game_whose_answer_was_lost_is_found() {
+    const AI: &str = "POST /api/challenge/ai";
+    let (lichess, mut frontend) = signed_in("lost-computer-game");
+    let start = |id: &str, level: u8| json!({"type": "gameStart", "game": {
+        "id": id, "gameId": id, "fullId": format!("{id}abcd"), "color": "white",
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "lastMove": "", "source": "ai", "speed": "rapid", "rated": false, "status": {"id": 20, "name": "started"},
+        "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
+        "opponent": {"id": null, "username": format!("A.I. level {level}"), "ai": level},
+        "compat": {"bot": false, "board": true},
+    }});
+    // An older game at the same level, announced before the request.
+    lichess.push("/api/stream/event", start("old00001", 4));
+    frontend.read_until("the older game", |replies| {
+        replies.iter().any(|reply| reply["type"] == "GameStarted" && reply["game_id"] == "old00001")
+    });
+    lichess.hang_up(AI);
+    frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 9320}));
+    lichess.wait_for_request(AI);
+    lichess.push("/api/stream/event", start("lvl30001", 3));
+    lichess.push("/api/stream/event", start("lost0001", 4));
+    let created = |reply: &Value| reply["type"] == "ComputerGameCreated" && reply["request_id"] == 9320;
+    let replies = frontend.read_until("the found game", |replies| replies.iter().any(created));
+    assert_eq!(replies.into_iter().find(created).unwrap()["game_id"], "lost0001");
+    // Lost again, and nothing started this time.
+    frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 9321}));
+    let failed = |reply: &Value| reply["type"] == "MatchCreationFailed" && reply["request_id"] == 9321;
+    let asked = Instant::now();
+    let replies = frontend.read_until("the lost request", |replies| replies.iter().any(failed));
+    assert!(asked.elapsed() >= Duration::from_secs(4), "looked for {:?}", asked.elapsed());
+    assert_eq!(replies.into_iter().find(failed).unwrap()["message"],
+        "Lichess didn't answer. If the game started, it is on Home.");
+    assert_eq!(lichess.requests().iter().filter(|request| *request == AI).count(), 2, "{:#?}", lichess.requests());
+    drop((frontend, lichess));
 }
 
 /// A game against Stockfish: created from New game, then a takeback goes
