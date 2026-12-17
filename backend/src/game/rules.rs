@@ -125,12 +125,14 @@ pub fn starting_position(initial_fen: &str) -> Result<Chess> {
     // castling rights, odds with extra pieces, and impossible checks.
     let mode = CastlingMode::detect(fen.as_setup());
     // Extra material only within scalachess validSide(strict): at most 16 pieces
-    // and 8 pawns per side. Beyond that a position can exceed the 270 moves that
-    // shakmaty 0.30's MoveList holds, and move generation would panic:
-    // kBQQQQQB/BR5Q/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/BQQQQQQK w does. A search within the
-    // limits found nothing past 203. lila takes more in a friend or API
-    // challenge (strict only for the computer); the board says it cannot
-    // play such a start before it is accepted.
+    // and 8 pawns per side. Within that a side has at most 15 * 27 + 10 legal
+    // moves (no piece has more than a queen's 27, a king 8 and two castles),
+    // which shakmaty's MoveList holds with its "variant" feature (450), not
+    // without it (270: a search found 237 within the limits). Beyond the
+    // limits move generation could panic: kBQQQQQB/BR5Q/Q6Q/Q6Q/Q6Q/Q6Q/Q6Q/
+    // BQQQQQQK w would. lila takes more in a friend or API challenge (strict
+    // only for the computer); the board says it cannot play such a start
+    // before it is accepted.
     let board = &fen.as_setup().board;
     let within_lichess_limits = Color::ALL.into_iter()
         .all(|color| board.by_color(color).count() <= 16 && (board.by_color(color) & board.pawns()).count() <= 8);
@@ -702,6 +704,16 @@ mod conformance_tests {
                 assert_eq!(app_perft(&pos, depth), nodes, "{fen} depth {depth}");
             }
         }
+    }
+
+    // A start Lichess takes (16 pieces a side at most) fits the move list:
+    // no piece has more moves than a queen's 27, nor a king than 8 and two
+    // castles. This one, found by search, has 237 legal moves.
+    #[test]
+    fn the_move_list_holds_every_start_within_lichess_limits() {
+        assert!(shakmaty::MoveList::new().capacity() >= 15 * 27 + 10);
+        let fen = "2QbQ1nk/Q5Rb/3Q1Q2/1Q5Q/4Q3/1Q5Q/3Q3n/QbQ3QK w - - 0 1";
+        assert_eq!(legal_moves(&starting_position(fen).unwrap()).len(), 237);
     }
 
     #[test]
