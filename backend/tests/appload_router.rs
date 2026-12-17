@@ -62,6 +62,7 @@ fn main() {
             a_signed_in_game_is_played_to_the_end,
             a_dropped_game_stream_catches_up_after_reconnecting,
             a_board_slept_on_is_reopened_at_the_wake,
+            a_board_slept_on_before_its_answer_is_reopened,
             an_account_slept_on_catches_up_at_the_wake,
             an_account_stream_slept_on_before_its_answer_is_reopened,
             a_sleep_while_reconnecting_starts_the_backoff_over,
@@ -839,6 +840,39 @@ fn a_board_slept_on_is_reopened_at_the_wake() {
     let spent = before - after["white_time_ms"].as_u64().unwrap();
     assert!((10_000..12_000).contains(&spent), "{spent} ms spent in a 10 s sleep: {after}");
     assert_eq!(opens(), 2, "{:#?}", lichess.requests());
+}
+
+/// As the account stream above, the board's: a sleep before Lichess answered
+/// counts toward the 30 seconds the board waits for its first line.
+#[cfg(feature = "test-endpoint")]
+fn a_board_slept_on_before_its_answer_is_reopened() {
+    let (lichess, mut frontend) = signed_in_with("board-slept-before-answer", |lichess| lichess.hold_stream(GAME));
+    frontend.send(json!({"type": "ResumeGame", "game_id": "g1"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while count_opens(&lichess) < 1 {
+        assert!(Instant::now() < deadline, "the board was not asked for: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Shorter than the wait for a stream's headers, so the request stands.
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 15_000}));
+    frontend.send(json!({"type": "RequestHome", "request_id": 2}));
+    frontend.read_until("Home after the first sleep", |replies| has_type(replies, "HomeState"));
+    lichess.release(&format!("GET {GAME}"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lichess.stream_open(GAME) {
+        assert!(Instant::now() < deadline, "the board was not answered: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(count_opens(&lichess), 1, "{:#?}", lichess.requests());
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 16_000}));
+    let woke = Instant::now();
+    let deadline = woke + Duration::from_secs(5);
+    while count_opens(&lichess) < 2 {
+        assert!(Instant::now() < deadline, "the board slept on since its request was kept: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(woke.elapsed() < Duration::from_secs(3), "reopened {:?} after the wake", woke.elapsed());
 }
 
 #[cfg(feature = "test-endpoint")]

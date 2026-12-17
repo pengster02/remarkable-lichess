@@ -1363,7 +1363,8 @@ Minimum emulator smoke test:
   waking, and a move sent just before a sleep is settled on waking (as a
   move whose answer was lost), not 30 or 20 seconds awake later. A stream's
   idle time runs from its request until the first line, so a sleep before
-  Lichess answered counts too.
+  Lichess answered counts too, and the boot clock is read again once the
+  wake timer is armed, so a sleep while it was being armed is not lost.
 - Move notation is directly tappable and automatically reveals the current move.
 - Clock chips use a fixed shared width so both player bars remain aligned when
   a clock changes from two-digit to one-digit minutes; a clock of an hour or

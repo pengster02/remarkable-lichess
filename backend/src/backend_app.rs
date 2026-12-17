@@ -7870,6 +7870,28 @@ async fn next_stream_line(
     crate::wake_timer::timeout(idle_timeout, lines.next()).await
 }
 
+/// `wake_timer::timeout` until a boot-clock `deadline`. The wake timer counts
+/// from when its first poll arms it, so the clock is read again after that
+/// poll: a sleep between the reading the wait came from and the arming
+/// counts toward neither, and would otherwise leave the whole wait to run
+/// again after the wake.
+async fn timeout_at<F: std::future::Future>(
+    deadline: Instant,
+    future: F,
+) -> Result<F::Output, crate::wake_timer::TimedOut> {
+    use std::future::Future as _;
+    use std::task::Poll;
+    let wait = deadline.saturating_duration_since(crate::boot_clock::now());
+    let mut armed = std::pin::pin!(crate::wake_timer::timeout(wait, future));
+    if let Poll::Ready(result) = std::future::poll_fn(|cx| Poll::Ready(armed.as_mut().poll(cx))).await {
+        return result;
+    }
+    if crate::boot_clock::now() >= deadline {
+        return Err(crate::wake_timer::TimedOut);
+    }
+    armed.await
+}
+
 /// Waits for a line until `idle_timeout` after `last_line`, a boot-clock
 /// time that each line moves on. Before the first line it is when the
 /// stream was asked for, so a sleep that came before the read began counts
@@ -7879,8 +7901,8 @@ async fn next_stream_line_since(
     idle_timeout: Duration,
     last_line: &mut Instant,
 ) -> Result<Option<String>, crate::wake_timer::TimedOut> {
-    let wait = (*last_line + idle_timeout).saturating_duration_since(crate::boot_clock::now());
-    let read = next_stream_line(lines, wait).await;
+    use futures_util::StreamExt;
+    let read = timeout_at(*last_line + idle_timeout, lines.next()).await;
     if matches!(read, Ok(Some(_))) {
         *last_line = crate::boot_clock::now();
     }
@@ -8489,6 +8511,11 @@ fn spawn_game_stream(
                 announce_game_reconnect(&replier, &write_lock, &session_handle, &account.home_games, &game_id, None).await;
             }
             let mut delivery = StreamDelivery::default();
+            // On the boot clock, as are the deadlines below, and from the
+            // request: a sleep counts toward each, a sleep before Lichess
+            // answered included, so a stream the tablet slept on is reopened
+            // at the wake rather than trusted for another wait.
+            let requested_by_boot_clock = crate::boot_clock::now();
             let response = client.stream_game(&game_id).await;
             if let Err(error) = &response {
                 if is_unauthorized(error) {
@@ -8520,17 +8547,13 @@ fn spawn_game_stream(
             if let Ok(mut lines) = response {
                 let connected_at = Instant::now();
                 delivery = StreamDelivery::connected();
-                // On the boot clock, as are the deadlines below: a sleep counts
-                // toward each, so a stream the tablet slept on is reopened at
-                // the wake rather than trusted for another wait.
-                let connected_by_boot_clock = crate::boot_clock::now();
-                let mut readiness = GameStreamReadiness::AwaitingSnapshot(connected_by_boot_clock + STREAM_IDLE_TIMEOUT);
+                let mut readiness = GameStreamReadiness::AwaitingSnapshot(requested_by_boot_clock + STREAM_IDLE_TIMEOUT);
                 // Kept from the last line: nothing else on this loop restarts it.
-                let mut idle_deadline = connected_by_boot_clock + STREAM_IDLE_TIMEOUT;
+                let mut idle_deadline = requested_by_boot_clock + STREAM_IDLE_TIMEOUT;
                 let mut opponent_departure = None;
                 let mut departure_expiry: Option<Instant> = None;
                 awaiting_final_position |= account.home_games.has_finished(&game_id);
-                let mut final_deadline = awaiting_final_position.then_some(connected_by_boot_clock + FINAL_POSITION_REFRESH_INTERVAL);
+                let mut final_deadline = awaiting_final_position.then_some(requested_by_boot_clock + FINAL_POSITION_REFRESH_INTERVAL);
                 loop {
                     // Give the existing stream time to deliver its last frame.
                     // Reopening immediately drops that frame, and keepalives
@@ -8543,6 +8566,7 @@ fn spawn_game_stream(
                     if timeout.is_zero() {
                         break;
                     }
+                    let read_deadline = now + timeout;
                     let read = tokio::select! {
                         _ = account.home_games.finish_observed.notified(), if final_deadline.is_none() => {
                             if account.home_games.has_finished(&game_id)
@@ -8553,8 +8577,7 @@ fn spawn_game_stream(
                             }
                             continue;
                         }
-                        _ = crate::wake_timer::sleep(departure_expiry
-                                .map_or(Duration::ZERO, |expiry| expiry.saturating_duration_since(crate::boot_clock::now()))),
+                        _ = timeout_at(departure_expiry.unwrap_or_else(crate::boot_clock::now), std::future::pending::<()>()),
                             if departure_expiry.is_some() => {
                             departure_expiry = None;
                             opponent_departure = None;
@@ -8567,7 +8590,7 @@ fn spawn_game_stream(
                             }
                             continue;
                         }
-                        read = next_stream_line(&mut lines, timeout) => read,
+                        read = timeout_at(read_deadline, futures_util::StreamExt::next(&mut lines)) => read,
                     };
                     let Ok(Some(line)) = read else { break };
                     delivery.line(connected_at);
