@@ -405,6 +405,8 @@ struct AfterGameChatRead {
     from_start: bool,
     // For a board opened mid-game, the chat as it opened, when read.
     before_board: Option<Vec<BoardChatLine>>,
+    // The account's wait on chat reads (AccountGames::chat_read_wait).
+    read_wait: HeaderRetryCooldown,
 }
 
 /// Shows the opponent's chat lines the game stream did not, as it closed at
@@ -419,11 +421,19 @@ async fn follow_after_game_chat(
 ) {
     let AfterGameChatRead {
         client, game_id, opponent_id, opponent_name, player_id, presets, credential_rejected, shown, from_start,
-        before_board,
+        before_board, read_wait,
     } = read;
     let mut seen: Option<Vec<BoardChatLine>> = None;
     let mut gaps = AFTER_GAME_CHAT_GAPS.into_iter();
+    let window_end = crate::boot_clock::now() + AFTER_GAME_CHAT_GAPS.iter().sum::<Duration>();
     loop {
+        // A wait Lichess asked is waited out, unless it outlasts the window.
+        if let Some(left) = read_wait.remaining() {
+            if crate::boot_clock::now() + left > window_end {
+                return;
+            }
+            crate::wake_timer::sleep(left).await;
+        }
         match client.game_chat(&game_id).await {
             Ok(lines) => {
                 // The first read: what follows the stream's own lines, or all
@@ -462,8 +472,10 @@ async fn follow_after_game_chat(
                 report_account_rejection(&replier, &credential_rejected);
                 return;
             }
-            Err(error) if is_rate_limited(&error) => return,
-            Err(error) => log::info!("game {game_id}'s chat unread after the end: {error}"),
+            Err(error) => {
+                log::info!("game {game_id}'s chat unread after the end: {error}");
+                read_wait.start_wait(&error);
+            }
         }
         let Some(gap) = gaps.next() else { return };
         crate::wake_timer::sleep(gap).await;
@@ -740,6 +752,10 @@ struct AccountGames {
     // Lichess refused add-time for want of challenge:write: a pasted token
     // may hold only board:play. Scopes alone can miss other grants.
     give_time_denied: std::sync::atomic::AtomicBool,
+    // The wait Lichess last asked of the account's game chat reads: a board
+    // opened mid-game skips its read while it runs, and the reads after the
+    // end wait it out within their two minutes.
+    chat_read_wait: HeaderRetryCooldown,
 }
 
 const KEPT_CHALLENGE_RULES: usize = 32;
@@ -9313,12 +9329,16 @@ fn spawn_game_stream(
                                             }
                                             s.give_time_refused = account.home_games.give_time_denied.load(Ordering::Relaxed);
                                             chat_kind.store(s.has_player_chat(), Ordering::Relaxed);
+                                            let read_wait = &account.home_games.chat_read_wait;
                                             if !is_over && s.has_player_chat() && chat_from_start == Some(false)
-                                                && chat_before_board.is_empty() {
-                                                let (client, game_id) = (client.clone(), game_id.clone());
+                                                && chat_before_board.is_empty() && read_wait.remaining().is_none() {
+                                                let (client, game_id, read_wait) = (client.clone(), game_id.clone(), read_wait.clone());
                                                 chat_before_board.spawn(async move {
                                                     client.game_chat(&game_id).await
-                                                        .inspect_err(|error| log::info!("game {game_id}'s chat unread as the board opened: {error}"))
+                                                        .inspect_err(|error| {
+                                                            log::info!("game {game_id}'s chat unread as the board opened: {error}");
+                                                            read_wait.start_wait(error);
+                                                        })
                                                         .ok()
                                                 });
                                             }
@@ -9524,6 +9544,7 @@ fn spawn_game_stream(
                 client, game_id, opponent_id, opponent_name, player_id: account.player_id.clone(),
                 presets: account.chat_presets.clone(), credential_rejected: account.credential_rejected.clone(),
                 shown: stream_chat, from_start: chat_from_start.unwrap_or(false), before_board,
+                read_wait: account.home_games.chat_read_wait.clone(),
             };
             chat_after_end.start(follow_after_game_chat(read, replier, write_lock));
         }

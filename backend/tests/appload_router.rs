@@ -77,6 +77,7 @@ fn main() {
             a_board_opened_mid_game_does_not_show_old_chat_again,
             a_board_opened_mid_game_shows_a_line_said_as_the_game_ended,
             a_line_after_only_lichess_notices_still_shows,
+            a_limited_chat_read_is_waited_out_after_the_end,
             a_computer_game_whose_answer_was_lost_is_found,
             a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
@@ -3315,6 +3316,38 @@ fn the_opponents_chat_after_the_end_still_shows() {
     let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert_eq!(lines[0]["text"], "Good game", "{lines:#?}");
+    drop((frontend, lichess));
+}
+
+/// A chat read Lichess held off (a rate limit, or maintenance) holds the
+/// account's next ones for the wait it named: the reads after the end wait it out, rather than ask
+/// again at once or give up.
+#[cfg(feature = "test-endpoint")]
+fn a_limited_chat_read_is_waited_out_after_the_end() {
+    const CHAT: &str = "GET /api/board/game/g1/chat";
+    let (lichess, mut frontend) = signed_in_with("chat-read-limit", |lichess| {
+        // (A 429 waits Lichess's minute at least; maintenance names its own.)
+        lichess.route_with_headers(CHAT, 503, json!({"error": "Service unavailable"}), &[("retry-after", "2")]);
+    });
+    let opened = ["e2e4", "e7e5", "g1f3"];
+    let mut board = resume(&lichess, &mut frontend, &opened, human());
+    lichess.wait_for_request(CHAT);
+    let limited_at = Instant::now();
+    let reads = || lichess.requests().iter().filter(|request| *request == CHAT).count();
+    lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}]));
+    let finished = ["e2e4", "e7e5", "g1f3", "b8c6"];
+    lichess.push(GAME, game_state(&finished, "resign", Some("white")));
+    board.read(&mut frontend, "the finished board", finished.len());
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while reads() < 2 {
+        assert!(Instant::now() < deadline, "no read after the wait: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(limited_at.elapsed() >= Duration::from_millis(1_500), "read again within the wait");
+    // The reads go on: a line said after the first is shown.
+    lichess.route(CHAT, 200, json!([{"text": "Hello", "user": "opp"}, {"text": "gg", "user": "opp"}]));
+    let said = |reply: &Value| reply["type"] == "ChatLine" && reply["text"] == "gg";
+    frontend.read_until("the line after the wait", |replies| replies.iter().any(said));
     drop((frontend, lichess));
 }
 
