@@ -212,24 +212,25 @@ ends, as on a real wake. The scenarios:
   tablet.
 - Unreliable connections: a dropped game stream, a dropped account stream that
   repeats the games in progress, a reload mid-game, a chat limit that stays
-  with the account it held, a seek whose connection drops (withdrawn, as lila
-  may not notice for 10 s), a rate-limited move, a move whose answer is lost
-  to a timeout or to a gateway 504 (the next waits for the game stream to show
-  the board, its next line even a keepalive, however long that takes), a move
-  while the account's own takeback stands and the game stream is down (it
-  waits until the board shows whether the takeback was accepted), replies that
-  overtake a slow move or resignation, garbled stream lines, a move in a board
-  frame not read (the stream is opened again), a move or offer still on its
-  way when the board is left, the screen reloads, the app closes, or the
-  account signs out or switches (it still reaches Lichess, with the token
-  revoked at sign-out only once it is answered, holds the next move or
-  takeback on that game until Lichess shows it, and a board opened again
-  learns its answer, even one that landed with no board open: a declined draw
-  (only while the board shows the offer it answered, so a later offer still
-  shows), a berserk, a gift Lichess refused), an unknown ending, Home (a full
-  list of Lichess's 50 games says more may be on Lichess, and how many on the
-  player's move it left out) and game-stream outages that are waited out, an
-  account-stream outage, a limit on that stream that holds only its own
+  with the account it held, a sixth chat line within 10 s (held as a limit, as
+  Lichess drops it while still answering ok), a seek whose connection drops
+  (withdrawn, as lila may not notice for 10 s), a rate-limited move, a move
+  whose answer is lost to a timeout or to a gateway 504 (the next waits for
+  the game stream to show the board, its next line even a keepalive, however
+  long that takes), a move while the account's own takeback stands and the
+  game stream is down (it waits until the board shows whether the takeback was
+  accepted), replies that overtake a slow move or resignation, garbled stream
+  lines, a move in a board frame not read (the stream is opened again), a move
+  or offer still on its way when the board is left, the screen reloads, the
+  app closes, or the account signs out or switches (it still reaches Lichess,
+  with the token revoked at sign-out only once it is answered, holds the next
+  move or takeback on that game until Lichess shows it, and a board opened
+  again learns its answer, even one that landed with no board open: a declined
+  draw (only while the board shows the offer it answered, so a later offer
+  still shows), a berserk, a gift Lichess refused), an unknown ending, Home (a
+  full list of Lichess's 50 games says more may be on Lichess, and how many on
+  the player's move it left out) and game-stream outages that are waited out,
+  an account-stream outage, a limit on that stream that holds only its own
   account, and a token revoked while it reconnects or before a move or any
   other request, an aborted game Lichess has since removed, a game or
   challenge id Lichess could not have made (refused unsent), a game that ended
