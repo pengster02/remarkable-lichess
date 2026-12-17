@@ -2046,6 +2046,13 @@ no QML warning:
   on the status band. Home, tapped about 12 s after the end, stopped the
   reads: none came after the one at 7 s, and "still there?", typed at 20 s,
   was never read.
+- Open: with the board stream cut 0.3 s before Opp resigned
+  (`REPLY_AFTER=8 DROP_STREAM_AFTER=12.3`), the backend learned the end
+  from its reconnect a second later. "gg", typed 0.4 s after the end, was
+  already in its first read and counted as shown, so it never appeared.
+  "anyone?" at 12 s did. The first read's lines stand for what the stream
+  showed, which holds only when the stream itself delivered the end; this
+  was reported to the backend.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
