@@ -365,6 +365,18 @@ class StandinLichessTest(unittest.TestCase):
         self.request("POST", f"/api/board/game/{challenge['id']}/move/e2e4")
         self.read_until(stream, self.played(2))
 
+    def test_a_challenge_is_listed_with_the_terms_asked(self):
+        self.start(NO_GAME="1", PAIR_AFTER="5")
+        clock = json.loads(self.post_stream("/api/challenge/Friend", {
+            "rated": "false", "clock.limit": "90", "clock.increment": "3", "keepAliveStream": "true"}).readline())
+        self.assertEqual(clock["timeControl"], {"type": "clock", "limit": 90, "increment": 3, "show": "1.5+3"})
+        self.assertEqual((clock["speed"], clock["perf"]["name"]), ("blitz", "Blitz"))
+        days = json.loads(self.post_stream("/api/challenge/Pal", {
+            "rated": "false", "days": "3", "keepAliveStream": "true"}).readline())
+        self.assertEqual((days["timeControl"], days["speed"]),
+                         ({"type": "correspondence", "daysPerTurn": 3}, "correspondence"))
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["out"], [clock, days])
+
     def test_a_challenge_is_declined_or_withdrawn(self):
         self.start(NO_GAME="1", PAIR_AFTER="0.3", CHALLENGE_ANSWER="decline")
         events = self.open_stream("/api/stream/event")
@@ -400,6 +412,14 @@ class StandinLichessTest(unittest.TestCase):
         self.assertFalse(self.game.started, "a lost computer game starts only after the hang-up")
         start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
         self.assertEqual((start["source"], start["opponent"]["ai"]), ("ai", 2))
+
+    def test_a_correspondence_seek_fails_as_the_others_do(self):
+        self.start(NO_GAME="1", CREATE_FAILS="500,lost")
+        seek = b"rated=false&days=3&color=random"
+        self.assertEqual(self.request("POST", "/api/board/seek", seek)[0], 500)
+        with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+            self.request("POST", "/api/board/seek", seek)
+        self.assertEqual(self.request("POST", "/api/board/seek", seek), (200, {"id": "Seek0001"}))
 
     def test_a_lost_challenge_is_still_answered(self):
         self.start(NO_GAME="1", PAIR_AFTER="0.3", CREATE_FAILS="lost")

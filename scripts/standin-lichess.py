@@ -57,9 +57,11 @@ As on Lichess:
   level asked. A challenge to any username (keepAliveStream) is listed as
   sent and answered after PAIR_AFTER seconds as CHALLENGE_ANSWER says
   (accept, the default, or decline), unless the app cancels it first.
-  Whatever was asked, the game is 10+0 and unrated, with the player White;
-  it is StandIn1, or an accepted challenge's ID, as lila gives a challenge's
-  game the challenge's ID.
+  A sent challenge is listed with the terms asked, as lila lists it (its
+  timeControl, "show" such as "1.5+3", and speed). Whatever was asked, the
+  game is 10+0 and unrated, with the player White; it is StandIn1, or an
+  accepted challenge's ID, as lila gives a challenge's game the challenge's
+  ID.
 
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
@@ -120,6 +122,30 @@ EARLY_DRAW_PLIES = 60
 # ACTION_FAILS, CHAT_FAILS) it is carried out: within the 5 s the board waits
 # for a move on the stream.
 LOST_AFTER = 1.0
+
+# scalachess Clock.Config.limitString for the starts below a minute and 90 s.
+LIMIT_GLYPHS = {15: "¼", 30: "½", 45: "¾", 90: "1.5"}
+
+
+def time_control(form):
+    """A challenge's timeControl and speed as lila writes them for the terms
+    in a challenge request's form."""
+    if "clock.limit" in form:
+        limit = int(form["clock.limit"][0])
+        increment = int(form.get("clock.increment", ["0"])[0])
+        shown = str(limit // 60) if limit % 60 == 0 else LIMIT_GLYPHS.get(limit, f"{round(limit / 60, 2):g}")
+        # lila's Speed: the estimate is the start plus 40 increments.
+        estimate = limit + 40 * increment
+        speed = ("ultraBullet" if estimate < 30 else "bullet" if estimate < 180 else "blitz" if estimate < 480
+                 else "rapid" if estimate < 1500 else "classical")
+        return {"type": "clock", "limit": limit, "increment": increment, "show": f"{shown}+{increment}"}, speed
+    if "days" in form:
+        return {"type": "correspondence", "daysPerTurn": int(form["days"][0])}, "correspondence"
+    return {"type": "unlimited"}, "correspondence"
+
+
+PERF_NAMES = {"ultraBullet": "UltraBullet", "bullet": "Bullet", "blitz": "Blitz", "rapid": "Rapid",
+              "classical": "Classical", "correspondence": "Correspondence"}
 REFUSED = "This action is not allowed"
 # The game actions besides moves, which ACTION_FAILS takes.
 ACTIONS = ("draw/yes", "draw/true", "draw/no", "draw/false", "takeback/yes", "takeback/true",
@@ -263,15 +289,17 @@ class Game:
                 status={"id": 20, "name": "started"})})
         print(f"game starts from {source}" + (f" against level {ai_level}" if ai_level else ""), flush=True)
 
-    def challenge(self, username):
-        """A challenge from the player, as lila's challenge JSON."""
+    def challenge(self, username, form):
+        """A challenge from the player, as lila's challenge JSON, with the
+        terms the form asked for."""
         self.challenges_sent += 1
+        terms, speed = time_control(form)
         return {"id": f"Chal{self.challenges_sent:04d}", "url": "http://127.0.0.1/challenge",
                 "status": "created", "challenger": {"id": "me", "name": "Me", "rating": 1605},
                 "destUser": {"id": username.lower(), "name": username, "rating": 1580},
-                "variant": {"key": "standard", "name": "Standard"}, "rated": False, "speed": "rapid",
-                "timeControl": {"type": "clock", "limit": 600, "increment": 0, "show": "10+0"},
-                "color": "white", "finalColor": "white", "perf": {"name": "Rapid"}}
+                "variant": {"key": "standard", "name": "Standard"}, "rated": False, "speed": speed,
+                "timeControl": terms, "color": "white", "finalColor": "white",
+                "perf": {"name": PERF_NAMES[speed]}}
 
     def push(self, path, line):
         data = (json.dumps(line) + "\n").encode()
@@ -587,7 +615,12 @@ class Handler(BaseHTTPRequestHandler):
             return not self.refuse("This stand-in plays one game per run; start it again with NO_GAME")
         if key == "POST /api/board/seek":
             if "days" in form:
-                print(f"correspondence seek posted for {form['days'][0]} days", flush=True)
+                def post():
+                    print(f"correspondence seek posted for {form['days'][0]} days", flush=True)
+                if game.create_failures:
+                    # A lost one is posted all the same, as on lila.
+                    return not self.fail(game.create_failures.pop(0), "correspondence seek", post)
+                post()
                 return not self.reply(200, {"id": "Seek0001"})
             if game.create_failures:
                 return not self.fail(game.create_failures.pop(0), "seek", lambda: game.start("lobby"))
@@ -621,7 +654,7 @@ class Handler(BaseHTTPRequestHandler):
         if failure is not None and failure != "lost":
             return not self.fail(failure, "challenge", lambda: None)
         with game.lock:
-            challenge = game.challenge(user)
+            challenge = game.challenge(user, form)
             game.outgoing.append(challenge)
             game.push(EVENT_STREAM, {"type": "challenge", "challenge": challenge})
         print(f"challenge {challenge['id']} sent to {user}, {terms}", flush=True)
