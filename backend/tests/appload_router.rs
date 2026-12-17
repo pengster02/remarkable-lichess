@@ -6886,10 +6886,22 @@ fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
     assert_eq!(waiting_board["awaiting_final_position"], true, "{waiting_board}");
     assert_eq!(waiting_board["legal_moves"].as_array().map(Vec::len), Some(0), "{waiting_board}");
 
+    // Lichess is slow to answer the retry, slower than the five seconds
+    // the board gives a finished game's last frame: those count from the
+    // answer, so the frame is still read on this connection.
+    lichess.hold_stream(GAME);
     lichess.stream(GAME);
     frontend.read_until("the retry", |replies| {
         replies.iter().any(|reply| reply["type"] == "GameStreamReconnecting" && reply["retry_after_ms"].is_null())
     });
+    std::thread::sleep(Duration::from_secs(6));
+    lichess.release(&format!("GET {GAME}"));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lichess.stream_open(GAME) {
+        assert!(Instant::now() < deadline, "the retry was not answered: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let asked = count_opens(&lichess);
     let mut over = game_full(&["e2e4", "e7e5"], human());
     over["state"] = game_state(&["e2e4", "e7e5"], "resign", Some("white"));
     lichess.push(GAME, over);
@@ -6903,6 +6915,7 @@ fn a_finish_heard_while_the_board_reconnects_is_carried_through() {
     let later = frontend.read_until("the board to settle", |_| Instant::now() >= settle);
     let finishes = replies.iter().chain(&later).filter(|reply| reply["type"] == "GameFinished").count();
     assert_eq!(finishes, 0, "the finish was already reported: {later:#?}");
+    assert_eq!(count_opens(&lichess), asked, "the slow answer's stream was kept: {:#?}", lichess.requests());
     drop((frontend, lichess));
 
     // Here the finish is heard before the board opens, and the stream's

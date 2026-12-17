@@ -859,7 +859,9 @@ impl LichessClient {
             return Err(http_response_error("get_token_grant", resp.status(), None));
         }
         let mut grants = body_within(self.request_timeout, resp.json::<std::collections::HashMap<String, Option<TokenGrant>>>()).await
-            .map_err(|_| anyhow!("Lichess returned invalid token metadata"))?;
+            // A parse error can quote the reply, which names the token; a
+            // read cut off keeps its kind, as Lichess may yet have answered.
+            .map_err(|error| if error.is::<BodyTimeout>() { error } else { anyhow!("Lichess returned invalid token metadata") })?;
         grants.remove(&self.token).ok_or_else(|| anyhow!("Lichess returned no metadata for this token"))
     }
 
@@ -874,7 +876,10 @@ impl LichessClient {
     pub async fn revoke_token(&self) -> Result<()> {
         let request = self.bearer(self.no_redirect_http.delete(format!("{}/api/token", self.base_url)))
             .timeout(self.request_timeout.min(TOKEN_REVOKE_TIMEOUT));
-        let mut response = self.send_with_logging("revoke_token", request).await?;
+        // reqwest's timeout stands still while the tablet sleeps.
+        let send = self.send_with_logging("revoke_token", request);
+        let mut response = crate::wake_timer::timeout(self.request_timeout.min(TOKEN_REVOKE_TIMEOUT), send).await
+            .map_err(|_| HeadersTimeout { context: "revoke_token".to_owned() })??;
         let status = response.status();
         if status.is_success() {
             return Ok(());
@@ -2483,7 +2488,9 @@ mod tests {
         let error = tokio::time::timeout(Duration::from_secs(2), client.revoke_token()).await
             .expect("the revocation has its own deadline")
             .unwrap_err();
-        assert!(error.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_timeout));
+        // reqwest's timeout or the wake timer's, whichever ends first.
+        assert_eq!(user_facing_reason(&error), "Lichess didn't answer in time. Try again.", "{error:#}");
+        assert!(outcome_unknown(&error), "{error:#}");
     }
 
     #[tokio::test]

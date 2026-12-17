@@ -206,10 +206,20 @@ async fn exchange_code(
     verifier: &str,
     code: &str,
 ) -> Result<String> {
-    crate::wake_timer::timeout(TOKEN_EXCHANGE_TIMEOUT, exchange_code_unbounded(base_url, redirect_uri, verifier, code))
-        .await
+    let mut exchange = std::pin::pin!(exchange_code_unbounded(base_url, redirect_uri, verifier, code));
+    if let Ok(result) = crate::wake_timer::timeout(TOKEN_EXCHANGE_TIMEOUT, exchange.as_mut()).await {
+        return result;
+    }
+    // At a wake past the wait, the timer and a reply that came just before
+    // the sleep are ready together, and the connection's own task may not
+    // have read the reply yet. A token Lichess minted is lost for good if
+    // dropped here, so the reply gets a moment awake to be read.
+    tokio::time::timeout(EXCHANGE_WAKE_GRACE, exchange).await
         .unwrap_or_else(|_| Err(super::client::BodyTimeout).context("Lichess didn't answer in time. Try again."))
 }
+
+/// How long the trade may still finish once its wait has passed.
+const EXCHANGE_WAKE_GRACE: Duration = Duration::from_secs(1);
 
 async fn exchange_code_unbounded(
     base_url: &str,

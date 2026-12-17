@@ -8574,7 +8574,9 @@ fn spawn_game_stream(
                 let mut opponent_departure = None;
                 let mut departure_expiry: Option<Instant> = None;
                 awaiting_final_position |= account.home_games.has_finished(&game_id);
-                let mut final_deadline = awaiting_final_position.then_some(requested_by_boot_clock + FINAL_POSITION_REFRESH_INTERVAL);
+                // From the answer, not the request: the window is for the
+                // last frame to arrive, and slow headers must not spend it.
+                let mut final_deadline = awaiting_final_position.then(|| crate::boot_clock::now() + FINAL_POSITION_REFRESH_INTERVAL);
                 loop {
                     // Give the existing stream time to deliver its last frame.
                     // Reopening immediately drops that frame, and keepalives
