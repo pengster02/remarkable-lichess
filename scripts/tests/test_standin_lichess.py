@@ -652,6 +652,41 @@ class StandinLichessTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_standin().Game({"VARIANT": "chess960", "FEN": "7k/8/8/8/8/8/8/K7 w - - 0 1"})
 
+    def test_reviews_lookups_answer_as_lila_does(self):
+        start = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        quote = urllib.parse.quote
+        self.start(LOOKUP_FAILS="429")
+        self.assertEqual(self.request("GET", f"/api/cloud-eval?fen={quote(start)}&multiPv=1")[0], 429)
+        status, cloud = self.request("GET", f"/api/cloud-eval?fen={quote(start.replace(' ', '_'))}&multiPv=1")
+        self.assertEqual((status, cloud["fen"], cloud["pvs"][0]["cp"]), (200, start, 20), "lila echoes the FEN")
+        board = chess.Board(start)
+        for uci in cloud["pvs"][0]["moves"].split():
+            board.push_uci(uci)
+        mate = self.request("GET", f"/api/cloud-eval?fen={quote('6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1')}")[1]
+        self.assertEqual(mate["pvs"], [{"moves": "a1a8", "mate": 1}])
+
+        status, masters = self.request("GET", f"/explorer/masters?fen={quote(start)}&play=e2e4,e7e5&moves=12")
+        self.assertEqual((status, masters["opening"]), (200, {"eco": "C20", "name": "King's Pawn Game"}))
+        games = [move["white"] + move["draws"] + move["black"] for move in masters["moves"]]
+        self.assertEqual(games, sorted(games, reverse=True))
+        self.assertEqual(masters["white"] + masters["draws"] + masters["black"], sum(games))
+        castles = self.request("GET", f"/explorer/lichess?fen={quote('4k3/8/8/8/8/8/8/4K2R w K - 0 1')}")[1]
+        self.assertIn(("e1h1", "O-O"), [(move["uci"], move["san"]) for move in castles["moves"]], "king onto rook")
+        chess960 = "qnrbb1kr/pppppppp/6n1/8/8/6N1/PPPPPPPP/QNRBB1KR w KQkq - 2 2"
+        status, after = self.request("GET", f"/explorer/lichess?fen={quote(chess960)}&play=g1h1&variant=chess960")
+        self.assertEqual((status, after["moves"][0]["uci"]), (200, "g8h8"))
+        self.assertEqual(self.request("GET", "/explorer/lichess?fen=nonsense")[0], 400)
+
+        self.start(CLOUD_EVAL="1", EXPLORER="none")
+        self.assertEqual(self.request("GET", f"/api/cloud-eval?fen={quote(start)}")[0], 200)
+        later = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        self.assertEqual(self.request("GET", f"/api/cloud-eval?fen={quote(later)}"),
+                         (404, {"error": "No cloud evaluation available for that position"}), "past move 1")
+        empty = self.request("GET", f"/explorer/lichess?fen={quote(start)}")[1]
+        self.assertEqual((empty["moves"], empty["white"] + empty["draws"] + empty["black"]), ([], 0))
+        self.start(CLOUD_EVAL="none")
+        self.assertEqual(self.request("GET", f"/api/cloud-eval?fen={quote(start)}")[0], 404)
+
     def history(self, query=""):
         request = urllib.request.Request(f"{self.base}/api/games/user/Me?max=10&moves=true&lastFen=true{query}",
                                          headers={"Accept": "application/x-ndjson"})
