@@ -23,9 +23,35 @@ async fn body_within<T, E: Into<anyhow::Error>>(
 ) -> Result<T> {
     match crate::wake_timer::timeout(wait, read).await {
         Ok(result) => result.map_err(Into::into),
-        Err(_) => Err(anyhow!("timed out reading Lichess's response")),
+        Err(_) => Err(BodyTimeout.into()),
     }
 }
+
+/// A failure's body read within `wait` by the wake timer, as `body_within`
+/// reads a success's; past it the failure stands on its status alone.
+async fn error_within(wait: Duration, context: &str, response: reqwest::Response) -> anyhow::Error {
+    let status = response.status();
+    crate::wake_timer::timeout(wait, error_from_response(context, response)).await
+        .unwrap_or_else(|_| http_response_error(context, status, None))
+}
+
+/// Lichess's reason for a refusal, read within `wait` by the wake timer.
+async fn error_reason_within(wait: Duration, response: &mut reqwest::Response) -> Option<String> {
+    crate::wake_timer::timeout(wait, read_error_reason(response)).await.ok().flatten()
+}
+
+/// The headers came, the body did not within the wait: the player reads it
+/// as Lichess not answering in time, as with the headers.
+#[derive(Debug)]
+pub(crate) struct BodyTimeout;
+
+impl std::fmt::Display for BodyTimeout {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("timed out reading Lichess's response")
+    }
+}
+
+impl std::error::Error for BodyTimeout {}
 
 #[cfg(feature = "transport")]
 /// A digest of a token, the same for every spelling `uses_token` treats as
@@ -267,7 +293,7 @@ pub(crate) fn user_facing_reason(error: &anyhow::Error) -> String {
             code => format!("Lichess refused this request (HTTP {code})."),
         };
     }
-    if error.downcast_ref::<HeadersTimeout>().is_some() {
+    if error.chain().any(|cause| cause.is::<HeadersTimeout>() || cause.is::<BodyTimeout>()) {
         return "Lichess didn't answer in time. Try again.".into();
     }
     if error.downcast_ref::<SeekAlreadyOpen>().is_some() {
@@ -312,7 +338,7 @@ pub(crate) fn outcome_unknown(error: &anyhow::Error) -> bool {
     if lichess_answered(error) {
         return false;
     }
-    error.chain().any(|cause| cause.is::<HeadersTimeout>())
+    error.chain().any(|cause| cause.is::<HeadersTimeout>() || cause.is::<BodyTimeout>())
         || error.chain().find_map(|cause| cause.downcast_ref::<reqwest::Error>())
             .is_some_and(|transport| !transport.is_connect() && (transport.is_timeout() || transport.is_request()))
 }
@@ -715,8 +741,7 @@ impl LichessClient {
             return Err(http_response_error(context, status, None));
         }
         if !status.is_success() {
-            return Err(crate::wake_timer::timeout(wait, error_from_response(context, response)).await
-                .unwrap_or_else(|_| http_response_error(context, status, None)));
+            return Err(error_within(wait, context, response).await);
         }
         Ok(response)
     }
@@ -855,7 +880,7 @@ impl LichessClient {
             return Ok(());
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
-            let reason = read_error_reason(&mut response).await;
+            let reason = error_reason_within(self.request_timeout.min(TOKEN_REVOKE_TIMEOUT), &mut response).await;
             if reason.as_deref() == Some("No such token") {
                 return Ok(());
             }
@@ -897,7 +922,7 @@ impl LichessClient {
             if let Some(error) = service_wait_error("get_user_statuses", &resp) {
                 return Err(error);
             }
-            return Err(error_from_response("get_user_statuses", resp).await);
+            return Err(error_within(self.request_timeout, "get_user_statuses", resp).await);
         }
         body_within(self.request_timeout, resp.json::<Vec<UserStatus>>()).await
     }
@@ -944,10 +969,9 @@ impl LichessClient {
             .query(&query);
         let response = self.send_logged("get_game_history", self.bearer(request)).await?;
         if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            // The request's own timeout bounds this read.
             let rate_limited = rate_limit_error("get_game_history", &response);
             let mut response = response;
-            if read_error_reason(&mut response).await.is_some_and(|reason| reason.starts_with("Please only run ")) {
+            if error_reason_within(self.request_timeout, &mut response).await.is_some_and(|reason| reason.starts_with("Please only run ")) {
                 return Err(TooManyDownloads.into());
             }
             return Err(rate_limited);
@@ -1129,7 +1153,7 @@ impl LichessClient {
             if let Some(error) = service_wait_error("get_cloud_evaluation", &resp) {
                 return Err(error);
             }
-            return Err(error_from_response("get_cloud_evaluation", resp).await);
+            return Err(error_within(self.request_timeout, "get_cloud_evaluation", resp).await);
         }
         let evaluation = body_within(self.request_timeout, resp.json::<CloudEvaluation>()).await
             .context("Lichess returned an unreadable cloud evaluation. Try again.")?;
@@ -1175,7 +1199,7 @@ impl LichessClient {
             if let Some(error) = service_wait_error("opening explorer", &response) {
                 return Err(error);
             }
-            return Err(error_from_response("opening explorer", response).await);
+            return Err(error_within(self.request_timeout, "opening explorer", response).await);
         }
         body_within(self.request_timeout, response.json()).await
     }
@@ -1853,6 +1877,12 @@ mod tests {
         let error = body_within(Duration::from_millis(50), read).await.unwrap_err();
         assert_eq!(error.to_string(), "timed out reading Lichess's response");
         assert_eq!(body_within(Duration::from_millis(50), async { Ok::<_, anyhow::Error>(7) }).await.unwrap(), 7);
+        // The player reads it as Lichess not answering, as with the headers,
+        // and a request it cut off may still have done its work.
+        assert_eq!(user_facing_reason(&error), "Lichess didn't answer in time. Try again.");
+        assert!(!lichess_answered(&error) && outcome_unknown(&error));
+        let wrapped = error.context("couldn't load the list");
+        assert_eq!(user_facing_reason(&wrapped), "Lichess didn't answer in time. Try again.");
     }
 
     #[tokio::test]

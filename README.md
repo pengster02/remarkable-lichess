@@ -333,7 +333,9 @@ Notable properties:
   Deadlines count the sleep too: a stream slept on past its 30 seconds is
   reopened at the wake, the 30 seconds before its first line counting from
   the request (so a sleep before Lichess answered counts), and a response
-  body is read within the deadline even across a sleep.
+  body, a refusal's included, and the sign-in's token trade end within the
+  deadline even across a sleep (the player reads "Lichess didn't answer in
+  time. Try again.").
 
 ---
 

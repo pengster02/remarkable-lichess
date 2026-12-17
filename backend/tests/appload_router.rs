@@ -69,6 +69,7 @@ fn main() {
             a_seek_slept_on_is_withdrawn_at_the_wake,
             a_challenge_slept_on_is_withdrawn_at_the_wake,
             a_qr_code_slept_past_expires_at_the_wake,
+            a_reply_slept_on_mid_body_fails_at_the_wake,
             a_revoked_token_signs_the_board_out_once,
             a_sign_out_lets_a_move_on_its_way_be_answered_first,
             signing_back_in_holds_the_next_move_behind_one_on_its_way,
@@ -890,7 +891,9 @@ fn an_account_slept_on_catches_up_at_the_wake() {
     const EVENTS: &str = "/api/stream/event";
     const PREFERENCES: &str = "GET /api/account/preferences";
     let (lichess, mut frontend) = signed_in("slept-account");
+    // Either may come first.
     lichess.wait_for_request(PREFERENCES);
+    lichess.wait_for_request(&format!("GET {EVENTS}"));
     let count = |what: &str| lichess.requests().iter().filter(|request| *request == what).count();
     assert_eq!(count(&format!("GET {EVENTS}")), 1, "{:#?}", lichess.requests());
     let challenge = json!({
@@ -4564,6 +4567,32 @@ fn has_routable_address() -> bool {
     std::net::UdpSocket::bind("0.0.0.0:0")
         .and_then(|socket| socket.connect("1.1.1.1:80").and_then(|()| socket.local_addr()))
         .is_ok_and(|address| !address.ip().is_loopback() && !address.ip().is_unspecified())
+}
+
+/// Lichess sends the challenge list's headers, then the tablet sleeps
+/// before the body comes. The read ends at the wake, not after its wait
+/// runs again awake, and the player reads plain words, not the internal
+/// timeout's.
+#[cfg(feature = "test-endpoint")]
+fn a_reply_slept_on_mid_body_fails_at_the_wake() {
+    const LIST: &str = "/api/challenge";
+    let (lichess, mut frontend) = signed_in("slept-mid-body");
+    // Headers at once, a body never.
+    lichess.stream_as(LIST, "application/json");
+    frontend.send(json!({"type": "RequestChallenges"}));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !lichess.stream_open(LIST) {
+        assert!(Instant::now() < deadline, "the list was not asked for: {:#?}", lichess.requests());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    frontend.send(json!({"type": "SimulateSleep", "milliseconds": 25_000}));
+    let woke = Instant::now();
+    let replies = frontend.read_until("the list cut off by the sleep", |replies| has_type(replies, "ChallengesLoadFailed"));
+    assert!(woke.elapsed() < Duration::from_secs(3), "failed {:?} after the wake", woke.elapsed());
+    let failed = replies.into_iter().find(|reply| reply["type"] == "ChallengesLoadFailed").unwrap();
+    let message = failed["message"].as_str().unwrap();
+    assert!(message.starts_with("Couldn't load challenges. ") && !message.contains("timed out"), "{failed}");
 }
 
 /// The tablet sleeps on the QR code past its five minutes. At the wake the

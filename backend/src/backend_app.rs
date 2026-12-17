@@ -2578,9 +2578,12 @@ impl LichessBackend {
             minted.keep();
         }
         // What the old account's board had sent still goes, with its token:
-        // a replaced token is revoked once that is answered.
+        // a replaced token is revoked once that is answered. The wait is for
+        // the old token's withdrawals alone, a pasted one kept unrevoked too:
+        // the new account's own are no reason to hold its revocation.
         let replaced = replaced.filter(|_| saved.is_ok());
-        let revoked = replaced.as_deref().map(crate::lichess::client::token_digest);
+        let revoked = self.client.as_ref().map(LichessClient::token_digest)
+            .or_else(|| replaced.as_deref().map(crate::lichess::client::token_digest));
         let replaced = MintedToken::new(replaced);
         let sent = self.take_sent_board_requests().await;
         tokio::spawn(async move {

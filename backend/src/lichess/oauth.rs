@@ -198,7 +198,20 @@ fn callback_outcome(target: &str, expected_state: &str) -> CallbackOutcome {
     }
 }
 
+/// The trade, ended by the wake timer once its wait has passed: reqwest's
+/// own timeout stands still while the tablet sleeps.
 async fn exchange_code(
+    base_url: &str,
+    redirect_uri: &str,
+    verifier: &str,
+    code: &str,
+) -> Result<String> {
+    crate::wake_timer::timeout(TOKEN_EXCHANGE_TIMEOUT, exchange_code_unbounded(base_url, redirect_uri, verifier, code))
+        .await
+        .unwrap_or_else(|_| Err(super::client::BodyTimeout).context("Lichess didn't answer in time. Try again."))
+}
+
+async fn exchange_code_unbounded(
     base_url: &str,
     redirect_uri: &str,
     verifier: &str,
