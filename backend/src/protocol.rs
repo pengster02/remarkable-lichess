@@ -626,6 +626,9 @@ pub struct PlayerStatusSummary {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 pub struct OpponentDeparture {
     pub claim_win_in_seconds: Option<u64>,
+    /// False while the game's rules forbid a draw (noEarlyDraw before ply
+    /// 60): Lichess refuses the draw claim then, though not the win claim.
+    pub draw_claimable: bool,
 }
 
 // Available whole-game measurements for the signed-in player.
@@ -1570,7 +1573,13 @@ pub enum BackendMessage {
     ErrorMsg { message: String },
     // Lichess refreshes the countdown in these events. Zero enables the claim
     // controls without a local timer, and the endpoint still verifies the claim.
-    OpponentGone { game_id: String, gone: bool, claim_win_in_seconds: Option<u64> },
+    // draw_claimable comes with a claimable departure: false while the
+    // game's rules forbid a draw (OpponentDeparture::draw_claimable).
+    OpponentGone {
+        game_id: String, gone: bool, claim_win_in_seconds: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        draw_claimable: Option<bool>,
+    },
     // The opponent's newest player-room line (chat::opponent_line): one
     // plain, untrusted line. Spectator, system and your own lines never come.
     ChatLine { game_id: String, username: String, text: String },
@@ -2724,10 +2733,13 @@ mod tests {
 
     #[test]
     fn opponent_gone_serializes_with_type_tag() {
-        let msg = BackendMessage::OpponentGone { game_id: "g1".into(), gone: true, claim_win_in_seconds: Some(8) };
+        let msg = BackendMessage::OpponentGone { game_id: "g1".into(), gone: true, claim_win_in_seconds: Some(8), draw_claimable: Some(false) };
         let json = serde_json::to_string(&msg).unwrap();
         assert!(json.contains(r#""type":"OpponentGone""#));
         assert!(json.contains(r#""claim_win_in_seconds":8"#));
+        assert!(json.contains(r#""draw_claimable":false"#));
+        let back = BackendMessage::OpponentGone { game_id: "g1".into(), gone: false, claim_win_in_seconds: None, draw_claimable: None };
+        assert!(!serde_json::to_string(&back).unwrap().contains("draw_claimable"));
     }
 
     #[test]

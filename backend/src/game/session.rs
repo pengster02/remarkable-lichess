@@ -870,6 +870,17 @@ impl GameSession {
     /// (Pov.mightClaimWin, DrawForce) and hides the notice on your own turn.
     pub fn claimable_departure(&self) -> Option<OpponentDeparture> {
         self.opponent_departure.filter(|_| self.position.turn().fold_wb("white", "black") != self.your_color)
+            .map(|departure| OpponentDeparture { draw_claimable: self.draw_claim_refusal().is_none(), ..departure })
+    }
+
+    /// Why Lichess would refuse a draw claim in this game, by its rules
+    /// rather than its moment: BotPlayer.claimDraw needs Game.drawable, which
+    /// a noEarlyDraw game (or a Swiss, which sends no departure notice) is
+    /// not before ply 60 counted from its start.
+    pub fn draw_claim_refusal(&self) -> Option<&'static str> {
+        let early = self.move_history.len() < SWISS_DRAW_MIN_PLIES;
+        (early && (self.rules.no_early_draw || self.paired_event == Some(PairedEvent::Swiss)))
+            .then_some("This game allows no draw until each side has made 30 moves.")
     }
 
     /// Lichess saves a decline without streaming it.
@@ -4547,7 +4558,7 @@ mod lichess_round_tests {
     // Pov.mightClaimWin and DrawForce both require the opponent to be on move.
     #[test]
     fn departure_claims_appear_only_on_the_opponents_turn() {
-        let gone = OpponentDeparture { claim_win_in_seconds: Some(0) };
+        let gone = OpponentDeparture { claim_win_in_seconds: Some(0), draw_claimable: true };
         for (moves, claimable) in [("e2e4 e7e5", false), ("e2e4", true)] {
             let (mut session, _) = GameSession::from_game_full(&standard(moves), "my-id").unwrap();
             session.opponent_departure = Some(gone);
@@ -4574,18 +4585,36 @@ mod lichess_round_tests {
         assert_eq!(session.opponent_departure, Some(gone));
     }
 
+    // BotPlayer.claimDraw needs Game.drawable, which a noEarlyDraw game is
+    // not before ply 60; the win claim (forceResignable) has no such rule.
+    #[test]
+    fn a_no_early_draw_game_offers_no_draw_claim_before_ply_60() {
+        let gone = OpponentDeparture { claim_win_in_seconds: Some(0), draw_claimable: true };
+        let shuffle = "g1f3 g8f6 f3g1 f6g8 ".repeat(15);
+        for (moves, drawable) in [("e2e4".to_owned(), false), (format!("{shuffle}e2e4"), true)] {
+            let (mut session, _) = GameSession::from_game_full(&standard(&moves), "my-id").unwrap();
+            session.rules.no_early_draw = true;
+            session.opponent_departure = Some(gone);
+            let departure = session.claimable_departure().expect("the opponent is to move");
+            assert_eq!(departure.draw_claimable, drawable, "{moves}");
+            assert_eq!(session.draw_claim_refusal().is_none(), drawable, "{moves}");
+            session.rules.no_early_draw = false;
+            assert_eq!(session.claimable_departure(), Some(gone), "no rule, no limit: {moves}");
+        }
+    }
+
     // lila's countdown rounds down: a notice of 0 seconds can come up to a
     // second before Lichess takes the claim.
     #[test]
     fn a_claim_waits_out_the_second_a_notice_of_zero_may_round_down() {
         let (mut session, _) = GameSession::from_game_full(&standard("e2e4"), "my-id").unwrap();
         assert_eq!(session.claim_wait(boot_clock::now()), None, "no departure");
-        session.note_departure(Some(OpponentDeparture { claim_win_in_seconds: Some(0) }));
+        session.note_departure(Some(OpponentDeparture { claim_win_in_seconds: Some(0), draw_claimable: true }));
         let now = boot_clock::now();
         let wait = session.claim_wait(now).expect("a notice of 0 just now");
         assert!(wait <= Duration::from_secs(1) && wait > Duration::from_millis(900), "{wait:?}");
         assert_eq!(session.claim_wait(now + Duration::from_secs(1)), None, "a second on");
-        session.note_departure(Some(OpponentDeparture { claim_win_in_seconds: Some(4) }));
+        session.note_departure(Some(OpponentDeparture { claim_win_in_seconds: Some(4), draw_claimable: true }));
         assert_eq!(session.claim_wait(boot_clock::now()), None, "no claim before the countdown ends");
         session.note_departure(None);
         assert_eq!(session.claim_wait(boot_clock::now()), None);

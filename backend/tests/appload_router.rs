@@ -1973,6 +1973,21 @@ fn an_incoming_challenge_is_accepted_and_starts_a_game() {
     let board = board_after(&mut frontend, "the board both sides moved on", 2);
     assert!(board.get("resign_unavailable").is_none(), "resign once both have moved: {board}");
     assert_eq!(board["can_offer_draw"], false, "no draw before ply 60: {board}");
+    // The opponent leaves: Lichess takes a win claim but refuses a draw
+    // claim before ply 60, so the board offers only the win and the backend
+    // posts no draw claim.
+    lichess.push("/api/board/game/stream/c1", game_state(&["e2e4", "e7e5", "g1f3"], "started", None));
+    lichess.push("/api/board/game/stream/c1", json!({"type": "opponentGone", "gone": true, "claimWinInSeconds": 0}));
+    let departed = |reply: &Value| reply["type"] == "OpponentGone" && reply["game_id"] == "c1" && reply["gone"] == true;
+    let replies = frontend.read_until("the departure", |replies| replies.iter().any(departed));
+    let gone = replies.into_iter().rfind(departed).unwrap();
+    assert_eq!((&gone["claim_win_in_seconds"], &gone["draw_claimable"]), (&json!(0), &json!(false)), "{gone}");
+    frontend.send(json!({"type": "ClaimDraw", "request_id": 81, "expected_game_id": "c1"}));
+    let failed = |reply: &Value| reply["type"] == "GameActionFailed" && reply["request_id"] == 81;
+    let replies = frontend.read_until("the refused draw claim", |replies| replies.iter().any(failed));
+    let claim = replies.into_iter().find(failed).unwrap();
+    assert_eq!(claim["message"], "This game allows no draw until each side has made 30 moves.", "{claim}");
+    assert!(!lichess.requests().iter().any(|request| request.contains("claim-draw")), "{:#?}", lichess.requests());
 }
 
 /// A game's own stream names an arena but never a Swiss (BotJsonView.gameFull

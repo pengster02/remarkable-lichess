@@ -4003,6 +4003,12 @@ impl LichessBackend {
                 fail("Wait for the board to show whether your move was played.");
                 return;
             }
+            if request.action == GameAction::ClaimDraw {
+                if let Some(reason) = game.draw_claim_refusal() {
+                    fail(reason);
+                    return;
+                }
+            }
             let accept = matches!(request.action, GameAction::Takeback | GameAction::Draw).then_some(!declines);
             let Some(canceled) = game.begin_game_action(request, accept) else {
                 fail("A board action is already in progress.");
@@ -4116,7 +4122,7 @@ impl LichessBackend {
                     && is_departure_claim_refusal(&error) && game.opponent_departure.is_some() => {
                     game.opponent_departure = None;
                     send_locked(&replier, &write_lock, &BackendMessage::OpponentGone {
-                        game_id: game_id.clone(), gone: false, claim_win_in_seconds: None,
+                        game_id: game_id.clone(), gone: false, claim_win_in_seconds: None, draw_claimable: None,
                     });
                     let failure = GameActionFailure::Rejected(error);
                     (failure.reply(scoped.then_some(game_id.as_str()), request), Some(game.board_update()))
@@ -8519,7 +8525,7 @@ fn spawn_game_stream(
                             if let Some(s) = guard.as_mut().filter(|s| s.game_id == game_id && s.opponent_departure.is_some()) {
                                 s.opponent_departure = None;
                                 send_locked(&replier, &write_lock, &BackendMessage::OpponentGone {
-                                    game_id: game_id.clone(), gone: false, claim_win_in_seconds: None,
+                                    game_id: game_id.clone(), gone: false, claim_win_in_seconds: None, draw_claimable: None,
                                 });
                             }
                             continue;
@@ -8700,7 +8706,7 @@ fn spawn_game_stream(
                                 },
                                 GameStreamMessage::Gone(gone) => {
                                     opponent_departure = gone.gone.then_some(OpponentDeparture {
-                                        claim_win_in_seconds: gone.claim_win_in_seconds,
+                                        claim_win_in_seconds: gone.claim_win_in_seconds, draw_claimable: true,
                                     });
                                     departure_expiry = gone.gone.then(|| crate::boot_clock::now() + DEPARTURE_REFRESH_WINDOW);
                                     guard.as_mut()
@@ -8713,6 +8719,7 @@ fn spawn_game_stream(
                                                 game_id: game_id.clone(),
                                                 gone: claimable.is_some(),
                                                 claim_win_in_seconds: claimable.and_then(|gone| gone.claim_win_in_seconds),
+                                                draw_claimable: claimable.map(|gone| gone.draw_claimable),
                                             }
                                         })
                                 }
