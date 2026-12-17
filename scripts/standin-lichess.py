@@ -601,8 +601,12 @@ class Handler(BaseHTTPRequestHandler):
                     game.start("lobby")
                 return []
             return not self.hold(None, game.seek_withdrawn.is_set, pair, lambda: None)
+        # The clock as posted (clock.limit in seconds), or days, for the log.
+        terms = (f"{form['clock.limit'][0]}+{form.get('clock.increment', ['0'])[0]}" if "clock.limit" in form
+                 else f"{form['days'][0]} days" if "days" in form else "no clock")
         if user == "ai":
             level = int(form.get("level", ["1"])[0])
+            print(f"computer game asked for at level {level}, {terms}", flush=True)
             if game.create_failures:
                 return not self.fail(game.create_failures.pop(0), "computer game", lambda: game.start("ai", level))
             game.start("ai", level)
@@ -620,7 +624,7 @@ class Handler(BaseHTTPRequestHandler):
             challenge = game.challenge(user)
             game.outgoing.append(challenge)
             game.push(EVENT_STREAM, {"type": "challenge", "challenge": challenge})
-        print(f"challenge {challenge['id']} sent to {user}", flush=True)
+        print(f"challenge {challenge['id']} sent to {user}, {terms}", flush=True)
 
         def drop():
             with game.lock:
