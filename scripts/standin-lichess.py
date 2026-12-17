@@ -36,6 +36,14 @@ As on Lichess:
 - RULES (comma-separated lila game rules, such as noEarlyDraw) are served on
   the game's public stream, where the backend reads a friend game's rules.
   Under noEarlyDraw, draw offers and claim-draw are refused before ply 60.
+- Giving Opp time (POST /api/round/ID/add-time/SECONDS) is answered as
+  lila's apiAddTime answers it, which forces past both players' moretime
+  preference and noGiveTime: refused once the game is over, and otherwise
+  Opp's clock gets the seconds, held to 5 to 60, with lila's notice
+  ("Black + 15 seconds") on the board stream in the player room but never
+  kept, so no chat read finds it, and the new times after it. A
+  correspondence game says "Black gets more time" and restarts the turn's
+  days.
 - OPPONENT_OFFERS (comma-separated PLY:draw or PLY:takeback, such as
   "2:draw,4:takeback") has Opp offer a draw or propose a takeback with the
   move that brings the game to that ply, as Opp's flag on the stream (bdraw,
@@ -143,7 +151,9 @@ Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
   player's first legal moves, one entry each. An HTTP status answers the move
   with that status and plays none of it; Lichess answers 429 when it limits
-  a client. "drop" hangs up on the move unanswered and does not play it;
+  a client, naming no wait. A status with seconds (such as "503:5") names
+  that wait in Retry-After as well, as a server down for maintenance may.
+  "drop" hangs up on the move unanswered and does not play it;
   "lost" hangs up on it too, then plays it a second later, as when the
   answer is lost on the way back. Either way the app cannot tell from the
   answer whether the move was played. "gateway" answers 504 in HTML, as the
@@ -163,6 +173,9 @@ Faults, to see how the app takes them:
   after PAIR_AFTER.
 - LOOKUP_FAILS does the same to the first cloud evaluations and opening
   explorer reads; a "lost" or "gateway" one is a read, so nothing follows.
+- CHAT_READ_FAILS does the same to the first chat reads (GET .../chat),
+  the game's or one over's; a "lost" or "gateway" one is a read, so nothing
+  follows. Lichess's 429 names no wait, so the app waits its minute.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -252,15 +265,31 @@ def env_float(name, default):
     return float(os.environ.get(name) or default)
 
 
+class Status(int):
+    """An HTTP status a fault answers with, and the wait its Retry-After
+    names (seconds), if any."""
+    def __new__(cls, code, retry_after=None):
+        status = super().__new__(cls, code)
+        status.retry_after = retry_after
+        return status
+
+
 def failures(environ, name):
-    """Reads a MOVE_FAILS-style list: HTTP statuses, drop, lost or gateway."""
+    """Reads a MOVE_FAILS-style list: HTTP statuses (each with the seconds its
+    Retry-After names, as 503:5, or none), drop, lost or gateway."""
     found = []
     for failure in (environ.get(name) or "").split(","):
         failure = failure.strip()
-        if failure:
-            if failure not in ("drop", "lost", "gateway") and not failure.isdigit():
-                raise ValueError(f"{name}: {failure} is neither a status nor drop, lost or gateway")
-            found.append(int(failure) if failure.isdigit() else failure)
+        if not failure:
+            continue
+        if failure in ("drop", "lost", "gateway"):
+            found.append(failure)
+            continue
+        code, _, wait = failure.partition(":")
+        if not code.isdigit() or (wait and not wait.isdigit()):
+            raise ValueError(f"{name}: {failure} is neither a status (with seconds to wait, or none) "
+                             "nor drop, lost or gateway")
+        found.append(Status(int(code), int(wait) if wait else None))
     return found
 
 
@@ -434,6 +463,7 @@ class Game:
         self.flood = Flood()
         self.create_failures = failures(environ, "CREATE_FAILS")
         self.lookup_failures = failures(environ, "LOOKUP_FAILS")
+        self.chat_read_failures = failures(environ, "CHAT_READ_FAILS")
         cloud = environ.get("CLOUD_EVAL") or "all"
         self.cloud_up_to = None if cloud == "all" else 0 if cloud == "none" else int(cloud)
         self.explorer_empty = environ.get("EXPLORER") == "none"
@@ -858,6 +888,37 @@ class Game:
             flag.daemon = True
             flag.start()
 
+    def add_time(self, seconds):
+        """lila's apiAddTime (lock held), which forces Moretimer past the
+        players' preferences and noGiveTime: refused unless the game is on
+        and timed. On a clock Opp gets 5 to 60 s, lila's notice ("Black + 15
+        seconds", volatile: in the player room on the stream, never kept, so
+        no chat read finds it) and the new times on the stream
+        (BoardMoretime). On a correspondence clock lila says "Black gets more
+        time" and restarts the turn's clock, with no new state on the stream.
+        Returns the refusal, or None."""
+        if self.status != "started" or not (self.limit or self.days):
+            return "This game doesn't allow giving time"
+        name = self.side(self.opp).title()
+        if self.days:
+            self.push(BOARD_STREAM, self.chat_line("lichess", f"{name} gets more time"))
+            if self.turn_began is not None:
+                self.start_turn()
+            print(f"player gives Opp more time: {name} gets more time", flush=True)
+            return None
+        given = min(60, max(5, seconds))
+        if self.turn_began is not None and self.board.turn == self.opp:
+            # Opp's running turn: what it has spent so far stays spent.
+            self.charge(increment=False)
+            self.times[self.opp] += given * 1000
+            self.start_turn()
+        else:
+            self.times[self.opp] += given * 1000
+        self.push(BOARD_STREAM, self.chat_line("lichess", f"{name} + {given} seconds"))
+        self.push(BOARD_STREAM, self.state_line())
+        print(f"player gives Opp {given} s", flush=True)
+        return None
+
     def flag_falls(self, color, began):
         with self.lock:
             if self.status != "started" or self.turn_began != began:
@@ -1084,9 +1145,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         print(f"{self.command} {self.path}", flush=True)
 
-    def reply(self, status, body):
+    def reply(self, status, body, headers=()):
         data = json.dumps(body).encode()
         self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(data)))
         self.end_headers()
@@ -1120,8 +1183,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def fail(self, failure, what, late):
-        """Answers with a MOVE_FAILS, ACTION_FAILS or CHAT_FAILS entry; late
-        carries out a lost one."""
+        """Answers with a MOVE_FAILS-style entry (ACTION_FAILS, CHAT_FAILS
+        and the rest); late carries out a lost one."""
         if failure in ("drop", "lost"):
             print(f"{what} hung up on unanswered", flush=True)
             if failure == "lost":
@@ -1131,8 +1194,10 @@ class Handler(BaseHTTPRequestHandler):
             print(f"{what} answered 504 by the gateway, carried out later", flush=True)
             threading.Timer(LOST_AFTER, late).start()
             return self.gateway_timeout()
-        print(f"{what} answered {failure}", flush=True)
-        return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"})
+        wait = getattr(failure, "retry_after", None)
+        print(f"{what} answered {failure}" + (f", retry after {wait} s" if wait is not None else ""), flush=True)
+        return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"},
+                          [("retry-after", str(wait))] if wait is not None else ())
 
     def stream(self, path, first=None):
         """Streams PATH's lines, FIRST (or what it returns) first. The
@@ -1363,7 +1428,10 @@ class Handler(BaseHTTPRequestHandler):
                 # As lila's for a game over: its gameFull, then the end.
                 self.reply_lines([past["full"]])
             elif key == f"GET /api/board/game/{ids[0]}/chat":
-                self.reply(200, list(past["chat_log"]))
+                if game.chat_read_failures:
+                    self.fail(game.chat_read_failures.pop(0), path, lambda: None)
+                else:
+                    self.reply(200, list(past["chat_log"]))
             elif key == f"GET /api/stream/game/{ids[0]}":
                 self.reply_lines([past["public"]])
             elif key == f"GET /game/export/{ids[0]}":
@@ -1410,6 +1478,8 @@ class Handler(BaseHTTPRequestHandler):
         if key == f"GET /api/board/game/{game.id}/chat":
             # lila's PlayApi chat read: the player room's visible lines.
             with game.lock:
+                if game.chat_read_failures:
+                    return self.fail(game.chat_read_failures.pop(0), path, lambda: None)
                 return self.reply(200, list(game.chat_log))
         if key == f"GET /api/stream/game/{game.id}":
             return self.stream(PUBLIC_STREAM, game.public_game)
@@ -1433,6 +1503,17 @@ class Handler(BaseHTTPRequestHandler):
             game.seek_withdrawn.set()
             return self.reply(200, {"ok": True})
         parts = path.split("/")
+        if self.command == "POST" and len(parts) == 6 and parts[1:3] == ["api", "round"] and parts[4] == "add-time":
+            # lila takes the game's ID or the player's full ID.
+            with game.lock:
+                if not parts[5].isdigit():
+                    return self.refuse("Invalid seconds")
+                if parts[3] in game.past:
+                    return self.refuse("This game doesn't allow giving time")
+                if not game.started or parts[3] not in (game.id, game.id + "abcd"):
+                    return self.reply(404, {"error": "Not found"})
+                refusal = game.add_time(int(parts[5]))
+            return self.refuse(refusal) if refusal else self.reply(200, {"ok": True})
         if self.command == "POST" and len(parts) == 5 and parts[1:3] == ["api", "challenge"] and parts[4] == "cancel":
             with game.lock:
                 sent = [challenge for challenge in game.outgoing if challenge["id"] == parts[3]]

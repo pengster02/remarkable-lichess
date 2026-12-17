@@ -465,6 +465,35 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(say("You too!")[0], 200, "the faults are spent")
         self.assertEqual(self.read_until(stream, chat)["text"], "You too!")
 
+    def test_chat_reads_fail_as_told_the_games_and_one_overs(self):
+        # CHAT_READ_FAILS answers the first chat reads, whichever game they
+        # read; a lost read carries nothing out.
+        self.start(CHAT_READ_FAILS="429,drop,503:5", GAMES="2", OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
+        read = lambda game_id: self.request("GET", f"/api/board/game/{game_id}/chat")
+
+        def retry_after(game_id):
+            # The wait a fault's answer names, if it names one.
+            try:
+                urllib.request.urlopen(f"{self.base}/api/board/game/{game_id}/chat", timeout=WAIT).close()
+            except urllib.error.HTTPError as error:
+                return error.code, error.headers.get("retry-after")
+            return 200, None
+        self.assertEqual(retry_after("StandIn1"), (429, None), "lila's 429 names no wait")
+        self.start(CHAT_READ_FAILS="429,drop,503:5", GAMES="2", OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
+        self.assertEqual(read("StandIn1"), (429, {"error": "Too many requests"}))
+        with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+            read("StandIn1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        sent = self.post_stream("/api/challenge/Opp", {"rated": "false", "keepAliveStream": "true"})
+        next_id = json.loads(sent.readline())["id"]
+        self.assertEqual(self.lines(sent), [{"done": "accepted"}])
+        self.assertEqual(retry_after("StandIn1"), (503, "5"), "the game over's read takes the next fault, "
+                         "with the wait it names")
+        self.assertEqual(read("StandIn1"), (200, []), "the faults are spent")
+        self.assertEqual(read(next_id), (200, []))
+
     def test_a_line_lilas_flood_rule_drops_is_answered_and_never_echoed(self):
         # lila's security.Flood: a line near either of the last two taken is
         # dropped, presets aside, and so is a sixth within 10 s of the fifth
@@ -1013,6 +1042,38 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.read_until(stream, lambda line: line.get("status") == "resign")["winner"], "white")
         with self.assertRaises(ValueError):
             load_standin().Game({"PLAYER_COLOR": "green"})
+
+    def test_giving_time_adds_to_opps_clock_with_a_notice_no_read_keeps(self):
+        # lila's apiAddTime: Opp's clock gets 5 to 60 s, the volatile notice
+        # is on the stream in the player room but never in the chat read, and
+        # a game over refuses it.
+        self.start(REPLY_AFTER="1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        before = json.loads(stream.readline())["state"]["btime"]
+        for asked, given in ((15, 15), (1, 5), (100, 60)):
+            self.assertEqual(self.request("POST", f"/api/round/StandIn1/add-time/{asked}")[0], 200)
+            notice = self.read_until(stream, lambda line: line.get("type") == "chatLine")
+            self.assertEqual((notice["username"], notice["room"], notice["text"]),
+                             ("lichess", "player", f"Black + {given} seconds"))
+            state = self.read_until(stream, lambda line: line.get("type") == "gameState")
+            self.assertEqual(state["btime"], before + given * 1000)
+            before = state["btime"]
+        self.assertEqual(self.request("GET", "/api/board/game/StandIn1/chat")[1], [])
+        # Opp's running turn keeps what it has spent.
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        spent = self.read_until(stream, self.played(3))["btime"]
+        time.sleep(0.1)
+        self.request("POST", "/api/round/StandIn1abcd/add-time/15")
+        given = self.read_until(stream, lambda line: line.get("type") == "gameState")
+        # Before Opp's reply, a second after the move: less what Opp spent.
+        self.assertEqual(len(given["moves"].split()), 3)
+        self.assertTrue(spent + 14000 < given["btime"] <= spent + 15000 - 100, (spent, given["btime"]))
+        self.request("POST", "/api/board/game/StandIn1/resign")
+        self.assertEqual(self.request("POST", "/api/round/StandIn1/add-time/15"),
+                         (400, {"error": "This game doesn't allow giving time"}))
+        self.assertEqual(self.request("POST", "/api/round/Nowhere1/add-time/15")[0], 404)
 
     def test_the_board_stream_is_cut_once(self):
         self.start(DROP_STREAM_AFTER="0.3")

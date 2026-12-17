@@ -1860,7 +1860,9 @@ also serves the game's JSON export, so Review opens on it. Its header lists
 what else it plays as lila does: draw offers, takeback answers,
 resigning and aborting, an opponent who leaves (`OPPONENT_LEAVES`) so a win
 or draw can be claimed, an opponent who offers a draw or a takeback at given
-plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`), and
+plies (`OPPONENT_OFFERS`), game rules such as `noEarlyDraw` (`RULES`),
+time given to the opponent (lila's `apiAddTime`, held to 5 to 60 s, with
+its "Black + 15 seconds" notice on the stream but in no chat read), and
 player chat: the player's lines echoed on the board stream as lila echoes
 them, and lines the opponent says at given plies (`OPPONENT_SAYS`; one at
 the ply whose move ends the game comes just before that move, as one said
@@ -1935,10 +1937,12 @@ stays (`stay`) or is withdrawn that many seconds after the start. Accepting
 it starts the game on its ID; declining logs the reason sent.
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
-game actions, chat lines, New game's requests and Review's lookups treated
-the same way (`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`, `LOOKUP_FAILS`;
+game actions, chat lines, New game's requests, Review's lookups and chat
+reads treated the same way (`ACTION_FAILS`, `CHAT_FAILS`, `CREATE_FAILS`,
+`LOOKUP_FAILS`, `CHAT_READ_FAILS`;
 `gateway` answers 504 as the
-proxy in front of lila does, then carries the request out all the same),
+proxy in front of lila does, then carries the request out all the same, and
+a status with seconds, such as `503:5`, names that wait in Retry-After),
 and a board stream cut
 once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
@@ -1989,6 +1993,12 @@ QML warning:
   "Lichess is limiting moves", and a move tried during the minute's wait
   was not sent. The next was refused as "Move rejected: Lichess is having
   trouble. Try again shortly.", with no wait, and the one after was played.
+- With `MOVE_FAILS=503:8`, maintenance naming an 8 s wait in Retry-After,
+  e4 came back to its square under "Lichess move submission is temporarily
+  unavailable". d4, tried 2 s later, was not sent and the board stayed as
+  it was. Tried again after the wait, d4 went out and was played. With
+  `503:5`, e4 itself went out and was played once the 5 s had passed, and
+  Opp replied. No QML warning.
 - With `MOVE_FAILS=drop,lost`, the board said "Checking whether e4 was
   played…" after each hang-up. The dropped move, never streamed, came back
   after the board's 5 s wait as "e4 wasn't played. The connection to Lichess
@@ -2008,6 +2018,15 @@ QML warning:
   "Takeback pending" with no failure, and the opponent's yes took the game
   back. A lost resignation ended the game as "You lost · White resigned",
   with no failure left behind it.
+- With `ACTION_FAILS=503:8 CHAT_FAILS=503:8` (maintenance, Retry-After
+  8 s), a confirmed draw offer left the button reading "Actions paused".
+  The panel read "Lichess game actions are temporarily unavailable. Try
+  again shortly." with the offers, Give opponent 15s and Resign greyed,
+  while the chat presets, Flip board, Draw on board and Refresh screen
+  stayed. With the panel left open, the line went and every action came
+  back once the 8 s had passed. Hello, then answered 503 on its own route,
+  read "Not sent · Lichess chat is temporarily unavailable. Wait before
+  trying again." with only the presets greyed. No QML warning.
 - With `DROP_STREAM_AFTER`, the backend opened the board stream again at
   once, whether the cut came before any move, just after the opponent's
   reply, or while its draw offer stood. The board kept its moves and
@@ -2120,6 +2139,32 @@ no QML warning:
   `"OPPONENT_SAYS_AFTER=0:gg"` added, "gg" was in the first read after the
   end, and the card read "Opp: gg" and never "hello there". With the board
   open throughout, the stream's own "hello there" was not shown again.
+- Give opponent 15s, with `REPLY_AFTER=2 OPPONENT_RESIGNS=3
+  "OPPONENT_SAYS_AFTER=0:gg"`: Game actions asked "Confirm 15s gift",
+  which sent `add-time/15`; the board read "Your move · 15 seconds added
+  to opponent" and Opp's clock rose by 15 s. The stream's only chat line
+  was then lila's notice, which no read keeps: the case 498477b's
+  message names, where such a board took no line of the first read
+  after the end as new. With 498477b "gg", in that first read, showed as
+  "Opp: gg" on the card. No QML warning.
+- A limited chat read, with backend 740797c and `CHAT_READ_FAILS=429
+  REPLY_AFTER=2 OPPONENT_RESIGNS=3 "OPPONENT_SAYS_AFTER=0:gg"` (lila's 429
+  names no wait, so the backend waits its minute). On a board there from
+  the start, the first read after the end was answered 429 and the next
+  came 60.1 s later. The card had no line 12 s after the end and read "Opp:
+  gg" after that read; before 740797c the reads gave up at the 429. On a
+  board opened mid-game after a restart, the read as it opened was answered
+  429. The game ended 6 s later, and the next read came 60.1 s after the
+  429, then reads went on at 3 s and 4 s gaps. That card never showed
+  "gg": with no read as the board opened, the first read after the end is
+  taken as already shown, by design, since it cannot tell a line said at
+  the end from older ones. A correspondence board (`CLOCK=3d`), where Home
+  is offered mid-game, had its read limited as it opened after a restart.
+  Reopened from Home twice within the wait, it opened its stream each time
+  and read no chat; reopened after the wait, it read the chat again. No QML
+  warning in any run. With `CHAT_READ_FAILS=503:5`, a maintenance answer
+  naming a 5 s wait, the read after the end's 503 came 5.0 s later rather
+  than at the usual 3 s, and the card read "Opp: gg" from it.
 - With backend 00e13fa, which waits for the reads to stop when the board
   is left, Home tapped on the card during the reads showed Home within
   1.5 s. No read came after it, and "still there?", typed at 9 s, was never
@@ -2157,7 +2202,11 @@ no QML warning:
   build, the first tap on Find an opponent left the button drawn pressed
   and sent nothing until a second tap: the release never reached it. Eight
   more runs, five of them under four busy loops, sent the seek on the
-  first tap.
+  first tap. So did 40 rounds of Find an opponent then Cancel under four
+  busy loops, in half of them with Black tapped 0.2 s before, as in the
+  run that stuck; every Cancel withdrew its seek. The button's only silent
+  refusal is the state that also disables it, so the lost release reads
+  as the emulator's synthetic input under load, not the app's.
 - The player as Black, with `GAMES=2 OPPONENT_RESIGNS=1 REPLY_AFTER=2
   OPPONENT_MOVES=e2e4`. The first game, as White, ended "You won · Black
   resigned", and its Rematch went as Black. The new board turned over:
@@ -2234,6 +2283,11 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   "Stockfish level 5" with no failure shown. One hung up on with no game
   (`drop`) read "Lichess didn't answer. If the game started, it is on Home."
   after 5 s, with Start offered again.
+- With `CREATE_FAILS=503:6` (maintenance, Retry-After 6 s), Find an
+  opponent read "Lichess game creation is temporarily unavailable. Try
+  again shortly." and went grey; a tap during the wait sent nothing. After
+  the 6 s the line cleared and the button came back, and the next tap
+  posted the seek; the board opened on the pairing. No QML warning.
 - Starts in seconds: a challenge set to 1.5 minutes + 3 showed "1.5" and "3"
   as a Custom Blitz with the Blitz rating, and went as `clock.limit` 90 with
   increment 3. Declined, its form came back still at 1.5 + 3. A computer game
@@ -2354,6 +2408,19 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   and the retry a minute later listed O-O first, whose Try played the
   castle (king on g1, rook to f1). With no games anywhere it read "No
   games found at this position."
+- With `LOOKUP_FAILS=503:30,503:30` (maintenance, Retry-After 30 s on the
+  first cloud evaluation and the first explorer read), Review read "Lichess
+  cloud evaluations are temporarily unavailable." with the button held as
+  "Cloud eval paused", and the Masters explorer read "Lichess opening
+  statistics are temporarily unavailable." over "Retry available shortly".
+  The two waits ran apart, as the backend keeps them. Within them a tap on
+  Retry, on Lichess rated (which showed the wait in muted text over
+  "Statistics available shortly", as nothing had been asked of that
+  database) and on Cloud eval sent nothing. Without a tap, the cloud
+  button read "try again" once its 30 s had passed, and the tap read
+  "Cloud +0.2 · best 1. d4" with its arrow. Reopened, the explorer kept
+  the Lichess rated tab and loaded it at once. With `503:8,503:5` the
+  retries after the waits loaded both. No QML warning in either run.
 - A gateway 504 (backend a8e1bb7; the stand-in's `gateway` fault answers
   504 in HTML and carries the request out a second later): e4 read
   "Checking whether e4 was played…", then showed once the stream had it,
@@ -2401,6 +2468,19 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   a8–d5 read "You won · Checkmate", and Review started on the fifteen
   queens with "1. Qa8d5#", disambiguated by the full square as standard
   SAN needs there.
+- The board's own tools mid-game (`REPLY_AFTER=1
+  OPPONENT_MOVES=e7e5,b8c6,g8f6,f8c5`). Moves listed "1. e4 e5 2. d3 Nc6
+  3. Be2 Nf6" with the last marked. Tapping 2. d3 showed that position,
+  read "Viewing 2. d3" and offered Return to live, while the player's clock
+  kept running. Moves shrank to its 96 px target there, and its label
+  still fit. A tap on Resign showed the in-place "Confirm resignation"
+  and sent nothing; reopened, Game actions read plain Resign again. Flip
+  board turned the ranks, files and clocks. Draw on board read "Drawing ·
+  tap or drag"; a drag drew the g1–f3 arrow and a tap ringed e5, where
+  they were made on the turned board, and sent no move. Game actions then
+  offered Stop drawing and Clear drawings. After Stop drawing, b1–c3
+  tapped on the turned board went out as `b1c3`, and the shapes were gone
+  once it and Opp's reply had landed. No QML warning.
 
 The small box over the account name at the top right of every emulator
 shot belongs to the emulator, not the app: it stays with the app's top bar
