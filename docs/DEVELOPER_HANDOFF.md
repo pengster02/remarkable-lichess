@@ -2274,6 +2274,11 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   "Stockfish level 5" with no failure shown. One hung up on with no game
   (`drop`) read "Lichess didn't answer. If the game started, it is on Home."
   after 5 s, with Start offered again.
+- With `CREATE_FAILS=503:6` (maintenance, Retry-After 6 s), Find an
+  opponent read "Lichess game creation is temporarily unavailable. Try
+  again shortly." and went grey; a tap during the wait sent nothing. After
+  the 6 s the line cleared and the button came back, and the next tap
+  posted the seek; the board opened on the pairing. No QML warning.
 - Starts in seconds: a challenge set to 1.5 minutes + 3 showed "1.5" and "3"
   as a Custom Blitz with the Blitz rating, and went as `clock.limit` 90 with
   increment 3. Declined, its form came back still at 1.5 + 3. A computer game
