@@ -76,6 +76,7 @@ fn main() {
             the_opponents_chat_after_the_end_still_shows,
             a_board_opened_mid_game_does_not_show_old_chat_again,
             a_board_opened_mid_game_shows_a_line_said_as_the_game_ended,
+            a_line_after_only_lichess_notices_still_shows,
             a_computer_game_whose_answer_was_lost_is_found,
             a_left_computer_request_leaves_the_next_game_alone,
             an_accept_whose_answer_was_lost_is_settled,
@@ -3314,6 +3315,26 @@ fn the_opponents_chat_after_the_end_still_shows() {
     let lines: Vec<_> = replies.iter().filter(|reply| line(reply)).collect();
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert_eq!(lines[0]["text"], "Good game", "{lines:#?}");
+    drop((frontend, lichess));
+}
+
+/// A board there from the start whose stream showed only Lichess's own
+/// notices takes every player's line of the first read after the end as
+/// new: the notices, which a read may or may not keep, are no line to start
+/// after.
+#[cfg(feature = "test-endpoint")]
+fn a_line_after_only_lichess_notices_still_shows() {
+    const CHAT: &str = "GET /api/board/game/g1/chat";
+    let (lichess, mut frontend, mut board) = signed_in_board("chat-after-notices", &["e2e4"], human());
+    lichess.push(GAME, json!({"type": "chatLine", "room": "player", "username": "lichess", "text": "White offers draw"}));
+    lichess.push(GAME, json!({"type": "chatLine", "room": "player", "username": "lichess", "text": "Black + 15 seconds"}));
+    lichess.route(CHAT, 200, json!([{"text": "White offers draw", "user": "lichess"}, {"text": "gg", "user": "opp"}]));
+    let finished = ["e2e4", "e7e5"];
+    lichess.push(GAME, game_state(&finished, "resign", Some("white")));
+    board.read(&mut frontend, "the finished board", finished.len());
+    let said = |reply: &Value| reply["type"] == "ChatLine" && reply["text"] == "gg";
+    let replies = frontend.read_until("the opponent's line after the end", |replies| replies.iter().any(said));
+    assert_eq!(replies.iter().filter(|reply| said(reply)).count(), 1, "{replies:#?}");
     drop((frontend, lichess));
 }
 
