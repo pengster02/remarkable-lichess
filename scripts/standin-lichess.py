@@ -83,8 +83,9 @@ As on Lichess:
 - FEN (a position with White to move, such as "7k/P7/8/8/8/8/8/K7 w - - 0
   1") starts the game there, as lila's fromPosition: gameFull's initialFen,
   the From Position variant wherever the game is listed, and the export's
-  initialFen with its moves in SAN from that position. Stalemate and bare
-  kings end it as lila does (stalemate; draw, no winner).
+  initialFen with its moves in SAN from that position. Stalemate, bare
+  kings and fifty moves without a capture or pawn move end it as lila does
+  (stalemate; draw, no winner).
 - INCOMING has Opp challenge the player on the CLOCK, Opp taking Black:
   "stay" leaves the challenge until the player answers it, and a number of
   seconds has Opp withdraw it that long after the start (challengeCanceled).
@@ -497,8 +498,12 @@ class Game:
     def finish_if_over(self):
         if self.board.is_checkmate():
             self.finish("mate", "white" if self.board.turn == chess.BLACK else "black")
-        elif self.board.is_game_over(claim_draw=False):
-            self.finish("stalemate" if self.board.is_stalemate() else "draw")
+        elif self.board.is_stalemate():
+            self.finish("stalemate")
+        elif self.board.halfmove_clock >= 100 or self.board.is_game_over(claim_draw=False):
+            # scalachess's autoDraw: fifty moves without a capture or pawn
+            # move (not FIDE's seventy-five), bare material, fivefold.
+            self.finish("draw")
 
     def play(self, move):
         """Plays the player's move (lock held); returns what follows it."""

@@ -2041,6 +2041,11 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   board read "Draw · Threefold repetition". The start-of-game greetings
   were gone from Game actions by then, as lila offers them only in the
   first five plies.
+- Fifty moves (`FEN=7k/8/8/8/8/8/8/KR6 w - - 99 60`): Rb1–b2, the hundredth
+  half-move without a capture or pawn move, read "Draw · Fifty moves
+  without progress"; the stand-in draws there as lila's autoDraw does, not
+  at FIDE's seventy-five. Review opened on the starting position with
+  "60. Rb2".
 - A gateway 504 (backend a8e1bb7; the stand-in's `gateway` fault answers
   504 in HTML and carries the request out a second later): e4 read
   "Checking whether e4 was played…", then showed once the stream had it,
