@@ -1162,20 +1162,36 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.reply(404, {"error": "Not found"})
             game.push_state()
-        self.reply(200, {"ok": True})
-        if after:
-            after()
+        try:
+            self.reply(200, {"ok": True})
+        finally:
+            # Lila's opponent plays on whether or not this answer reaches the
+            # player, who may have hung up on a request it timed out on.
+            if after:
+                after()
         return None
 
     do_GET = do_POST = do_DELETE = handle_any
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        # A client that hung up before its answer, as the app does on a
+        # request it timed out on, is no fault here: the request was carried
+        # out all the same, as lila carries it out.
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            print("the client hung up before its answer", flush=True)
+            return
+        super().handle_error(request, client_address)
 
 
 def serve(port, game=None):
     """Starts the stand-in on 127.0.0.1:port; returns the server and its game."""
     game = game or Game()
     handler = type("GameHandler", (Handler,), {"game": game})
-    ThreadingHTTPServer.daemon_threads = True
-    return ThreadingHTTPServer(("127.0.0.1", port), handler), game
+    return Server(("127.0.0.1", port), handler), game
 
 
 if __name__ == "__main__":

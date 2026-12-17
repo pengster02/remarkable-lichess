@@ -37,6 +37,7 @@ class StandinLichessTest(unittest.TestCase):
         self.addCleanup(quiet.__exit__, None, None, None)
         standin = load_standin()
         server, self.game = standin.serve(0, standin.Game(environ))
+        self.server = server
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -264,6 +265,29 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.game.moves, [], "a lost move is played only after the hang-up")
         self.read_until(stream, self.played(2))
         self.assertEqual(self.game.moves[0], "e2e4", "a lost move is played, though unanswered")
+
+    def test_the_opponent_plays_on_when_a_moves_answer_cannot_be_sent(self):
+        # Lichess gone quiet (Wi-Fi lost, say) can read a move only after the
+        # app has given up on it and hung up. Lila plays it then, and the
+        # opponent answers it, whatever became of the move's own answer.
+        self.start()
+        handler = self.server.RequestHandlerClass
+        reply = handler.reply
+
+        def hung_up_on(request, status, body):
+            if "/move/" in request.path:
+                raise BrokenPipeError(32, "Broken pipe")
+            return reply(request, status, body)
+
+        handler.reply = hung_up_on
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+                self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+            self.read_until(stream, self.played(2))
+        self.assertEqual(self.game.moves[0], "e2e4")
+        self.assertNotIn("Traceback", errors.getvalue(), "a client that hung up is no fault of the stand-in's")
 
     def test_a_gateway_timeout_answers_504_and_plays_the_move_later(self):
         self.start(MOVE_FAILS="gateway", ACTION_FAILS="gateway")

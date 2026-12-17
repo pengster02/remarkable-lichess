@@ -2616,6 +2616,46 @@ TestCase {
         verify(String(screen.source).endsWith("SettingsScreen.qml"))
     }
 
+    function test_aReconnectReadsTheRatingsALostConnectionLeftUnread() {
+        // Lichess went quiet while Home showed, and its reads failed for want
+        // of an answer. Once the account's stream is back the games are read
+        // again, and the ratings with them, with no Retry to tap.
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var first = latestHomeRequest()
+        var unreachable = "Can't reach Lichess. Check your connection and retry."
+        endpoint.reply({type: "HomeRatings", request_id: first, ratings: [{speed: "rapid", rating: 1605}],
+                        message: "Couldn't refresh ratings."})
+        endpoint.reply({type: "HomeLoadFailed", request_id: first, message: unreachable})
+        verify(!app.online)
+        compare(home.ongoingGames.length, 0)
+        var ratingsReads = function(from) {
+            return endpoint.sentMessages.slice(from).filter(function(msg) { return msg.type === "RequestHomeRatings" })
+        }
+        var before = endpoint.sentMessages.length
+        endpoint.reply({type: "AccountEventsResumed"})
+        verify(app.online)
+        tryVerify(function() { return latestHomeRequest() > first && ratingsReads(before).length === 1 })
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: []})
+        endpoint.reply({type: "HomeRatings", request_id: ratingsReads(before)[0].request_id,
+                        ratings: [{speed: "rapid", rating: 1610}]})
+        compare(home.ratingsNotice, "")
+        compare(home.ratings[0].rating, 1610)
+
+        // A wait Lichess asked for is no lost connection: it still holds them.
+        var refresh = findChild(home, "homeRefreshButton")
+        mouseClick(refresh, refresh.width / 2, refresh.height / 2)
+        var limited = latestHomeRequest()
+        endpoint.reply({type: "HomeRatings", request_id: limited, ratings: [{speed: "rapid", rating: 1610}],
+                        message: "Lichess is limiting rating requests.", retry_after_ms: 60000})
+        endpoint.reply({type: "HomeState", request_id: limited, ongoing_games: []})
+        before = endpoint.sentMessages.length
+        endpoint.reply({type: "AccountEventsResumed"})
+        tryVerify(function() { return latestHomeRequest() > limited })
+        wait(350)
+        compare(ratingsReads(before).length, 0)
+    }
+
     function test_gameFinishesCannotBeRestoredByAnOlderGamesSnapshot() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
