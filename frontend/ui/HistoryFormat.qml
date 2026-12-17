@@ -29,15 +29,9 @@ QtObject {
         return typeof value === "number" && Number.isInteger(value) && value >= 0
     }
 
-    // A clock's starting time in Lichess's notation (scalachess
-    // Clock.Config.limitString): whole minutes, a fraction glyph for the
-    // sub-minute starts Lichess offers, and up to two decimals otherwise.
+    // A clock's starting time in Lichess's notation (ChessDisplay).
     function clockLimitLabel(seconds) {
-        if (seconds % 60 === 0) return String(seconds / 60)
-        if (seconds === 15) return "¼"
-        if (seconds === 30) return "½"
-        if (seconds === 45) return "¾"
-        return String(Math.round(seconds / 60 * 100) / 100)
+        return chessDisplay.clockLimitLabel(seconds)
     }
 
     // "3+2", "½+0", "1 day", "3 days", "Unlimited"; empty when the row has no

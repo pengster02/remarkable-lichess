@@ -432,10 +432,9 @@ Rectangle {
         if (typeof limit !== "number" || limit < 0 || typeof increment !== "number" || increment < 0) {
             return kind === "clock" ? "Real-time" : "Time control unavailable"
         }
-        var minutes = Math.floor(limit / 60)
-        var seconds = limit % 60
-        if (seconds === 0) return minutes + "+" + increment
-        return (minutes > 0 ? minutes + "m " : "") + seconds + "s + " + increment + "s"
+        // As Lichess's challenge page writes it ("1.5+3"), and as History
+        // and New game do.
+        return chessDisplay.clockLimitLabel(limit) + "+" + increment
     }
 
     // lila GameRule keys a challenger can set.
