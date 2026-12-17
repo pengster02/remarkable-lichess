@@ -529,6 +529,29 @@ class StandinLichessTest(unittest.TestCase):
         ended = self.read_until(stream, lambda line: line.get("status") != "started")
         self.assertEqual((ended["status"], ended["winner"], len(ended["moves"].split())), ("resign", "white", 3))
 
+    def history(self, query=""):
+        request = urllib.request.Request(f"{self.base}/api/games/user/Me?max=10&moves=true&lastFen=true{query}",
+                                         headers={"Accept": "application/x-ndjson"})
+        with urllib.request.urlopen(request, timeout=WAIT) as response:
+            self.assertEqual(response.headers["content-type"], "application/x-ndjson")
+            return self.lines(response)
+
+    def test_a_finished_game_is_in_the_history(self):
+        self.start(OPPONENT_RESIGNS="1")
+        self.assertEqual(self.history(), [], "a game in progress is not history yet")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        [row] = self.history()
+        self.assertEqual((row["id"], row["status"], row["winner"], row["moves"], row["speed"]),
+                         ("StandIn1", "resign", "white", "e4", "rapid"))
+        self.assertEqual(row["lastFen"], "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")
+        self.assertGreater(row["lastMoveAt"], row["createdAt"])
+        self.assertEqual(self.history("&rated=true"), [], "the game is casual")
+        self.assertEqual(self.history("&color=black"), [], "the player had White")
+        self.assertEqual(self.history(f"&until={row['createdAt']}"), [], "until is exclusive")
+        self.assertEqual(len(self.history("&color=white&rated=false")), 1)
+
     def test_the_board_stream_is_cut_once(self):
         self.start(DROP_STREAM_AFTER="0.3")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

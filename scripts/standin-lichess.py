@@ -69,6 +69,9 @@ As on Lichess:
   two had gone by. As on lila the clocks run once each side has moved: a
   move is charged to its side and earns the increment, and a side whose
   time runs out loses on time (outoftime).
+- Once the game is over it is the account's history (GET /api/games/user/
+  ME, ndjson), with its moves and last position, as lila's export lists
+  it; the rated, color and until filters apply.
 - OPPONENT_MOVES (comma-separated UCI, such as "e7e5,b8c6,g8f6") are Opp's
   moves in order, each played if legal then (otherwise Opp picks one), so
   a mate can be set up either way. OPPONENT_RESIGNS (a ply count) has Opp
@@ -299,6 +302,20 @@ class Game:
         if self.winner:
             game["winner"] = self.winner
         return game
+
+    def history(self, query):
+        """The account's finished games for GET /api/games/user (lock held),
+        as lila's ndjson export lists them, its filters applied."""
+        if not self.started or self.status == "started":
+            return []
+        row = dict(self.export(), lastMoveAt=1_700_000_000_000 + 60_000 * max(1, len(self.moves)),
+                   lastFen=self.board.fen())
+        wanted = {"rated": "false", "color": "white"}
+        if any(key in query and query[key][0] != value for key, value in wanted.items()):
+            return []
+        if "until" in query and int(query["until"][0]) <= row["createdAt"]:
+            return []
+        return [row]
 
     def public_game(self):
         return {"id": self.id, "rated": False, "variant": {"key": "standard"}, "speed": self.speed, "perf": self.speed,
@@ -619,6 +636,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def reply_lines(self, lines):
+        data = "".join(json.dumps(line) + "\n" for line in lines).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/x-ndjson")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def refuse(self, message=None):
         message = message or REFUSED
         return self.reply(400, {"error": message})
@@ -847,6 +872,9 @@ class Handler(BaseHTTPRequestHandler):
             with game.lock:
                 first = game.public_game()
             return self.stream(PUBLIC_STREAM, first)
+        if self.command == "GET" and path.lower() == "/api/games/user/me":
+            with game.lock:
+                return self.reply_lines(game.history(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)))
         if key == f"GET /game/export/{game.id}":
             with game.lock:
                 return self.reply(200, game.export())

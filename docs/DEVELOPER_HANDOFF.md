@@ -1808,6 +1808,9 @@ report. As on lila the clocks run once each side has moved: each move is
 charged to its side with the increment added, and a side whose time runs
 out loses on time. `OPPONENT_MOVES` scripts Opp's moves (so a mate can be
 set up either way) and `OPPONENT_RESIGNS` has Opp resign at a given ply.
+Once its game is over it is the account's history (`/api/games/user`,
+ndjson, with the rated, color and until filters), so History and Review
+can be opened on it.
 With `INCOMING`, Opp challenges the player on that clock, taking Black: the
 challenge is listed and sent as the event stream opens, as lila does, and
 stays (`stay`) or is withdrawn that many seconds after the start. Accepting
@@ -1974,6 +1977,13 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   player's clock ran down from 0:13 once each side had moved, and lila's
   `outoftime` read "You lost · White ran out of time". At 15 + 0
   (UltraBullet) Home listed the game as too fast for tablet play.
+- History and Review: after Opp resigned a 3 + 2 game, History listed "Win
+  · vs Opp (1580) · White · Blitz 3+2 · Casual · Black resigned", and the
+  card opened Review on the exported game ("Casual Blitz · Black resigned",
+  1. e4 b6 2. d4).
+- Backend 6ad47da's abort for a game nobody claims: a computer game whose
+  answer was lost, with New game left at once, was found once the stand-in
+  started it and aborted (`POST .../abort`); Home listed no game.
 - A correspondence seek whose answer was lost (37df71c) read "Lichess didn't
   answer. The seek may be posted; a game it pairs shows on Home." on one
   line, with Find an opponent offered again.
