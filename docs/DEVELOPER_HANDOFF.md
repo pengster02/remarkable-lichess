@@ -2115,9 +2115,11 @@ no QML warning:
   every line as new. Since bd3bf15 a board first opened past ply 1 takes
   its first read as already shown. The card had no line 10 s after the
   end, after reads at 0, 3 and 7 s. A line said within one read's
-  round-trip of the end would be missed; no human types that fast. With
-  the board open throughout, the stream's own "hello there" was not shown
-  again.
+  round-trip of the end was then missed. Since 89255d7 such a board reads
+  the chat as it opens and takes what follows that read as new: with
+  `"OPPONENT_SAYS_AFTER=0:gg"` added, "gg" was in the first read after the
+  end, and the card read "Opp: gg" and never "hello there". With the board
+  open throughout, the stream's own "hello there" was not shown again.
 - With backend 00e13fa, which waits for the reads to stop when the board
   is left, Home tapped on the card during the reads showed Home within
   1.5 s. No read came after it, and "still there?", typed at 9 s, was never
@@ -2146,7 +2148,16 @@ no QML warning:
   app's seek matching (`SeekMemory.seekMatches`) takes a lobby start only
   on the side the seek asked for, so it rightly took the game for someone
   else's: lila pairs a seek only on its side. The fault was the
-  stand-in's, which now plays the side asked (3ce6025).
+  stand-in's, which now plays the side asked (3ce6025). Since then a Quick
+  pairing for Black, with `NO_GAME=1`, showed "Lichess matches a chosen
+  side only with the opposite choice or from its lobby, so the wait is
+  often longer." under the side, then "Waiting for an opponent… 10+0
+  Rapid · Casual · Black", and the board opened turned with Opp's first
+  move highlighted and "Your move". Once, under load from an aarch64
+  build, the first tap on Find an opponent left the button drawn pressed
+  and sent nothing until a second tap: the release never reached it. Eight
+  more runs, five of them under four busy loops, sent the seek on the
+  first tap.
 - The player as Black, with `GAMES=2 OPPONENT_RESIGNS=1 REPLY_AFTER=2
   OPPONENT_MOVES=e2e4`. The first game, as White, ended "You won · Black
   resigned", and its Rematch went as Black. The new board turned over:
@@ -2156,6 +2167,48 @@ no QML warning:
   White resigned". History read "2 games loaded": the top row "Black ·
   Rapid 10+0 · Casual · White resigned" with the black marker, then the
   White game. No QML warning.
+- A promotion as Black, with `PLAYER_COLOR=black "FEN=k7/8/8/8/8/8/p7/7K
+  w - - 0 1" OPPONENT_MOVES=h1g2`. The board read "Casual Rapid • From
+  Position • 10 min + 0 sec/move", turned, with Opp's Kg2 highlighted and "+1" under the
+  player. The pawn tapped onto a1 (top right on the turned board) asked
+  "Promote a1" with queen, rook, bishop, knight and Cancel; the queen sent
+  `a2a1q`, and the black queen stood on a1 with "+9" and Opp's next move
+  highlighted. No QML warning.
+- Offers as Black, with `PLAYER_COLOR=black OPPONENT_MOVES=e2e4,g1f3,f1c4
+  OPPONENT_OFFERS=3:draw TAKEBACK_ANSWERS=yes`. Opp's 2. Nf3 came with
+  "Draw offered", Accept and Decline; Decline sent `draw/false` and the
+  board read "Your move". After 2… Nc6 3. Bc4, Offer takeback in Game
+  actions showed "Takeback pending" on the Actions button. Opp's yes took
+  back both half-moves, to 2. Nf3 highlighted with the knight back on b8,
+  and the player's clock read again what it read at 3. Bc4, as on lila,
+  where a takeback switches the clock and restarts its timer, charging
+  the thinking time to no one (scalachess `Clock.takeback`). No QML
+  warning.
+- Review of a game as Black (`PLAYER_COLOR=black OPPONENT_MOVES=e2e4,g1f3
+  OPPONENT_RESIGNS=3`), opened from the card's Review game: "Win vs Opp
+  (1580)", "Casual Rapid · White resigned", the board turned as on the
+  live board, at the starting position with 1. e4 e5 2. Nf3 Nc6 listed.
+  The last-move button showed "2… Nc6" with b8 and c6 marked, and one
+  step back "2. Nf3" with g1 and f3. No QML warning.
+- The computer as White: Play the computer at level 3 with Black sent the
+  side, and the board opened turned against "Stockfish level 3" with its
+  1. b3 marked and "Your move". Before the player's first move Game
+  actions offered Abort and no takeback, as lila's abortable and
+  takebackable say. After 1… e5 2. Nc3 it offered Take back move and
+  Resign, no Abort and no draw; Take back move went back to 1. b3 at
+  once, as lila's computer takeback does. No QML warning.
+- A correspondence game as Black (`CLOCK=3d PLAYER_COLOR=black`): Home's
+  row read "Opp 1580 · Your move · 2d 23h left" once Opp's 1. b3 came,
+  its thumbnail turned with b3 marked, and the board opened as "Casual
+  Correspondence • 3 days/move", turned, with "2d 23h" on the player's
+  clock. No QML warning.
+- Chess960 castling as Black, from "rbbqnnkr" (`VARIANT=chess960
+  PLAYER_COLOR=black OPPONENT_MOVES=a2a3,b2b3,c2c3`), where the king's
+  castle leaves it on g8. The board read "Casual Rapid • Chess960 • 10 min
+  + 0 sec/move", turned. After 1… Ng6 the king on g8, tapped, marked h8's
+  rook as its castle and f8 as a plain king move; h8 sent `g8h8`, as lila
+  takes a Chess960 castle, and the rook stood on f8 with the king still on
+  g8. No QML warning.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
