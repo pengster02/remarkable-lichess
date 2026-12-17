@@ -2187,7 +2187,11 @@ no QML warning:
   build, the first tap on Find an opponent left the button drawn pressed
   and sent nothing until a second tap: the release never reached it. Eight
   more runs, five of them under four busy loops, sent the seek on the
-  first tap.
+  first tap. So did 40 rounds of Find an opponent then Cancel under four
+  busy loops, in half of them with Black tapped 0.2 s before, as in the
+  run that stuck; every Cancel withdrew its seek. The button's only silent
+  refusal is the state that also disables it, so the lost release reads
+  as the emulator's synthetic input under load, not the app's.
 - The player as Black, with `GAMES=2 OPPONENT_RESIGNS=1 REPLY_AFTER=2
   OPPONENT_MOVES=e2e4`. The first game, as White, ended "You won · Black
   resigned", and its Rematch went as Black. The new board turned over:
