@@ -88,9 +88,10 @@ fn one_line(text: &str) -> Option<String> {
     let mut stacked = 0;
     let mut last: Option<char> = None;
     let visible = text.chars()
-        .filter(|c| !matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+        .filter(|c| !matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}'
             | '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
             | '\u{180B}'..='\u{180F}' | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0D}'
+            | '\u{FFF9}'..='\u{FFFB}' | '\u{1D173}'..='\u{1D17A}' | '\u{2800}'
             | '\u{E0000}'..='\u{E007F}' | '\u{E0100}'..='\u{E01EF}'))
         .filter(|&c| {
             if matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE0E}' | '\u{FE0F}') {
@@ -115,14 +116,11 @@ fn one_line(text: &str) -> Option<String> {
     (!line.is_empty()).then(|| line.chars().take(LINE_LIMIT).collect())
 }
 
+// Unicode's Mark category: nonspacing, spacing and enclosing marks, in
+// every script, not a list of the ones met so far. The presentation
+// selectors are marks to Unicode, and joiners here.
 fn is_combining(c: char) -> bool {
-    matches!(c, '\u{0300}'..='\u{036F}' | '\u{0483}'..='\u{0489}' | '\u{1AB0}'..='\u{1AFF}'
-                | '\u{1DC0}'..='\u{1DFF}' | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}'
-                // Hebrew points and accents, Arabic harakat and Quranic marks, Thai vowels and tones.
-                | '\u{0591}'..='\u{05BD}' | '\u{05BF}' | '\u{05C1}' | '\u{05C2}' | '\u{05C4}' | '\u{05C5}' | '\u{05C7}'
-                | '\u{0610}'..='\u{061A}' | '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{06D6}'..='\u{06DC}'
-                | '\u{06DF}'..='\u{06E4}' | '\u{06E7}' | '\u{06E8}' | '\u{06EA}'..='\u{06ED}'
-                | '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}')
+    !matches!(c, '\u{FE0E}' | '\u{FE0F}') && unicode_normalization::char::is_combining_mark(c)
 }
 
 /// Presets already sent, or on their way, in the games that sent one most
@@ -268,8 +266,20 @@ mod tests {
         assert_eq!(shown("\u{05E9}\u{05BC}\u{05C1}\u{05B8}"), "\u{05E9}\u{05BC}\u{05C1}\u{05B8}");
         assert_eq!(shown("Ch\u{00FA}c may m\u{1EAF}n"), "Ch\u{00FA}c may m\u{1EAF}n");
         assert_eq!(shown("e\u{0323}\u{0302} n"), "e\u{0323}\u{0302} n");
+        // Marks of any script count, not only those listed once: Lao tones,
+        // Devanagari's stress sign, Tibetan vowels, Arabic Extended-A,
+        // musical marks. A Tibetan stack of three keeps whole.
+        for (base, mark) in [('\u{0E81}', '\u{0EC8}'), ('a', '\u{0951}'), ('\u{0F40}', '\u{0F7A}'),
+                             ('\u{0628}', '\u{08F0}'), ('a', '\u{1D167}')] {
+            assert_eq!(shown(&format!("{base}{}", mark.to_string().repeat(50))), format!("{base}{}", mark.to_string().repeat(3)));
+        }
+        assert_eq!(shown("\u{0F66}\u{0F90}\u{0FB1}\u{0F7C}\u{0F44}"), "\u{0F66}\u{0F90}\u{0FB1}\u{0F7C}\u{0F44}");
+        assert_eq!(shown("\u{091C}\u{093C}\u{0940}\u{0902} \u{0939}\u{093F}\u{0928}\u{094D}\u{0926}\u{0940}"),
+            "\u{091C}\u{093C}\u{0940}\u{0902} \u{0939}\u{093F}\u{0928}\u{094D}\u{0926}\u{0940}");
         // Fillers that draw nothing are dropped; a line of only those is no line.
         assert_eq!(shown("g\u{00AD}g\u{3164}"), "gg");
+        assert_eq!(shown("ab\u{206A}\u{206E}c\u{FFF9}d\u{1D173}e"), "abcde");
+        assert_eq!(opponent_line("g1", &line(ChatRoom::Player, "rival", "\u{2800}\u{2800}"), Some("rival")), None);
         // Joiners keep where they join: Persian's ZWNJ, an emoji sequence and
         // its presentation; not leading, doubled, after a mark or alone.
         assert_eq!(shown("\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}"),
