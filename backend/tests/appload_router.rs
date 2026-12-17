@@ -2166,21 +2166,24 @@ fn resume_as_other_account(lichess: &mock_lichess::MockLichess, frontend: &mut F
 /// The answer to a computer game request is lost, though Lichess started the
 /// game: the account stream's announcement of a game at the requested level
 /// opens it, rather than a retry starting a second one. A game against
-/// another level, or one announced before the request, is not taken for it.
+/// another level, one announced before the request, or one the player has
+/// moved in, is not taken for it; one found once the request is left is
+/// aborted.
 /// Without an announcement the player is pointed to Home, not told to retry,
 /// as for a correspondence seek whose answer was lost.
 #[cfg(feature = "test-endpoint")]
 fn a_computer_game_whose_answer_was_lost_is_found() {
     const AI: &str = "POST /api/challenge/ai";
     let (lichess, mut frontend) = signed_in("lost-computer-game");
-    let start = |id: &str, level: u8| json!({"type": "gameStart", "game": {
+    let start_moved = |id: &str, level: u8, moved: bool| json!({"type": "gameStart", "game": {
         "id": id, "gameId": id, "fullId": format!("{id}abcd"), "color": "white",
-        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": false, "isMyTurn": true,
+        "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "hasMoved": moved, "isMyTurn": true,
         "lastMove": "", "source": "ai", "speed": "rapid", "rated": false, "status": {"id": 20, "name": "started"},
         "variant": {"key": "standard", "name": "Standard"}, "secondsLeft": 600,
         "opponent": {"id": null, "username": format!("A.I. level {level}"), "ai": level},
         "compat": {"bot": false, "board": true},
     }});
+    let start = |id: &str, level: u8| start_moved(id, level, false);
     // An older game at the same level, announced before the request.
     lichess.push("/api/stream/event", start("old00001", 4));
     frontend.read_until("the older game", |replies| {
@@ -2190,6 +2193,9 @@ fn a_computer_game_whose_answer_was_lost_is_found() {
     frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 9320}));
     lichess.wait_for_request(AI);
     lichess.push("/api/stream/event", start("lvl30001", 3));
+    // An older game the player has moved in, first announced only now (a
+    // reconnect replays every game in progress), is not taken either.
+    lichess.push("/api/stream/event", start_moved("moved001", 4, true));
     lichess.push("/api/stream/event", start("lost0001", 4));
     let created = |reply: &Value| reply["type"] == "ComputerGameCreated" && reply["request_id"] == 9320;
     let replies = frontend.read_until("the found game", |replies| replies.iter().any(created));
@@ -2203,6 +2209,17 @@ fn a_computer_game_whose_answer_was_lost_is_found() {
     assert_eq!(replies.into_iter().find(failed).unwrap()["message"],
         "Lichess didn't answer. If the game started, it is on Home.");
     assert_eq!(lichess.requests().iter().filter(|request| *request == AI).count(), 2, "{:#?}", lichess.requests());
+    // Left while the game is looked for: one found then is aborted, as a
+    // game whose answer came for a request left is.
+    lichess.route("POST /api/board/game/left0001/abort", 200, json!({"ok": true}));
+    frontend.send(json!({"type": "ChallengeAi", "level": 4, "minutes": 10, "increment": 0, "color": "white", "request_id": 9323}));
+    while lichess.requests().iter().filter(|request| *request == AI).count() < 3 {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    frontend.send(json!({"type": "CancelMatch", "request_id": 9323}));
+    std::thread::sleep(Duration::from_millis(300));
+    lichess.push("/api/stream/event", start("left0001", 4));
+    lichess.wait_for_request("POST /api/board/game/left0001/abort");
     // A correspondence seek is one POST too: lost, it may be posted, so the
     // player is not told to post it again.
     lichess.hang_up("POST /api/board/seek");

@@ -4640,13 +4640,7 @@ impl LichessBackend {
                 .any(|(offer, _, _)| offer.id == request.challenge_id);
             let result = match request.action {
                 ChallengeAction::Accept => {
-                    match accept_playable_challenge(&client, &list, &games, &request.challenge_id, &details_cooldown, &export_wait).await {
-                        // The accept may have gone through though its answer
-                        // was lost: a retry would find the challenge gone.
-                        Err(ChallengeResponseError::Request(error)) if outcome_unknown(&error)
-                            && accept_went_through(&client, &list, &request.challenge_id).await => Ok(()),
-                        result => result,
-                    }
+                    accept_playable_challenge(&client, &list, &games, &request.challenge_id, &details_cooldown, &export_wait).await
                 }
                 ChallengeAction::Decline => {
                     let reason = list.lock().expect("challenge list lock poisoned").decline_reason(&request.challenge_id);
@@ -4779,7 +4773,13 @@ async fn accept_playable_challenge(
         support => support,
     };
     let result = match board_support {
-        BoardSupport::Playable => client.accept_challenge(id).await,
+        BoardSupport::Playable => match client.accept_challenge(id).await {
+            // The accept may have gone through though its answer was lost:
+            // a retry would find the challenge gone. Only the accept's own
+            // answer counts, not a read of the terms before it.
+            Err(error) if outcome_unknown(&error) && accept_went_through(client, list, id).await => Ok(()),
+            result => result,
+        },
         BoardSupport::Unavailable(reason) => Err(anyhow::anyhow!(reason)),
         BoardSupport::Unknown => {
             Err(anyhow::anyhow!("Couldn't check whether this challenge can be played on the tablet. Try again."))
@@ -5184,7 +5184,10 @@ async fn read_account_events(
                         let first_announcement = {
                             let mut list = challenges.lock().expect("challenge list lock poisoned");
                             let (first, changed) = list.observe_start(&game.id);
-                            if let Some(level) = game.opponent.as_ref().and_then(|opponent| opponent.ai).filter(|_| first) {
+                            // Only a game the player has not moved in: an older one, first
+                            // announced by a reconnect's replay, is not taken for a new request.
+                            let fresh = first && game.has_moved == Some(false);
+                            if let Some(level) = game.opponent.as_ref().and_then(|opponent| opponent.ai).filter(|_| fresh) {
                                 list.note_computer_start(&game.id, level, crate::boot_clock::now());
                             }
                             if let Some(challenges) = changed {
@@ -8288,6 +8291,7 @@ async fn run_match_request(
     {
         let (client, kind, days, cooldowns) = (client.clone(), request.kind.clone(), request.days, cooldowns.clone());
         let hand_off = hand_off.clone();
+        let started_games = challenge_list.clone();
         let mut sender = sender;
         tokio::spawn(async move {
             let mut out = Some(withdrawal_out(&client));
@@ -8321,6 +8325,17 @@ async fn run_match_request(
                     .challenge_ai(*level, clock, color, fen.as_deref(), chess960).await.map(Created::Computer),
                 (MatchKind::Open { rated }, _) => client
                     .create_open_challenge(limit_seconds, increment, *rated, chess960).await.map(Created::Open),
+            };
+            // A computer game whose answer was lost may have started. Looked
+            // for here, so a game found for a request left meanwhile is
+            // aborted as unclaimed, like one whose answer came.
+            let created = match (created, &kind) {
+                (Err(error), MatchKind::Computer { level, .. }) if outcome_unknown(&error) =>
+                    match lost_computer_game(started_games.as_ref(), *level, sent_at).await {
+                        Some(game_id) => Ok(Created::Computer(game_id)),
+                        None => Err(error),
+                    },
+                (created, _) => created,
             };
             let created = created.map_err(|error| {
                 let wait = if is_unauthorized(&error) { None } else { cooldowns.start_wait(&kind, days, &error) };
@@ -8402,13 +8417,9 @@ async fn run_match_request(
             url_black: challenge.url_black,
             request_id,
         }),
-        Err((error, None)) if outcome_unknown(&error) && matches!(request.kind, MatchKind::Computer { .. }) => {
-            let MatchKind::Computer { level, .. } = request.kind else { unreachable!("matched above") };
-            match lost_computer_game(challenge_list.as_ref(), level, sent_at).await {
-                Some(game_id) => Ok(BackendMessage::ComputerGameCreated { game_id, request_id }),
-                None => Err((anyhow::Error::new(LostComputerGame), None)),
-            }
-        }
+        // Looked for already (see the creation task): none started.
+        Err((error, None)) if outcome_unknown(&error) && matches!(request.kind, MatchKind::Computer { .. }) =>
+            Err((anyhow::Error::new(LostComputerGame), None)),
         // A correspondence seek is one POST that returns its ID: Lichess may
         // have posted it, and a second one could pair a second game.
         Err((error, None)) if outcome_unknown(&error) && matches!(request.kind, MatchKind::Seek { .. })

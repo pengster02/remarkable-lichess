@@ -340,8 +340,10 @@ pub(crate) fn lichess_answered(error: &anyhow::Error) -> bool {
 }
 
 /// Whether a request may have reached Lichess though no answer came back: a
-/// timeout, or a connection lost once the request was on its way. A connect
-/// error says it never left; a status or a reply says Lichess answered.
+/// timeout, a connection lost once the request was on its way, or a success
+/// reply cut off mid-body (its status came, its content did not). A connect
+/// error says it never left; an error status or a whole reply says Lichess
+/// answered.
 #[cfg(any(feature = "transport", test))]
 pub(crate) fn outcome_unknown(error: &anyhow::Error) -> bool {
     if lichess_answered(error) {
@@ -349,7 +351,9 @@ pub(crate) fn outcome_unknown(error: &anyhow::Error) -> bool {
     }
     error.chain().any(|cause| cause.is::<HeadersTimeout>() || cause.is::<BodyTimeout>())
         || error.chain().find_map(|cause| cause.downcast_ref::<reqwest::Error>())
-            .is_some_and(|transport| !transport.is_connect() && (transport.is_timeout() || transport.is_request()))
+            .is_some_and(|transport| !transport.is_connect() && (
+                transport.is_timeout() || transport.is_request() || transport.is_body() || transport.is_decode()
+            ))
 }
 
 #[cfg(any(feature = "transport", test))]
@@ -2481,6 +2485,25 @@ mod tests {
         drop(listener);
         let error = LichessClient::with_base_url("tok".into(), endpoint).takeback("g1", true).await.unwrap_err();
         assert!(!outcome_unknown(&error), "{error:#}");
+    }
+
+    // Lichess answered 201 and the connection dropped mid-body: the game
+    // was made, though its id never came. Not a reply that failed to parse.
+    #[tokio::test]
+    async fn a_reply_cut_off_mid_body_leaves_the_outcome_unknown() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut socket = accept_http_request(listener).await;
+            socket.get_mut().write_all(b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{\"id\":\"ab").await.unwrap();
+            socket.get_mut().flush().await.unwrap();
+        });
+        let clock = GameClock::RealTime { limit_seconds: 600, increment: 0 };
+        let error = LichessClient::with_base_url("tok".into(), endpoint)
+            .challenge_ai(3, clock, "random", None, false).await.unwrap_err();
+        server.await.unwrap();
+        assert!(!lichess_answered(&error), "{error:#}");
+        assert!(outcome_unknown(&error), "{error:#}");
     }
 
     #[tokio::test]
