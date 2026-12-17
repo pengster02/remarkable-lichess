@@ -3232,6 +3232,11 @@ Rectangle {
                 text: gameChat.failure.length > 0 ? "Not sent · " + gameChat.failure
                     : "Say to " + (boardScreen.opponentName || "your opponent")
                 textFormat: Text.PlainText
+                // Reasons run longer than the page is wide ("Lichess is
+                // limiting requests. Wait before trying again."): a second
+                // line rather than a cut, as the cooldown notice above.
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
                 elide: Text.ElideRight
                 font.family: theme.fontFamily
                 font.pixelSize: theme.fontSmall

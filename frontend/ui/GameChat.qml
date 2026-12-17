@@ -31,13 +31,15 @@ QtObject {
     readonly property string line: chat.text.length > 0 ? chat.author + ": " + chat.text : ""
     // Preset text -> "sending" or "sent", for this game only.
     property var presets: ({})
-    // Why the last preset was not sent; cleared by the next send.
+    // Why the last preset was not sent; cleared by the next send, or by
+    // Lichess's echo of that same preset, which shows it went after all.
     property string failure: ""
+    property string failedPreset: ""
 
     onGameIdChanged: {
         chat.clearLine()
         chat.presets = ({})
-        chat.failure = ""
+        chat.clearFailure()
         chat.restoreSent()
     }
     onMemoryChanged: chat.restoreSent()
@@ -63,7 +65,7 @@ QtObject {
         if (!chat.canSend(preset)) return false
         if (chat.startPresets.indexOf(preset) < 0 && chat.endPresets.indexOf(preset) < 0) return false
         chat.setState(preset, "sending")
-        chat.failure = ""
+        chat.clearFailure()
         chat.sendRequested({type: "SendChat", game_id: chat.gameId, text: preset})
         return true
     }
@@ -73,6 +75,11 @@ QtObject {
         if (state.length > 0) next[preset] = state
         else delete next[preset]
         chat.presets = next
+    }
+
+    function clearFailure() {
+        chat.failure = ""
+        chat.failedPreset = ""
     }
 
     function clearLine() {
@@ -89,13 +96,16 @@ QtObject {
             chat.author = msg.username
             chat.text = msg.text
         } else if (msg.type === "ChatSent") {
-            // main.qml has already recorded it in `memory`.
+            // main.qml has already recorded it in `memory`. A send whose
+            // answer was lost failed first; this is Lichess's echo of it.
             chat.setState(msg.text, "sent")
+            if (chat.failedPreset === msg.text) chat.clearFailure()
         } else if (msg.type === "ChatFailed") {
             // A late failure cannot undo a send Lichess already took.
             if (chat.stateOf(msg.text) === "sent") return true
             chat.setState(msg.text, "")
             chat.failure = msg.message || "Not sent"
+            chat.failedPreset = msg.text
         } else {
             return false
         }
