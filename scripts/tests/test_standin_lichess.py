@@ -431,6 +431,18 @@ class StandinLichessTest(unittest.TestCase):
         start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
         self.assertEqual(start["id"], sent[0]["id"])
 
+    def test_the_game_runs_on_the_clock_asked(self):
+        self.start(CLOCK="90+3")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        full = json.loads(stream.readline())
+        self.assertEqual((full["clock"], full["speed"], full["perf"]["name"]),
+                         ({"initial": 90_000, "increment": 3_000}, "blitz", "Blitz"))
+        self.assertEqual((full["state"]["wtime"], full["state"]["winc"]), (81_000, 3_000))
+        playing = self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]
+        self.assertEqual((playing["speed"], playing["secondsLeft"]), ("blitz", 81))
+        status, _ = self.request("POST", "/api/challenge/Opp", b"rated=false&clock.limit=90&clock.increment=3")
+        self.assertEqual(status, 400, "one game per run: a Rematch is refused")
+
     def test_the_board_stream_is_cut_once(self):
         self.start(DROP_STREAM_AFTER="0.3")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

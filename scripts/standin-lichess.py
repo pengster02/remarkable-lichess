@@ -59,9 +59,12 @@ As on Lichess:
   (accept, the default, or decline), unless the app cancels it first.
   A sent challenge is listed with the terms asked, as lila lists it (its
   timeControl, "show" such as "1.5+3", and speed). Whatever was asked, the
-  game is 10+0 and unrated, with the player White; it is StandIn1, or an
-  accepted challenge's ID, as lila gives a challenge's game the challenge's
-  ID.
+  game is unrated, with the player White, on the CLOCK below; it is
+  StandIn1, or an accepted challenge's ID, as lila gives a challenge's game
+  the challenge's ID. It plays one game per run: once one has started, a
+  second request (a Rematch, say) is refused, and the log shows its terms.
+- CLOCK (start+increment in seconds, default 600+0, such as 90+3) is the
+  game's clock, with its speed, wherever Lichess shows them.
 
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
@@ -213,6 +216,12 @@ class Game:
         self.source = "friend"
         self.ai_level = None
         self.pair_after = float(environ.get("PAIR_AFTER") or 2)
+        # The game's clock in seconds, start+increment as Lichess writes it.
+        limit, _, increment = (environ.get("CLOCK") or "600+0").partition("+")
+        self.limit, self.increment = int(limit), int(increment or 0)
+        self.speed = time_control({"clock.limit": [str(self.limit)], "clock.increment": [str(self.increment)]})[1]
+        # Ten seconds used, as if a move or two had gone by.
+        self.remaining_ms = self.limit * 1000 - min(10_000, self.limit * 100)
         self.challenge_answer = environ.get("CHALLENGE_ANSWER") or "accept"
         if self.challenge_answer not in ("accept", "decline"):
             raise ValueError(f"CHALLENGE_ANSWER: {self.challenge_answer} is neither accept nor decline")
@@ -225,8 +234,9 @@ class Game:
 
     # Lines, as the Board API streams them.
     def state_line(self):
-        line = {"type": "gameState", "moves": " ".join(self.moves), "wtime": 590_000, "btime": 590_000,
-                "winc": 0, "binc": 0, "status": self.status}
+        line = {"type": "gameState", "moves": " ".join(self.moves), "wtime": self.remaining_ms,
+                "btime": self.remaining_ms, "winc": self.increment * 1000, "binc": self.increment * 1000,
+                "status": self.status}
         line.update({flag: True for flag, on in self.flags.items() if on})
         if self.winner:
             line["winner"] = self.winner
@@ -234,8 +244,8 @@ class Game:
 
     def game_full(self):
         return {"type": "gameFull", "id": self.id, "rated": False, "variant": {"key": "standard", "name": "Standard"},
-                "speed": "rapid", "perf": {"name": "Rapid"}, "createdAt": 1_700_000_000_000,
-                "clock": {"initial": 600_000, "increment": 0},
+                "speed": self.speed, "perf": {"name": PERF_NAMES[self.speed]}, "createdAt": 1_700_000_000_000,
+                "clock": {"initial": self.limit * 1000, "increment": self.increment * 1000},
                 "white": {"id": "me", "name": "Me", "rating": 1605}, "black": self.opponent(),
                 "initialFen": "startpos", "state": self.state_line()}
 
@@ -252,16 +262,17 @@ class Game:
             board.push(move)
         black = ({"aiLevel": self.ai_level} if self.ai_level
                  else {"user": {"name": "Opp", "id": "opp"}, "rating": 1580})
-        game = {"id": self.id, "rated": False, "variant": "standard", "speed": "rapid", "perf": "rapid",
+        game = {"id": self.id, "rated": False, "variant": "standard", "speed": self.speed, "perf": self.speed,
                 "createdAt": 1_700_000_000_000, "status": self.status, "source": self.source,
                 "players": {"white": {"user": {"name": "Me", "id": "me"}, "rating": 1605}, "black": black},
-                "moves": " ".join(sans), "clock": {"initial": 600, "increment": 0, "totalTime": 600}}
+                "moves": " ".join(sans), "clock": {"initial": self.limit, "increment": self.increment,
+                                                         "totalTime": self.limit + 40 * self.increment}}
         if self.winner:
             game["winner"] = self.winner
         return game
 
     def public_game(self):
-        return {"id": self.id, "rated": False, "variant": {"key": "standard"}, "speed": "rapid", "perf": "rapid",
+        return {"id": self.id, "rated": False, "variant": {"key": "standard"}, "speed": self.speed, "perf": self.speed,
                 "source": self.source, "status": {"id": 20, "name": "started"}, "rules": self.rules}
 
     def playing(self):
@@ -276,8 +287,8 @@ class Game:
         return {
             "gameId": self.id, "fullId": self.id + "abcd", "color": "white", "fen": self.board.fen(),
             "hasMoved": bool(self.moves), "isMyTurn": self.board.turn == chess.WHITE,
-            "lastMove": self.moves[-1] if self.moves else "", "perf": "rapid", "speed": "rapid", "rated": False,
-            "secondsLeft": 590, "source": self.source, "variant": {"key": "standard", "name": "Standard"},
+            "lastMove": self.moves[-1] if self.moves else "", "perf": self.speed, "speed": self.speed, "rated": False,
+            "secondsLeft": self.remaining_ms // 1000, "source": self.source, "variant": {"key": "standard", "name": "Standard"},
             "opponent": opponent}
 
     def start(self, source, ai_level=None, game_id=GAME):
@@ -610,8 +621,15 @@ class Handler(BaseHTTPRequestHandler):
             return False
         with game.lock:
             started = game.started
+        # The clock as posted, for the log: clock.limit in seconds for a
+        # challenge, time in minutes for a seek, or days.
+        terms = (f"{form['clock.limit'][0]}+{form.get('clock.increment', ['0'])[0]}" if "clock.limit" in form
+                 else f"{form['time'][0]}+{form.get('increment', ['0'])[0]}" if "time" in form
+                 else f"{form['days'][0]} days" if "days" in form else "no clock")
         if started:
-            # One game per run: a second would need another ID.
+            # One game per run: a second would need another ID. The log
+            # still shows what was asked, such as a Rematch's terms.
+            print(f"{key} refused, one game per run: {terms}", flush=True)
             return not self.refuse("This stand-in plays one game per run; start it again with NO_GAME")
         if key == "POST /api/board/seek":
             if "days" in form:
@@ -634,9 +652,6 @@ class Handler(BaseHTTPRequestHandler):
                     game.start("lobby")
                 return []
             return not self.hold(None, game.seek_withdrawn.is_set, pair, lambda: None)
-        # The clock as posted (clock.limit in seconds), or days, for the log.
-        terms = (f"{form['clock.limit'][0]}+{form.get('clock.increment', ['0'])[0]}" if "clock.limit" in form
-                 else f"{form['days'][0]} days" if "days" in form else "no clock")
         if user == "ai":
             level = int(form.get("level", ["1"])[0])
             print(f"computer game asked for at level {level}, {terms}", flush=True)
@@ -645,7 +660,7 @@ class Handler(BaseHTTPRequestHandler):
             game.start("ai", level)
             return not self.reply(201, {
                 "id": game.id, "fullId": game.id + "abcd", "variant": {"key": "standard", "name": "Standard"},
-                "speed": "rapid", "perf": "rapid", "rated": False, "fen": chess.STARTING_FEN, "turns": 0,
+                "speed": game.speed, "perf": game.speed, "rated": False, "fen": chess.STARTING_FEN, "turns": 0,
                 "source": "ai", "status": {"id": 20, "name": "started"}, "createdAt": 1_700_000_000_000,
                 "player": "white"})
         if user == "open":
