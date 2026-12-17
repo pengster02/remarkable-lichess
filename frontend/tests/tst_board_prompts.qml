@@ -620,6 +620,56 @@ TestCase {
         compare(board.topStatusText(), open + "Offer changed.")
     }
 
+    // A draw offer or decline whose answer was lost may have gone: a board
+    // that shows it went takes the failure back, and one that showed it
+    // already leaves none.
+    function test_aLostDrawAnswerThatWentIsNoFailure_data() {
+        var offer = {intent: "offer", flag: "can_offer_draw", control: "drawOfferAction", confirm: true}
+        var decline = {intent: "decline", flag: "draw_offered_by_opponent", control: "declineDrawButton", confirm: false}
+        return [
+            Object.assign({tag: "offer shown after", when: "after"}, offer),
+            Object.assign({tag: "offer shown before", when: "before"}, offer),
+            Object.assign({tag: "offer never shown", when: "never"}, offer),
+            Object.assign({tag: "decline shown after", when: "after"}, decline),
+            Object.assign({tag: "decline shown before", when: "before"}, decline),
+            Object.assign({tag: "decline never shown", when: "never"}, decline)
+        ]
+    }
+
+    function test_aLostDrawAnswerThatWentIsNoFailure(row) {
+        var lost = "The connection to Lichess failed. Try again."
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.position_id = 42
+        snapshot[row.flag] = true
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        var control = findChild(board, row.control)
+        var button = row.confirm ? findChild(control, "confirmActionPrimary") : control
+        var count = endpoint.sentMessages.length
+        button.clicked()
+        if (row.confirm) button.clicked()
+        var request = endpoint.sentMessages[count]
+        compare(request.offer_intent, row.intent)
+        var later = Object.assign({}, snapshot, {white_time_ms: 299000})
+        if (row.intent === "offer") later.draw_offered_by_you = true
+        else later.draw_offered_by_opponent = false
+        if (row.when === "before") endpoint.reply(later)
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Draw",
+                        request_id: request.request_id, message: lost, outcome_unknown: true})
+        if (row.when === "before") {
+            compare(board.boardNotice, null)
+            return
+        }
+        compare(board.boardNotice.text, lost)
+        if (row.when === "never") {
+            endpoint.reply(Object.assign({}, snapshot, {white_time_ms: 299000}))
+            compare(board.boardNotice.text, lost, "it did not go: try again")
+            return
+        }
+        endpoint.reply(later)
+        compare(board.boardNotice, null)
+    }
+
     // Lichess takes a move back against Stockfish at once, so the button
     // says what happens rather than offering; the request is the same.
     function test_aComputerOpponentsTakebackSaysItTakesTheMoveBack() {

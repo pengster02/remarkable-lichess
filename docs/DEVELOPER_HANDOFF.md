@@ -1266,6 +1266,13 @@ Minimum emulator smoke test:
   nothing. A plain refusal still reads "Move rejected: …", and one the
   backend made itself before anything went to Lichess (`held`: its own
   holds and checks, or a wait already running) reads "Move not sent: …".
+  A draw offer or decline whose answer was lost tells its message ("…Try
+  again.") until a board shows it went (`lostDrawAction`, `lostDrawWent`):
+  our offer standing, or the opponent's gone. That board takes the notice
+  back, and one that already showed it leaves none. An accept, a
+  resignation or an abort that went ends the game, whose ending takes the
+  line. A lost gift of time keeps its notice: no flag shows a real-time
+  gift went, only the opponent's clock, so trying again can give twice.
   A takeback offer
   or accept waits with your moves (`takebackAsksHeld`), and the backend
   refuses one too: if the move was played it declined the opponent's
@@ -1761,8 +1768,8 @@ or draw can be claimed, an opponent who offers a draw or a takeback at given
 plies (`OPPONENT_OFFERS`), and game rules such as `noEarlyDraw` (`RULES`).
 It also fakes faults: moves Lichess refuses with a given status, or hangs
 up on unanswered and plays or not (`MOVE_FAILS`, such as `429,500,drop,lost`),
-and a board stream cut once a few seconds after it opens
-(`DROP_STREAM_AFTER`). It needs python-chess;
+game actions treated the same way (`ACTION_FAILS`), and a board stream cut
+once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
 tablet packaging.
 
@@ -1816,6 +1823,20 @@ QML warning:
   after the board's 5 s wait as "e4 wasn't played. The connection to Lichess
   failed. Try again." The lost one, streamed a second after the hang-up,
   stayed played with no error, and the opponent's reply followed.
+- With `ACTION_FAILS`, a draw offer answered 500 read "Lichess is having
+  trouble. Try again shortly.", and one answered 429 paused every game
+  action ("Actions paused", the panel saying Lichess is limiting game
+  actions) while chat and Flip board stayed. A draw offer hung up on read
+  "The connection to Lichess failed. Try again." That line stayed after a
+  lost one went and the board showed "Draw pending"; the board now takes it
+  back once the offer shows. A lost decline of the opponent's offer read
+  "Draw offered · The connection to Lichess failed. Try again." beside
+  Accept and Decline, and both went once the decline landed. A takeback
+  offer hung up on read "Waiting for the takeback…" and then, at its
+  wait's end, the connection failure; a lost one that landed showed
+  "Takeback pending" with no failure, and the opponent's yes took the game
+  back. A lost resignation ended the game as "You lost · White resigned",
+  with no failure left behind it.
 - With `DROP_STREAM_AFTER`, the backend opened the board stream again at
   once, whether the cut came before any move, just after the opponent's
   reply, or while its draw offer stood. The board kept its moves and

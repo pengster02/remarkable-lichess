@@ -461,6 +461,20 @@ Rectangle {
             boardScreen.settleLostMove(boardScreen.fenPly(msg.fen) > boardScreen.lostMoveWatch.ply)
     }
 
+    // A draw offer or decline whose answer was lost, by what a board shows
+    // once it went: "offer" or "decline"; else "". An accept ends the game.
+    function lostDrawAction(pending) {
+        if (pending.action !== "Draw") return ""
+        return pending.intent === "offer" || pending.intent === "decline" ? pending.intent : ""
+    }
+
+    // Whether the board shows that lost draw answer went: our offer standing,
+    // or theirs gone.
+    function lostDrawWent(kind) {
+        return kind === "offer" ? boardScreen.drawOfferedByYou
+            : kind === "decline" ? !boardScreen.drawOfferedByOpponent : false
+    }
+
     function lostMoveWaitText() {
         var watch = boardScreen.lostMoveWatch
         if (watch === null) return ""
@@ -4497,6 +4511,10 @@ Rectangle {
             } else if (promptScopeChanged || (keptNotice !== null && !keptNotice.positionBound)) {
                 boardScreen.boardNotice = null
             }
+            // A draw offer or decline whose answer was lost went after all:
+            // its failure no longer stands.
+            if (boardScreen.boardNotice !== null && boardScreen.lostDrawWent(boardScreen.boardNotice.lostDraw))
+                boardScreen.boardNotice = null
             // Lichess tells the proposer (lila Takebacker.no); the line stays
             // beside the live one until the position changes.
             if (takebackDeclined && !msg.outcome) {
@@ -4598,8 +4616,10 @@ Rectangle {
                 // A wait says why where it is shown; a notice set since the
                 // request went (a premove canceled as it came due) stays. A
                 // lost takeback answer is told when its wait ends, if at all.
-                if (!(msg.retry_after_ms > 0) && !toldLater)
-                    boardScreen.boardNotice = {text: msg.message, positionBound: true}
+                // A lost draw answer that a board shows went is no failure.
+                var lostDraw = msg.outcome_unknown === true ? boardScreen.lostDrawAction(pendingAction) : ""
+                if (!(msg.retry_after_ms > 0) && !toldLater && !boardScreen.lostDrawWent(lostDraw))
+                    boardScreen.boardNotice = {text: msg.message, positionBound: true, lostDraw: lostDraw}
             } else if (msg.action === "Berserk") {
                 boardScreen.canBerserk = false
                 boardScreen.boardNotice = {text: "Berserk activated", positionBound: true, confirmation: true}
