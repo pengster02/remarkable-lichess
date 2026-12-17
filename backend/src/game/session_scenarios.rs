@@ -404,8 +404,18 @@ fn run_case(seed: u64) {
                 delivered.push(message);
             }
         } else {
-            ply += 1;
-            let state = state_for(&line[..ply], "started", GameWinner::Missing, tick);
+            // lila's stream queue drops its oldest lines when it backs up
+            // (Source.queue(32, dropHead)): a frame can be two or three plies on.
+            let jump = if rng.chance(12) { 2 + rng.below(2) } else { 1 };
+            ply = (ply + jump).min(line.len());
+            let mut state = state_for(&line[..ply], "started", GameWinner::Missing, tick);
+            // A move frame keeps the flags that stood (lila Game.applyMove).
+            if !computer && ply >= 2 && rng.chance(15) {
+                state.wdraw = rng.chance(50);
+                state.bdraw = !state.wdraw;
+                state.wtakeback = !rated && rng.chance(30);
+                state.btakeback = !rated && !state.wtakeback && rng.chance(30);
+            }
             delivered.push(session.apply_stream_update(state).unwrap().expect("a move changes the board"));
         }
         for message in &delivered {

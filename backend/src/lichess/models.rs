@@ -128,8 +128,9 @@ pub struct PlayingGame {
     pub seconds_left: Option<i64>,
     #[serde(default)]
     pub opponent: Option<PlayingOpponent>,
-    // Home's board thumbnail and clock. Lichess sends the FEN's placement
-    // field, the account's side, the last move's two squares ("e2e4"), and
+    // Home's board thumbnail and clock. Lichess sends the position's FEN
+    // (ownerPreview; all empty squares for blindfold), of which the
+    // thumbnail takes the placement field, the account's side, the last move's two squares ("e2e4"), and
     // whether the account has moved yet. Optional like every field here: an
     // older or sparse row keeps its text-only summary.
     pub fen: Option<String>,
