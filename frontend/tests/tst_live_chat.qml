@@ -669,6 +669,78 @@ TestCase {
         verify(preset("Well played").enabled)
     }
 
+    // The end presets cover the status band while the result card shows,
+    // so the opponent's line, said as the game ends or after it, reads on
+    // the card: one plain elided line in full ink, uncovered, with the card
+    // where it was and on one page, on every canvas. Show board hands the
+    // line back to the status band.
+    function test_theOpponentsLineAtTheEndReadsOnTheResultCard_data() {
+        var rows = []
+        for (var size of [[954, 1696], [1404, 1872], [1620, 2160], [1696, 954], [1872, 1404], [2160, 1620]]) {
+            for (var before of [true, false])
+                rows.push({tag: size[0] + "x" + size[1] + (before ? " before" : " after"),
+                           width: size[0], height: size[1], before: before})
+        }
+        return rows
+    }
+
+    function test_theOpponentsLineAtTheEndReadsOnTheResultCard(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        open()
+        var geometry = boardGeometry()
+        var status = findChild(board, "chatLineText")
+        if (data.before) {
+            chatLine("gg")
+            compare(status.text, "Rival: gg")
+        }
+        endpoint.finishGame("chat", "black", "Resignation")
+        var result = findChild(board, "gameOverLoader")
+        verify(result.item !== null && waitForRendering(result.item))
+        var shown = findChild(result.item, "gameOverChatLine")
+        var cardTop = result.y
+        var pages = findChild(result.item, "dialogPager").pageCount
+        if (!data.before) {
+            verify(!shown.visible)
+            chatLine("gg")
+        }
+        verify(waitForRendering(result.item))
+        compare(shown.text, "Rival: gg")
+        verify(shown.visible && !shown.truncated)
+        compare(shown.textFormat, Text.PlainText)
+        compare(shown.lineCount, 1)
+        compare(shown.elide, Text.ElideRight)
+        verify(shown.font.pixelSize >= theme.fontSmall)
+        verify(Qt.colorEqual(shown.color, theme.text))
+        // Not twice: the status band's slot stays empty under the presets.
+        compare(status.text, "")
+        compare(result.y, cardTop)
+        compare(findChild(result.item, "dialogPager").pageCount, pages)
+        compare(pages, 1)
+        var line = rectIn(shown, board)
+        var card = rectIn(findChild(result.item, "dialogPanel"), board)
+        verify(line.y >= card.y && line.y + line.h <= card.y + card.h)
+        verify(line.x >= card.x && line.x + line.w <= card.x + card.w)
+        var presets = findChild(board, "resultChatPresets")
+        if (presets.visible) {
+            var band = rectIn(presets, board)
+            verify(line.y >= band.y + band.h || line.y + line.h <= band.y,
+                   "line " + line.y + " under the presets " + band.y + "-" + (band.y + band.h))
+        }
+        compare(boardGeometry(), geometry)
+
+        // A long line keeps to its one line, and the card stays put.
+        chatLine("Thanks for the game, " + "that was a very close one ".repeat(6))
+        verify(shown.truncated)
+        compare(shown.lineCount, 1)
+        compare(result.y, cardTop)
+
+        board.showGameOverDialog = false
+        compare(status.text, "Rival: Thanks for the game, " + "that was a very close one ".repeat(6))
+        testCase.width = 954
+        testCase.height = 1696
+    }
+
     // A preset tapped in the band that Lichess refuses says so there, not
     // only on the Actions page the player never opened.
     function test_aFailedEndPresetSaysSoInTheBand() {

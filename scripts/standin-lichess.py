@@ -45,10 +45,15 @@ As on Lichess:
   own offer.
 
 - The player's chat (POST .../chat, room and text) is echoed on the board
-  stream as lila does, the game over or not. OPPONENT_SAYS (PLY:text
-  entries split by ";", such as "0:Hi there;2:Good luck") has Opp say a line
-  with the move that brings the game to that ply; ply 0 as the board first
-  opens.
+  stream as lila does. OPPONENT_SAYS (PLY:text entries split by ";", such
+  as "0:Hi there;2:Good luck") has Opp say a line with the move that brings
+  the game to that ply; ply 0 as the board first opens; at the ply
+  OPPONENT_RESIGNS names, just before Opp resigns.
+
+- As lila's GameStateStream, the board stream ends with the game's final
+  state, so a line said after the end (the player's chat is still taken)
+  never reaches it, and a board stream opened on a finished game sends its
+  gameFull and ends.
 
 - With NO_GAME set, the account has no game until New game makes one, as
   on lila: a real-time seek (POST /api/board/seek) is held open and paired
@@ -370,6 +375,8 @@ class Game:
                 ply, text = saying.split(":", 1)
                 self.sayings[int(ply)] = text.strip()
         self.streams = {EVENT_STREAM: [], BOARD_STREAM: [], PUBLIC_STREAM: []}
+        # Each open board stream's writer -> what ends it.
+        self.board_ends = {}
         self.random = random.Random(7)
         self.started = not environ.get("NO_GAME")
         # An accepted challenge's game takes the challenge's ID, as on lila.
@@ -560,6 +567,18 @@ class Game:
 
     def push_state(self):
         self.push(BOARD_STREAM, self.state_line())
+        if self.status != "started":
+            for writer in list(self.streams[BOARD_STREAM]):
+                self.end_board_stream(writer)
+
+    def end_board_stream(self, writer):
+        """Ends a board stream (lock held), as lila's GameStateStream stops
+        once it has sent the final state: nothing more reaches it."""
+        if writer in self.streams[BOARD_STREAM]:
+            self.streams[BOARD_STREAM].remove(writer)
+        end = self.board_ends.pop(writer, None)
+        if end:
+            end()
 
     @staticmethod
     def chat_line(username, text, room="player"):
@@ -745,9 +764,14 @@ class Game:
             if self.status != "started" or self.board.turn != chess.BLACK:
                 return
             if self.resigns_at is not None and len(self.moves) >= self.resigns_at:
+                # A line for this ply goes first, as a "gg" typed before
+                # resigning; the stream then ends with the result.
+                saying = self.sayings.pop(len(self.moves), None)
+                if saying:
+                    self.push(BOARD_STREAM, self.chat_line("Opp", saying))
                 self.finish("resign", "white")
                 self.push_state()
-                print("opponent resigns", flush=True)
+                print("opponent resigns" + (f" after saying {saying!r}" if saying else ""), flush=True)
                 return
             legal = list(self.board.legal_moves)
             scripted = self.scripted.pop(0) if self.scripted else None
@@ -876,6 +900,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("transfer-encoding", "chunked")
         self.end_headers()
         gone = threading.Event()
+        # Set when the game ends a board stream; wakes the loop below as an
+        # app hanging up does.
+        ended = threading.Event()
+        wake = threading.Event()
 
         def write(data):
             try:
@@ -883,9 +911,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
             except OSError:
                 gone.set()
+                wake.set()
 
         with game.lock:
             game.streams[path].append(write)
+            if path == BOARD_STREAM:
+                game.board_ends[write] = lambda: (ended.set(), wake.set())
             if callable(first):
                 first = first()
             if first is not None:
@@ -894,22 +925,33 @@ class Handler(BaseHTTPRequestHandler):
             greeting = game.sayings.pop(0, None) if path == BOARD_STREAM else None
             if greeting:
                 write((json.dumps(game.chat_line("Opp", greeting)) + "\n").encode())
+            if path == BOARD_STREAM and game.status != "started":
+                game.end_board_stream(write)
             drop_after = game.drop_after if path == BOARD_STREAM else None
             if drop_after is not None:
                 game.drop_after = None
         opened = time.monotonic()
         try:
             # Lichess keeps a quiet stream open with an empty line now and then.
-            while not gone.wait(6 if drop_after is None else max(0, min(6, opened + drop_after - time.monotonic()))):
+            while not wake.wait(6 if drop_after is None else max(0, min(6, opened + drop_after - time.monotonic()))):
                 if drop_after is not None and time.monotonic() >= opened + drop_after:
                     print(f"cutting {path}", flush=True)
                     self.close_connection = True
                     self.connection.shutdown(socket.SHUT_RDWR)
                     break
                 write(b"\n")
+            if ended.is_set() and not gone.is_set():
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except OSError:
+                    pass
+                print(f"{path} ends with the game", flush=True)
         finally:
             with game.lock:
-                game.streams[path].remove(write)
+                if write in game.streams[path]:
+                    game.streams[path].remove(write)
+                game.board_ends.pop(write, None)
 
     def hold(self, first, withdrawn, settle, abandon):
         """Holds a long poll open as lila holds a seek or a challenge's
