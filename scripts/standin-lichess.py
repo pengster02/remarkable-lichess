@@ -49,6 +49,9 @@ Faults, to see how the app takes them:
   "lost" hangs up on it too, then plays it a second later, as when the
   answer is lost on the way back. Either way the app cannot tell from the
   answer whether the move was played.
+- ACTION_FAILS does the same to the player's first game actions besides
+  moves (draw, takeback, abort, resign and claims), one entry each; a "lost"
+  one is carried out a second after the hang-up, if it still can be.
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
@@ -85,13 +88,29 @@ ROUTES = {
 }
 # lila Game.rulePreventsDraw: noEarlyDraw holds until ply 60.
 EARLY_DRAW_PLIES = 60
-# How long after hanging up a "lost" move (MOVE_FAILS) is played: within the
-# 5 s the board waits for it on the stream.
-LOST_MOVE_AFTER = 1.0
+# How long after hanging up a "lost" move or action (MOVE_FAILS, ACTION_FAILS)
+# it is carried out: within the 5 s the board waits for a move on the stream.
+LOST_AFTER = 1.0
+REFUSED = "This action is not allowed"
+# The game actions besides moves, which ACTION_FAILS takes.
+ACTIONS = ("draw/yes", "draw/true", "draw/no", "draw/false", "takeback/yes", "takeback/true",
+           "takeback/no", "takeback/false", "abort", "resign", "claim-victory", "claim-draw")
 
 
 def env_float(name, default):
     return float(os.environ.get(name) or default)
+
+
+def failures(environ, name):
+    """Reads a MOVE_FAILS-style list: HTTP statuses, drop or lost."""
+    found = []
+    for failure in (environ.get(name) or "").split(","):
+        failure = failure.strip()
+        if failure:
+            if failure not in ("drop", "lost") and not failure.isdigit():
+                raise ValueError(f"{name}: {failure} is neither a status nor drop or lost")
+            found.append(int(failure) if failure.isdigit() else failure)
+    return found
 
 
 class Game:
@@ -120,13 +139,8 @@ class Game:
                 if kind not in ("draw", "takeback"):
                     raise ValueError(f"OPPONENT_OFFERS: {kind} is neither draw nor takeback")
                 self.offers[int(ply)] = kind
-        self.move_failures = []
-        for failure in (environ.get("MOVE_FAILS") or "").split(","):
-            failure = failure.strip()
-            if failure:
-                if failure not in ("drop", "lost") and not failure.isdigit():
-                    raise ValueError(f"MOVE_FAILS: {failure} is neither a status nor drop or lost")
-                self.move_failures.append(int(failure) if failure.isdigit() else failure)
+        self.move_failures = failures(environ, "MOVE_FAILS")
+        self.action_failures = failures(environ, "ACTION_FAILS")
         drop = environ.get("DROP_STREAM_AFTER")
         self.drop_after = float(drop) if drop else None
         self.streams = {EVENT_STREAM: [], BOARD_STREAM: [], PUBLIC_STREAM: []}
@@ -221,6 +235,73 @@ class Game:
         if after:
             after()
 
+    def act(self, command):
+        """Carries out a game action (lock held): returns (refusal, after)."""
+        if command in ("draw/yes", "draw/true") and self.flags["bdraw"]:
+            self.finish("draw")
+            print("player accepts the draw", flush=True)
+            return None, None
+        if command in ("draw/yes", "draw/true"):
+            if self.early_draw_refused():
+                return REFUSED, None
+            self.flags["wdraw"] = True
+            return None, None
+        if command in ("draw/no", "draw/false"):
+            # lila's Drawer.no withdraws the player's own offer, or declines
+            # Opp's.
+            self.flags["wdraw"] = self.flags["bdraw"] = False
+            return None, None
+        if command in ("takeback/yes", "takeback/true") and self.flags["btakeback"]:
+            # Back over Opp's move, which Opp then plays again.
+            self.flags["btakeback"] = False
+            self.board.pop()
+            self.moves.pop()
+            print(f"player accepts the takeback; moves now {' '.join(self.moves) or '-'}", flush=True)
+            return None, self.after_player_move
+        if command in ("takeback/yes", "takeback/true"):
+            if not self.moves:
+                return "No move to take back", None
+            self.flags["wtakeback"] = True
+            return None, lambda: threading.Thread(target=self.answer_takeback, daemon=True).start()
+        if command in ("takeback/no", "takeback/false"):
+            # As Takebacker.no: a withdrawal of the player's own proposal
+            # leaves Opp nothing to answer.
+            self.flags["wtakeback"] = self.flags["btakeback"] = False
+            return None, None
+        if command == "abort":
+            # lila Game.abortable: before each side has moved.
+            if len(self.moves) >= 2:
+                return REFUSED, None
+            self.finish("aborted")
+            return None, None
+        if command == "resign":
+            self.finish("resign", "black")
+            return None, None
+        # claim-victory or claim-draw.
+        victory = command == "claim-victory"
+        # lila: the opponent long gone and on move; Game.drawable for a draw.
+        if not self.departed or self.board.turn == chess.WHITE:
+            return REFUSED, None
+        if not victory and self.early_draw_refused():
+            print("claim-draw refused: noEarlyDraw before ply 60", flush=True)
+            return REFUSED, None
+        self.finish("timeout", "white" if victory else None)
+        print(f"game ends by {'claimed victory' if victory else 'claimed draw'}", flush=True)
+        return None, None
+
+    def act_late(self, command):
+        with self.lock:
+            if self.status != "started":
+                return
+            refusal, after = self.act(command)
+            if refusal:
+                print(f"{command} refused after its hang-up: {refusal}", flush=True)
+                return
+            self.push_state()
+        print(f"{command} carried out, its answer lost", flush=True)
+        if after:
+            after()
+
     # The opponent.
     def after_player_move(self):
         if self.leaves_after is not None and len(self.moves) >= self.leaves_after:
@@ -297,13 +378,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def refuse(self, message="This action is not allowed"):
+    def refuse(self, message=None):
+        message = message or REFUSED
         return self.reply(400, {"error": message})
 
     def hang_up(self):
         """Closes the connection with no answer, as a dropped one ends."""
         self.close_connection = True
         self.connection.shutdown(socket.SHUT_RDWR)
+
+    def fail(self, failure, what, late):
+        """Answers with a MOVE_FAILS or ACTION_FAILS entry; late carries out
+        a lost one."""
+        if failure in ("drop", "lost"):
+            print(f"{what} hung up on unanswered", flush=True)
+            if failure == "lost":
+                threading.Timer(LOST_AFTER, late).start()
+            return self.hang_up()
+        print(f"{what} answered {failure}", flush=True)
+        return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"})
 
     def stream(self, path, first=None):
         game = self.game
@@ -383,67 +476,15 @@ class Handler(BaseHTTPRequestHandler):
                     legal = False
                 if not legal:
                     return self.refuse("Not your turn, or game already over")
-                failure = game.move_failures.pop(0) if game.move_failures else None
-                if failure in ("drop", "lost"):
-                    print(f"move {move.uci()} hung up on unanswered", flush=True)
-                    if failure == "lost":
-                        threading.Timer(LOST_MOVE_AFTER, game.play_late, (move,)).start()
-                    return self.hang_up()
-                if failure is not None:
-                    print(f"move {move.uci()} answered {failure}", flush=True)
-                    return self.reply(failure, {"error": "Too many requests" if failure == 429 else "Server error"})
+                if game.move_failures:
+                    return self.fail(game.move_failures.pop(0), f"move {move.uci()}", lambda: game.play_late(move))
                 after = game.play(move)
-            elif command in ("draw/yes", "draw/true") and game.flags["bdraw"]:
-                game.finish("draw")
-                print("player accepts the draw", flush=True)
-                after = None
-            elif command in ("draw/yes", "draw/true"):
-                if game.early_draw_refused():
-                    return self.refuse()
-                game.flags["wdraw"] = True
-                after = None
-            elif command in ("draw/no", "draw/false"):
-                # lila's Drawer.no withdraws the player's own offer, or
-                # declines Opp's.
-                game.flags["wdraw"] = game.flags["bdraw"] = False
-                after = None
-            elif command in ("takeback/yes", "takeback/true") and game.flags["btakeback"]:
-                # Back over Opp's move, which Opp then plays again.
-                game.flags["btakeback"] = False
-                game.board.pop()
-                game.moves.pop()
-                print(f"player accepts the takeback; moves now {' '.join(game.moves) or '-'}", flush=True)
-                after = game.after_player_move
-            elif command in ("takeback/yes", "takeback/true"):
-                if not game.moves:
-                    return self.refuse("No move to take back")
-                game.flags["wtakeback"] = True
-                after = lambda: threading.Thread(target=game.answer_takeback, daemon=True).start()
-            elif command in ("takeback/no", "takeback/false"):
-                # As Takebacker.no: a withdrawal of the player's own
-                # proposal leaves Opp nothing to answer.
-                game.flags["wtakeback"] = game.flags["btakeback"] = False
-                after = None
-            elif command == "abort":
-                # lila Game.abortable: before each side has moved.
-                if len(game.moves) >= 2:
-                    return self.refuse()
-                game.finish("aborted")
-                after = None
-            elif command == "resign":
-                game.finish("resign", "black")
-                after = None
-            elif command in ("claim-victory", "claim-draw"):
-                victory = command == "claim-victory"
-                # lila: the opponent long gone and on move; Game.drawable for a draw.
-                if not game.departed or game.board.turn == chess.WHITE:
-                    return self.refuse()
-                if not victory and game.early_draw_refused():
-                    print("claim-draw refused: noEarlyDraw before ply 60", flush=True)
-                    return self.refuse()
-                game.finish("timeout", "white" if victory else None)
-                print(f"game ends by {'claimed victory' if victory else 'claimed draw'}", flush=True)
-                after = None
+            elif command in ACTIONS:
+                if game.action_failures:
+                    return self.fail(game.action_failures.pop(0), command, lambda: game.act_late(command))
+                refusal, after = game.act(command)
+                if refusal:
+                    return self.refuse(refusal)
             else:
                 return self.reply(404, {"error": "Not found"})
             game.push_state()

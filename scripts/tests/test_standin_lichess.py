@@ -247,6 +247,18 @@ class StandinLichessTest(unittest.TestCase):
         self.read_until(stream, self.played(2))
         self.assertEqual(self.game.moves[0], "e2e4", "a lost move is played, though unanswered")
 
+    def test_game_actions_fail_as_moves_do(self):
+        self.start(ACTION_FAILS="429,lost")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/resign")[0], 429)
+        self.assertEqual(self.game.status, "started", "a refused resignation is not carried out")
+        with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+            self.request("POST", "/api/board/game/StandIn1/draw/yes")
+        self.assertFalse(self.game.flags["wdraw"], "a lost action is carried out only after the hang-up")
+        self.assertTrue(self.read_until(stream, lambda line: line.get("wdraw")))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/resign")[0], 200, "the faults are spent")
+
     def test_the_board_stream_is_cut_once(self):
         self.start(DROP_STREAM_AFTER="0.3")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
