@@ -2408,6 +2408,19 @@ A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
   and the retry a minute later listed O-O first, whose Try played the
   castle (king on g1, rook to f1). With no games anywhere it read "No
   games found at this position."
+- With `LOOKUP_FAILS=503:30,503:30` (maintenance, Retry-After 30 s on the
+  first cloud evaluation and the first explorer read), Review read "Lichess
+  cloud evaluations are temporarily unavailable." with the button held as
+  "Cloud eval paused", and the Masters explorer read "Lichess opening
+  statistics are temporarily unavailable." over "Retry available shortly".
+  The two waits ran apart, as the backend keeps them. Within them a tap on
+  Retry, on Lichess rated (which showed the wait in muted text over
+  "Statistics available shortly", as nothing had been asked of that
+  database) and on Cloud eval sent nothing. Without a tap, the cloud
+  button read "try again" once its 30 s had passed, and the tap read
+  "Cloud +0.2 · best 1. d4" with its arrow. Reopened, the explorer kept
+  the Lichess rated tab and loaded it at once. With `503:8,503:5` the
+  retries after the waits loaded both. No QML warning in either run.
 - A gateway 504 (backend a8e1bb7; the stand-in's `gateway` fault answers
   504 in HTML and carries the request out a second later): e4 read
   "Checking whether e4 was played…", then showed once the stream had it,
