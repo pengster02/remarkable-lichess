@@ -952,6 +952,68 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/game/export/StandIn1")[1]["players"]["black"], {"aiLevel": 1})
         self.assertEqual(self.request("GET", "/game/export/StandIn2")[1]["players"]["black"], {"aiLevel": 2})
 
+    def test_the_player_takes_the_side_asked_and_opp_opens_against_black(self):
+        # lila pairs a seek or challenge for a side only on that side: the
+        # app takes a lobby start on the other side for someone else's.
+        self.start(NO_GAME="1", GAMES="2", PAIR_AFTER="0.1", OPPONENT_MOVES="e2e4,g1f3", OPPONENT_RESIGNS="4")
+        events = self.open_stream("/api/stream/event")
+        seek = self.post_stream("/api/board/seek", {"rated": "false", "time": "10", "increment": "0", "color": "black"})
+        self.assertEqual(self.lines(seek), [])
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual((start["id"], start["color"], start["isMyTurn"]), ("StandIn1", "black", False))
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        full = json.loads(stream.readline())
+        self.assertEqual((full["white"]["id"], full["black"]["id"]), ("opp", "me"))
+        self.read_until(stream, self.played(1))
+        listed = self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]
+        self.assertEqual((listed["color"], listed["isMyTurn"], listed["lastMove"]), ("black", True, "e2e4"))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/move/e2e4")[0], 400, "White's move")
+        self.request("POST", "/api/board/game/StandIn1/move/e7e5")
+        self.read_until(stream, self.played(3))
+        # lila names the side in its system lines and flags.
+        self.request("POST", "/api/board/game/StandIn1/draw/yes")
+        self.assertEqual(self.read_until(stream, lambda line: line.get("username") == "lichess")["text"],
+                         "Black offers draw")
+        self.request("POST", "/api/board/game/StandIn1/move/b8c6")
+        ended = self.read_until(stream, lambda line: line.get("status") == "resign")
+        self.assertEqual((ended["winner"], ended["moves"]), ("black", "e2e4 e7e5 g1f3 b8c6"))
+        export = self.request("GET", "/game/export/StandIn1")[1]
+        self.assertEqual((export["players"]["black"]["user"]["id"], export["players"]["white"]["user"]["id"]),
+                         ("me", "opp"))
+        self.assertEqual([row["id"] for row in self.history("&color=black")], ["StandIn1"])
+        self.assertEqual(self.history("&color=white"), [])
+
+        # A Rematch asks for the other side; a challenge leaving the side to
+        # Lichess gets White.
+        sent = self.post_stream("/api/challenge/Opp", {"rated": "false", "color": "white", "keepAliveStream": "true"})
+        challenge = json.loads(sent.readline())
+        self.assertEqual((challenge["color"], challenge["finalColor"]), ("white", "white"))
+        self.assertEqual(self.lines(sent), [{"done": "accepted"}])
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual((start["id"], start["color"], start["isMyTurn"]), (challenge["id"], "white", True))
+        full = json.loads(self.open_stream(f"/api/board/game/stream/{challenge['id']}").readline())
+        self.assertEqual((full["white"]["id"], full["black"]["id"]), ("me", "opp"))
+
+    def test_player_color_gives_the_first_game_to_black(self):
+        self.start(PLAYER_COLOR="black", OPPONENT_MOVES="d2d4,c2c4", TAKEBACK_ANSWERS="yes")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["black"]["id"], "me")
+        self.read_until(stream, self.played(1))
+        status, refused = self.request("POST", "/api/board/game/StandIn1/takeback/yes")
+        self.assertEqual(status, 400, "Opp's move is no move of the player's to take back")
+        self.request("POST", "/api/board/game/StandIn1/move/d7d5")
+        self.read_until(stream, self.played(3))
+        # A takeback on the player's turn goes back over Opp's reply too.
+        self.request("POST", "/api/board/game/StandIn1/takeback/yes")
+        back = self.read_until(stream, self.played(1))
+        self.assertEqual(back["moves"], "d2d4")
+        self.assertEqual(self.request("GET", "/api/board/game/StandIn1/chat")[1][-1],
+                         {"text": "White accepts takeback", "user": "lichess"})
+        self.request("POST", "/api/board/game/StandIn1/resign")
+        self.assertEqual(self.read_until(stream, lambda line: line.get("status") == "resign")["winner"], "white")
+        with self.assertRaises(ValueError):
+            load_standin().Game({"PLAYER_COLOR": "green"})
+
     def test_the_board_stream_is_cut_once(self):
         self.start(DROP_STREAM_AFTER="0.3")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

@@ -1893,6 +1893,15 @@ With `NO_GAME` it starts with no game, and New game makes one:
   `OPPONENT_SAYS_AFTER`, stays in its room), its export, its board stream
   (its `gameFull`, then the end), its public stream and its History row,
   newest first.
+- Each game puts the player on the side the seek, challenge or computer
+  game asked for: White when the side was left to Lichess, so a Rematch,
+  which asks for the other side, swaps. lila pairs a seek or challenge
+  only on the side asked, and the app takes a lobby start on the other
+  side for someone else's game. Against Black, Opp moves first, and
+  `gameFull`, the export, the playing list, History's colour filter, the
+  offer flags and lila's chat lines ("Black offers draw") follow the
+  player's side. `PLAYER_COLOR=black` gives Black the game a run starts
+  with.
 Its game runs on `CLOCK` (`600+0` by default, `90+3` for 1.5+3, `3d` for
 three days a move), which sets
 the clock, speed and perf that `gameFull`, the stream and the playing list
@@ -1900,7 +1909,8 @@ report. As on lila the clocks run once each side has moved: each move is
 charged to its side with the increment added, and a side whose time runs
 out loses on time. `OPPONENT_MOVES` scripts Opp's moves (so a mate can be
 set up either way) and `OPPONENT_RESIGNS` has Opp resign at a given ply.
-`FEN` (a position with White to move) starts the game there as lila's
+`FEN` (a position with White to move: Opp's move when the player has
+Black) starts the game there as lila's
 fromPosition: `gameFull`'s `initialFen`, From Position wherever the game is
 listed, and the export's `initialFen`, with stalemate, bare kings and
 fifty moves ending it as on lila. `VARIANT=chess960` plays Chess960 from
@@ -2113,8 +2123,9 @@ no QML warning:
 - Rematch during the reads, with `GAMES=2 OPPONENT_RESIGNS=1 REPLY_AFTER=3
   "OPPONENT_SAYS_AFTER=1:gg;9:still there?"`. The card read "You won ·
   Black resigned" and "Opp: gg". Rematch, tapped about 10 s after the end,
-  sent "Opp · 10+0 Rapid · Casual · Black". The stand-in starts every game
-  with the player White, so the board opened as White on Chal0001. The
+  sent "Opp · 10+0 Rapid · Casual · Black". The stand-in then started every
+  game with the player White (it plays the side asked since 3ce6025, as
+  below), so the board opened as White on Chal0001. The
   first game's reads stopped there: "still there?" was never read. The new
   board showed no line from the first game. Its own end showed none at
   first, then "Opp: gg" from its own read. History read "2 games loaded",
@@ -2122,6 +2133,27 @@ no QML warning:
   newer game. While the new board waited for its first move, the backend
   read `account/playing` every 2 s: the silent-clock-start probe, every
   20 s outside test-endpoint builds. No QML warning.
+- Rematch declined, with `CHALLENGE_ANSWER=decline`: New game opened on
+  Challenge a friend with the Rematch's terms filled in (Opp, 10+0,
+  Casual, Black) and "Declined: "I'm not accepting challenges at the
+  moment."". A Quick pairing from there for another side than Black opened
+  the board on StandIn2.
+- A Quick pairing for Black, the side the Rematch had asked for, never
+  opened its board, though the stand-in started the game. The stand-in
+  had given the player White, and the
+  app's seek matching (`SeekMemory.seekMatches`) takes a lobby start only
+  on the side the seek asked for, so it rightly took the game for someone
+  else's: lila pairs a seek only on its side. The fault was the
+  stand-in's, which now plays the side asked (3ce6025).
+- The player as Black, with `GAMES=2 OPPONENT_RESIGNS=1 REPLY_AFTER=2
+  OPPONENT_MOVES=e2e4`. The first game, as White, ended "You won · Black
+  resigned", and its Rematch went as Black. The new board turned over:
+  Black at the bottom, rank 1 at the top, files h to a. It read "Waiting
+  for opponent" until Opp's 1. e4 came in, highlighted on e2 and e4, then
+  "Your move". After 1… e5 Opp resigned, and the card read "You won ·
+  White resigned". History read "2 games loaded": the top row "Black ·
+  Rapid 10+0 · Casual · White resigned" with the black marker, then the
+  White game. No QML warning.
 
 A pass on 2026-12-17 at New game, with `NO_GAME=1`, found no QML warning:
 
