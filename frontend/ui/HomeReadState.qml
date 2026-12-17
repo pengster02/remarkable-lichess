@@ -10,15 +10,19 @@ QtObject {
     // The game list drops finished IDs after a read. A screen-local set also
     // forgets them on navigation, so keep scheduled and excluded updates here.
     property var ratingsSeenGameIds: []
-    // Whether a saved wait still runs. Each keeps time on counts of its own,
-    // which outlast Home and no clock change moves (a deadline saved on the
-    // wall clock would outlast the wait after a set-back): Home extends and
-    // clears them along with its own waits.
+    // Whether a saved wait still runs. Each keeps time as Home's own waits do
+    // (sleep counts toward it, a clock set back does not stretch it) and
+    // outlasts Home, where a deadline saved on the wall clock would outlast
+    // the wait after a set-back: Home extends and clears them along with its
+    // own waits.
     property RequestCooldown gamesHold: RequestCooldown { objectName: "savedGamesWait" }
     property RequestCooldown ratingsHold: RequestCooldown { objectName: "savedRatingsWait" }
     // How long Home keeps reading challenges after a real-time invitation
     // left its list without an answer from here: its challenger can come
-    // back to it. Kept here so a Home opened again goes on with it.
+    // back to it. Kept here so a Home opened again goes on with it. Time
+    // asleep counts toward it, as the challenger does not wait for the
+    // tablet; a clock set forward ends it early by as much, leaving the
+    // challenge to Home's next read.
     property RequestCooldown challengeSweepLinger: RequestCooldown { objectName: "challengeSweepLinger" }
     readonly property int challengeSweepLingerMs: 180000
     // A real-time invitation that a read from Lichess left out while its

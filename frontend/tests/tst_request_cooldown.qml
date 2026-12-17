@@ -39,17 +39,96 @@ TestCase {
         compare(cooldown.retryAt, 0)
     }
 
-    // A clock set forward does not by itself end a wait early: its count
-    // runs its time. (A shorter wait reported after one can: the jump reads
-    // like sleep.)
-    function test_aClockSetForwardDoesNotCutTheWaitShort() {
+    // Time asleep counts toward a wait, as it does for the backend's, whose
+    // waits run on the boot clock. The tablet's timers stand still in
+    // suspend; the wall clock running ahead of them reads as sleep, and the
+    // wait ends at its deadline on the wall clock within a tick of the watch.
+    // (A clock set forward reads the same; the backend still holds its own
+    // wait.)
+    function test_timeAsleepCountsTowardTheWait() {
         var cooldown = shiftedCooldown()
-        verify(cooldown.extend(1500))
+        verify(cooldown.extend(60000))
         wait(200)
         clockOffset = 600000
-        wait(700)
-        verify(cooldown.running)
         tryCompare(cooldown, "running", false, 4000)
+        compare(expiredCount, 1)
+        compare(cooldown.retryAt, 0)
+    }
+
+    // The watch looks every 2 s in a short wait and less often in a long
+    // one, up to every 15 s in an hour's.
+    function test_theWatchLooksAsOftenAsTheWaitNeeds() {
+        var cooldown = shiftedCooldown()
+        verify(!cooldown.wakeWatch.running)
+        verify(cooldown.extend(5000))
+        verify(cooldown.wakeWatch.running)
+        compare(cooldown.wakeWatch.interval, 2000)
+        cooldown.retryAt = 0
+        verify(!cooldown.wakeWatch.running)
+        verify(cooldown.extend(180000))
+        compare(cooldown.wakeWatch.interval, 6000)
+        cooldown.retryAt = 0
+        verify(cooldown.extend(3600000))
+        compare(cooldown.wakeWatch.interval, 15000)
+    }
+
+    // The watch looks more often as the wait runs down, so that a sleep
+    // through its end is seen soon after waking.
+    function test_theWatchLooksMoreOftenAsTheWaitRunsDown() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(180000))
+        compare(cooldown.wakeWatch.interval, 6000)
+        cooldown.rewatch(cooldown.wallClock() + 60000)
+        compare(cooldown.wakeWatch.interval, 4000)
+        cooldown.rewatch(cooldown.wallClock() + 150000)
+        compare(cooldown.wakeWatch.interval, 2000)
+    }
+
+    // A clock set back mid-wait, then a sleep: the wait still ends when the
+    // backend's does, not later by as much as the clock went back.
+    function test_aSetBackBeforeASleepDoesNotStretchTheWait() {
+        var cooldown = shiftedCooldown()
+        var started = Date.now()
+        verify(cooldown.extend(12000))
+        wait(200)
+        clockOffset = -4000
+        // The watch sees the set-back and moves the deadline back with it.
+        tryVerify(function() { return Math.abs(cooldown.retryAt - (started + 8000)) < 500 }, 4000,
+                  String(cooldown.retryAt - started))
+        // 6 s asleep: 12 s less the time awake and asleep is left, so the
+        // wait ends 6 s after it began.
+        clockOffset = -4000 + 6000
+        tryCompare(cooldown, "running", false, 8000)
+        var took = Date.now() - started
+        verify(took > 5000 && took < 7500, String(took))
+        compare(expiredCount, 1)
+    }
+
+    // A screen too busy to look when the watch was due does not make the
+    // next look come early, which would read as the clock going back.
+    function test_aLateLookIsNotReadAsASetBack() {
+        var cooldown = shiftedCooldown()
+        var started = Date.now()
+        verify(cooldown.extend(60000))
+        wait(1000)
+        var busyUntil = Date.now() + 2800
+        while (Date.now() < busyUntil) {}
+        wait(2700)
+        verify(Math.abs(cooldown.retryAt - (started + 60000)) < 1000, String(cooldown.retryAt - started))
+        verify(cooldown.running)
+    }
+
+    // A sleep shorter than the wait leaves the rest of it to run.
+    function test_aShortSleepLeavesTheRestOfTheWait() {
+        var cooldown = shiftedCooldown()
+        var started = Date.now()
+        verify(cooldown.extend(6500))
+        wait(200)
+        clockOffset = 3000
+        tryCompare(cooldown, "running", false, 6000)
+        var took = Date.now() - started
+        // 6.5 s less the 3 s asleep, give or take the watch's tick.
+        verify(took > 2500 && took < 5500, String(took))
         compare(expiredCount, 1)
     }
 
