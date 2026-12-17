@@ -1561,19 +1561,19 @@ Minimum emulator smoke test:
   marks an event game. `gameFull` names an arena (`tournamentId`) but never a
   Swiss, so the backend takes the event from the playing list and `gameStart`;
   a board opened before either (from Home's cache just after start-up) takes
-  it from the `gameStart` that Lichess sends for every ongoing game when the
-  account stream connects. lila queues that burst (a `gameStart` per game in
+  it from the next of them: the `gameStart` that Lichess sends for every
+  ongoing game when the account stream connects, or Home's read of the
+  playing list. lila queues that burst (a `gameStart` per game in
   `Pov.priority` order, clock games first, then a `challenge` per incoming
   challenge) in 32 slots and silently drops the oldest past them
   (`EventStream`: `Source.queue(32, OverflowStrategy.dropHead)`), so an
   account with more games and challenges than that loses its most urgent
-  games' announcements, on every reconnect too. Home's games and both
-  challenge lists come from reads, and the playing list always carries
-  `source` (so the event and New opponent), and a board asks for its
-  arena's Berserk rule from its own `gameFull` (`tournamentId`; lila's
-  board `gameFull` names no Swiss), so only one thing still hangs on the
-  burst alone: the Swiss event or seek origin of a board opened from Home's
-  cache before the first playing-list read answers.
+  games' announcements, on every reconnect too. Nothing hangs on the burst
+  alone: Home's games and both challenge lists come from reads, the playing
+  list always carries `source` (so the event and New opponent, which its
+  read also tells an open board), and a board asks for its arena's Berserk
+  rule from its own `gameFull` (`tournamentId`; lila's board `gameFull`
+  names no Swiss).
   The board offers no chat presets there (lila
   `RoundGame.hasChat`; the backend refuses them too), and a board showing a
   finished event game opens a new start of the same kind of event
