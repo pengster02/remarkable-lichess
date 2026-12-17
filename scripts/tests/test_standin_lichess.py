@@ -401,6 +401,14 @@ class StandinLichessTest(unittest.TestCase):
         start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
         self.assertEqual((start["source"], start["opponent"]["ai"]), ("ai", 2))
 
+    def test_a_correspondence_seek_fails_as_the_others_do(self):
+        self.start(NO_GAME="1", CREATE_FAILS="500,lost")
+        seek = b"rated=false&days=3&color=random"
+        self.assertEqual(self.request("POST", "/api/board/seek", seek)[0], 500)
+        with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+            self.request("POST", "/api/board/seek", seek)
+        self.assertEqual(self.request("POST", "/api/board/seek", seek), (200, {"id": "Seek0001"}))
+
     def test_a_lost_challenge_is_still_answered(self):
         self.start(NO_GAME="1", PAIR_AFTER="0.3", CREATE_FAILS="lost")
         events = self.open_stream("/api/stream/event")

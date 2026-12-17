@@ -587,7 +587,12 @@ class Handler(BaseHTTPRequestHandler):
             return not self.refuse("This stand-in plays one game per run; start it again with NO_GAME")
         if key == "POST /api/board/seek":
             if "days" in form:
-                print(f"correspondence seek posted for {form['days'][0]} days", flush=True)
+                def post():
+                    print(f"correspondence seek posted for {form['days'][0]} days", flush=True)
+                if game.create_failures:
+                    # A lost one is posted all the same, as on lila.
+                    return not self.fail(game.create_failures.pop(0), "correspondence seek", post)
+                post()
                 return not self.reply(200, {"id": "Seek0001"})
             if game.create_failures:
                 return not self.fail(game.create_failures.pop(0), "seek", lambda: game.start("lobby"))
