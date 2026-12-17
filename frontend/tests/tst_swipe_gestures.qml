@@ -1,6 +1,7 @@
 import QtQuick 2.5
 import QtTest 1.2
 import "../ui/SwipeGesture.js" as SwipeGesture
+import "../ui"
 
 // Swipes and the manual refresh outside live games, driven through main.qml
 // like tst_game_review_layout.qml: the score sheet pages by swipe while its
@@ -345,5 +346,79 @@ TestCase {
         compare(target(650, 50), "none")
         compare(target(750, 50), "none")
         compare(target(825, 75), "none")
+    }
+
+    // A window-sized area with one large control and the diagonal-swipe
+    // watch beneath it, as main.qml has one beneath every screen.
+    Component {
+        id: watchedArea
+
+        Item {
+            property alias watch: watch
+            property alias control: control
+            property int refreshes: 0
+            width: 954
+            height: 1696
+
+            MouseArea { id: control; objectName: "largeControl"; x: 200; y: 300; width: 400; height: 400 }
+            RefreshSwipe {
+                id: watch
+                anchors.fill: parent
+                z: -1
+                scope: parent
+                onTriggered: ++parent.refreshes
+            }
+        }
+    }
+
+    // A stroke that starts and ends on the same control stays its tap; one
+    // that leaves it, or starts on nothing, asks for the refresh. A release
+    // with no press of its own before it asks for nothing.
+    function test_aDiagonalStrokeLeftOnItsControlStaysItsTap() {
+        app.visible = false
+        var area = createTemporaryObject(watchedArea, testCase)
+        verify(area)
+        var watch = area.watch
+        var on = area.control.mapToItem(null, 20, 20)
+        verify(!watch.finish(200, 200, on.x + 200, on.y + 200), "a release before any press")
+        compare(area.refreshes, 0)
+
+        watch.begin(on.x, on.y)
+        verify(!watch.finish(200, 200, on.x + 200, on.y + 200))
+        compare(area.refreshes, 0)
+        verify(!watch.finish(200, 200, on.x + 200, on.y + 200), "the same release again")
+        compare(area.refreshes, 0)
+
+        watch.begin(on.x, on.y)
+        verify(watch.finish(400, 200, on.x + 400, on.y + 200))
+        compare(area.refreshes, 1)
+
+        var empty = area.mapToItem(null, 700, 900)
+        watch.begin(empty.x, empty.y)
+        verify(watch.finish(-200, 200, empty.x - 200, empty.y + 200))
+        compare(area.refreshes, 2)
+        watch.begin(empty.x, empty.y)
+        verify(!watch.finish(150, 150, empty.x + 150, empty.y + 150), "too short")
+        compare(area.refreshes, 2)
+    }
+
+    // The watch only watches: dragged across the screen it never becomes
+    // the drag's owner, so nothing beneath a screen loses its drags.
+    function test_theDiagonalWatchNeverTakesTheDrag() {
+        app.visible = false
+        var area = createTemporaryObject(watchedArea, testCase)
+        verify(area)
+        var handler = null
+        for (var i = 0; i < area.watch.data.length; ++i) {
+            if (area.watch.data[i].objectName === "refreshSwipeHandler") handler = area.watch.data[i]
+        }
+        verify(handler)
+        mousePress(area, 700, 900)
+        for (var step = 1; step <= 10; ++step) {
+            mouseMove(area, 700 - 20 * step, 900 + 20 * step)
+            verify(!handler.active, "active after step " + step)
+        }
+        mouseRelease(area, 500, 1100)
+        compare(area.refreshes, 1)
     }
 }

@@ -638,8 +638,46 @@ nothing: 1 ms boundaries, starting values, a count's `repeat` (its tick
 restarts or drops it), `seen` cleared in `slept` (the look that calls it
 sets it again), the check that a count was there when the watch saw a
 sleep (the watch runs only while one is), and the order of counts that end
-together. Each test run gets `MEMORY_MB` (3072) of address space, so a
-change that allocates without end stops there.
+together.
+
+ChessDisplay against tst_chess_display.qml and the replay, judgment and
+History files left 141 of 405 changes. Tests added from them catch 120:
+- clocks of an hour and more, and the correspondence clock's two units;
+- when a correspondence clock's label next changes;
+- results read for the side played;
+- an archived game's details and their caption;
+- rating changes of one and of no number;
+- move entries without analysis or clocks;
+- the board history: when a history is full, which move extends the one
+  held, the ids that must follow, and a start in check;
+- several plies read at once marking no move;
+- a summary with counts but no accuracy.
+
+History's clock-limit test catches 6 of the other 21. The 15 left change
+nothing:
+- castle checks no legal position splits (a king that moved is both an
+  origin and a destination; a rook on its king's file would stand on the
+  king);
+- the day boundary, where both units divide evenly;
+- the whole-minute shortcut, which the general case repeats;
+- a one-move line, which cannot shorten;
+- reading one past the end of the clocks or analysis (nothing there
+  reads as none);
+- a ply's parity moved by two;
+- a limit of 2^32, which no count reaches.
+
+The same pass swept MoveRequestGate, ClockStepper, ClockTickTimer,
+ScreenRefresh, PostedSeeksNotice and RefreshSwipe. It found five gaps,
+now tested:
+- a move with no game;
+- a board frame with no move pending (the board would drop its premove);
+- the clock fields taking typing, and an empty one's steps;
+- a diagonal stroke left on its control;
+- the diagonal watch never taking a drag.
+
+What survives there is defaults every user sets, looks, and state the
+next press resets. Each test run gets `MEMORY_MB` (3072) of address
+space, so a change that allocates without end stops there.
 
 Newer Qt: the tablet's Qt is newer than Ubuntu's 6.4.2, so run the suite
 under a current release as well:
