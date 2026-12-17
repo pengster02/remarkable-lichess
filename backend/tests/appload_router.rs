@@ -77,6 +77,8 @@ fn main() {
             a_computer_game_takes_back_but_offers_no_draw,
             an_incoming_challenge_is_accepted_and_starts_a_game,
             a_late_swiss_announcement_reaches_the_open_board,
+            a_listed_swiss_reaches_the_open_board_unannounced,
+            a_listed_seek_game_offers_a_new_opponent_unannounced,
             a_late_seek_announcement_offers_a_new_opponent,
             a_rate_limited_move_says_to_wait_and_is_not_retried,
             a_seek_is_matched_and_a_cancelled_seek_is_withdrawn,
@@ -1964,6 +1966,27 @@ fn a_late_swiss_announcement_reaches_the_open_board() {
     assert_eq!(next["paired_event"], "swiss", "the session keeps it: {next}");
 }
 
+/// lila keeps only the last 32 announcements of the account stream's connect
+/// burst, which leads with clock games, so an account with many games may
+/// never hear of the open board's: Home's read of the playing list, which
+/// names every game's source, tells the board instead.
+#[cfg(feature = "test-endpoint")]
+fn a_listed_swiss_reaches_the_open_board_unannounced() {
+    let (lichess, mut frontend, board) = signed_in_board("listed-swiss", &[], human());
+    assert!(board.last.get("paired_event").is_none(), "{}", board.last);
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": [{
+        "gameId": "g1", "fullId": "g1abcd", "color": "white", "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "hasMoved": false, "isMyTurn": true, "lastMove": "", "perf": "rapid", "speed": "rapid", "rated": true,
+        "secondsLeft": 600, "source": "swiss", "swissId": "s1", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }]}));
+    frontend.send(json!({"type": "RequestHome", "request_id": 9330}));
+    let is_swiss = |reply: &Value| reply["type"] == "BoardState" && reply["game_id"] == "g1" && reply["paired_event"] == "swiss";
+    let replies = frontend.read_until("the listed Swiss on the board", |replies| replies.iter().any(is_swiss));
+    let swiss = replies.iter().rfind(|reply| is_swiss(reply)).unwrap();
+    assert_eq!(swiss["can_abort"], false, "a Swiss allows no abort: {swiss}");
+}
+
 /// Nor does a game's own stream name a seek (gameFull has no source): a board
 /// opened before the account stream announces a lobby game still offers a
 /// new opponent when it ends.
@@ -1978,6 +2001,29 @@ fn a_late_seek_announcement_offers_a_new_opponent() {
         "opponent": {"id": "opp", "username": "Opp", "rating": 1500}, "compat": {"bot": false, "board": true},
     }}));
     frontend.read_until("the announced game", |replies| has_type(replies, "HomeGameUpdated") || has_type(replies, "GameStarted"));
+    lichess.push(GAME, game_state(&moves, "resign", Some("black")));
+    let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
+    let replies = frontend.read_until("the resigned game", |replies| replies.iter().any(finished));
+    let resigned = replies.into_iter().rfind(finished).unwrap();
+    assert_eq!(resigned["rematch"]["new_opponent"], true, "{resigned}");
+}
+
+/// Unannounced (see a_listed_swiss_reaches_the_open_board_unannounced), a
+/// lobby game listed by Home's read still offers a new opponent at the end.
+#[cfg(feature = "test-endpoint")]
+fn a_listed_seek_game_offers_a_new_opponent_unannounced() {
+    let moves = ["e2e4", "e7e5"];
+    let (lichess, mut frontend, _board) = signed_in_board("listed-seek", &moves, human());
+    lichess.route("GET /api/account/playing", 200, json!({"nowPlaying": [{
+        "gameId": "g1", "fullId": "g1abcd", "color": "white", "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        "hasMoved": true, "isMyTurn": true, "lastMove": "e7e5", "perf": "rapid", "speed": "rapid", "rated": false,
+        "secondsLeft": 590, "source": "lobby", "variant": {"key": "standard", "name": "Standard"},
+        "opponent": {"id": "opp", "username": "Opp", "rating": 1500},
+    }]}));
+    frontend.send(json!({"type": "RequestHome", "request_id": 9331}));
+    frontend.read_until("the listed game", |replies| {
+        replies.iter().any(|reply| reply["type"] == "HomeState" && reply["request_id"] == 9331)
+    });
     lichess.push(GAME, game_state(&moves, "resign", Some("black")));
     let finished = |reply: &Value| reply["type"] == "BoardState" && reply["outcome"].is_object();
     let replies = frontend.read_until("the resigned game", |replies| replies.iter().any(finished));

@@ -2871,7 +2871,7 @@ impl LichessBackend {
         }
         self.home_games = Some(tokio::spawn(refresh_home_games(
             client.clone(), replier.clone(), self.write_lock.clone(), self.home_games_cooldown.clone(),
-            game_list, credential_rejected.clone(), request_id,
+            HomeGamesTarget { games: game_list, board_session: self.session.clone() }, credential_rejected.clone(), request_id,
         )));
         if !games_only {
             self.start_home_ratings(replier, request_id, replay_cached).await;
@@ -6746,15 +6746,23 @@ fn history_failure(request_id: Option<u32>, message: String, retry_after_ms: Opt
     }
 }
 
+/// The account's games a Home read records, and the board that may show
+/// one of them.
+struct HomeGamesTarget {
+    games: Arc<AccountGames>,
+    board_session: Arc<Mutex<Option<GameSession>>>,
+}
+
 async fn refresh_home_games(
     client: LichessClient,
     replier: BackendReplier<LichessBackend>,
     write_lock: Arc<std::sync::Mutex<()>>,
     cooldown: HeaderRetryCooldown,
-    game_list: Arc<AccountGames>,
+    target: HomeGamesTarget,
     credential_rejected: Arc<AtomicBool>,
     request_id: Option<u32>,
 ) {
+    let HomeGamesTarget { games: game_list, board_session } = target;
     let send_wait = |remaining, reason: ReadWaitReason| {
         let list = game_list.list.lock().expect("home game list lock poisoned");
         send_locked(&replier, &write_lock, &BackendMessage::HomeLoadFailed {
@@ -6778,10 +6786,29 @@ async fn refresh_home_games(
             let listed_my_turn = games.iter().filter(|game| game.is_my_turn).count();
             let received_at = crate::boot_clock::now();
             let wifi_connected = wifi_link_state();
-            let mut list = game_list.list.lock().expect("home game list lock poisoned");
-            for game in &games {
-                list.note_source(&game.game_id, game.source.as_deref());
+            // What a board open on a listed game has yet to learn: lila keeps
+            // only the last 32 announcements of the account stream's connect
+            // burst, so the gameStart that would tell it may never come.
+            let mut origins = Vec::new();
+            {
+                let mut list = game_list.list.lock().expect("home game list lock poisoned");
+                for game in &games {
+                    list.note_source(&game.game_id, game.source.as_deref());
+                    let from_seek = matches!(game.source.as_deref(), Some("lobby" | "pool")) &&
+                        matches!(game.speed.as_deref(), Some("rapid" | "classical" | "correspondence"));
+                    origins.push((game.game_id.clone(), list.paired_event(&game.game_id), from_seek));
+                }
             }
+            if let Some(session) = board_session.lock().await.as_mut() {
+                if let Some((_, paired_event, from_seek)) = origins.iter().find(|(id, ..)| *id == session.game_id) {
+                    session.from_seek |= from_seek;
+                    if let Some(event) = paired_event.filter(|_| session.paired_event.is_none()) {
+                        session.paired_event = Some(event);
+                        send_board_update_locked(&replier, &write_lock, session.board_update());
+                    }
+                }
+            }
+            let mut list = game_list.list.lock().expect("home game list lock poisoned");
             let games = games.into_iter().map(ongoing_game_summary).collect();
             let ongoing_games = list.record(request_started_at, received_at, games);
             // A game the account stream announced shows beside the list: one

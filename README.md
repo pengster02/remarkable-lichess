@@ -495,8 +495,11 @@ lichess.org and its opening explorer:
   missed first-move deadline, a clock started with no frame by a bulk pairing
   or an organizer (read from the playing list on the account's turn, against
   the clock Lichess holds, so a 0+N clock and time added before the start
-  count), a challenge's own rules (read from Lichess's game stream for a board
-  no challenge list named, once, or again at its next start when refused), a
+  count), a board opened before the account stream announces its game taking
+  the event or seek that paired it from Home's read of the playing list too,
+  as lila keeps only the last 32 announcements of the connect burst, a
+  challenge's own rules (read from Lichess's game stream for a board no
+  challenge list named, once, or again at its next start when refused), a
   refused draw claim, chat (our own preset echoed by the game stream counts as
   sent) and a claimed win (sent a second after a countdown of 0, which Lichess
   rounds down, and a claim refused once the opponent is back), leaving a board
