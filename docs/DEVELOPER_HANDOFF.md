@@ -628,8 +628,17 @@ scripts and HistoryFormat added tests for:
 What still survives there is of the first kind: QR penalty terms that
 move every mask's score alike, item-kind checks that only real Qt items
 reach (a text field has both properties, a button all three), and
-boundaries no input can hit. Each test run gets `MEMORY_MB` (3072) of
-address space, so a change that allocates without end stops there.
+boundaries no input can hit. RequestCooldown against
+tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
+past Qt's timer limit catch the cap and the `sampledAt` hook. Two gaps got
+tests: a wait of no time starts nothing, and a count read again by its own
+tick after a set-back is not moved back at the next look. The rest change
+nothing: 1 ms boundaries, starting values, a count's `repeat` (its tick
+restarts or drops it), `seen` cleared in `slept` (the look that calls it
+sets it again), the check that a count was there when the watch saw a
+sleep (the watch runs only while one is), and the order of counts that end
+together. Each test run gets `MEMORY_MB` (3072) of address space, so a
+change that allocates without end stops there.
 
 Newer Qt: the tablet's Qt is newer than Ubuntu's 6.4.2, so run the suite
 under a current release as well:

@@ -154,6 +154,23 @@ TestCase {
         verify(Math.abs(cooldown.retryAt - (deadline - 5000)) < 100, String(cooldown.retryAt - deadline))
     }
 
+    // A count longer than a Qt timer can run, read again at that limit on
+    // a clock set back since the watch looked, takes its deadline from that
+    // clock: the next look does not move it back a second time.
+    function test_aCountReadAgainAfterASetBackIsNotMovedBackTwice() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(30 * 86400000))
+        var deadline = cooldown.retryAt
+        compare(cooldown.interval, 2147483647)
+        cooldown.sampledAt -= cooldown.interval
+        clockOffset = -10000
+        cooldown.triggered()
+        verify(Math.abs(cooldown.retryAt - (deadline - 10000)) < 100, String(cooldown.retryAt - deadline))
+        clockOffset = 15000 - 10000
+        cooldown.watch()
+        verify(Math.abs(cooldown.retryAt - (deadline - 10000)) < 100, String(cooldown.retryAt - deadline))
+    }
+
     // A screen too busy to look when the watch was due does not make the
     // next look come early, which would read as the clock going back.
     function test_aLateLookIsNotReadAsASetBack() {
@@ -297,6 +314,22 @@ TestCase {
         cooldown.retryAt = base - 1000
         tryCompare(cooldown, "running", false, 1000)
         compare(expiredCount, 2)
+    }
+
+    // A wait of no time, or with none given, starts nothing and leaves one
+    // already running as it was; extend says it was not taken.
+    function test_aWaitOfNoTimeStartsNothing() {
+        var cooldown = shiftedCooldown()
+        verify(!cooldown.extend(0))
+        verify(!cooldown.extend(-1000))
+        verify(!cooldown.extend(undefined))
+        verify(!cooldown.running)
+        compare(runningChanges.length, 0)
+        verify(cooldown.extend(60000))
+        var deadline = cooldown.retryAt
+        verify(!cooldown.extend(0))
+        compare(cooldown.retryAt, deadline)
+        compare(cooldown.counts.length, 1)
     }
 
     // A wait turned down after a set-back, and so still running once the
