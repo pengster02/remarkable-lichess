@@ -1410,4 +1410,96 @@ TestCase {
         verify(meta.mapToItem(row, 0, 0).y >= ratingTop + rating.height - 1)
         verify(findChild(row, "historyGameHeading").height > name.height + 1)
     }
+
+    function historyRows(screen) {
+        return Array.prototype.filter.call(findChild(screen, "loadOlderGamesButton").parent.children,
+            function(child) { return child.objectName === "historyGameRow" })
+    }
+
+    // Where a visit keeps its place: the row the page starts in and how
+    // far into it, moved to the nearest row left when the game Review
+    // opened leaves the filtered list.
+    function test_aVisitKeepsItsPlaceByRow_data() {
+        return [
+            {tag: "inside the first game", anchor: 0, reviewed: null, index: 0, inset: 5, reviewedIndex: -1},
+            {tag: "past the last game", anchor: "footer", cursor: true, reviewed: null, index: 6, inset: 0,
+                reviewedIndex: -1},
+            {tag: "a kept game", anchor: 3, reviewed: 3, speed: "blitz", index: 3, inset: 5, reviewedIndex: 3},
+            {tag: "removed above the page", anchor: 3, reviewed: 1, index: 2, inset: 5, reviewedIndex: -1},
+            {tag: "removed where the page starts", anchor: 3, reviewed: 3, index: 3, inset: 0, reviewedIndex: -1},
+            {tag: "removed where the page starts, no more to read", anchor: 3, reviewed: 3, index: 3, inset: 0,
+                reviewedIndex: -1},
+            {tag: "removed below the page", anchor: 2, reviewed: 5, index: 2, inset: 5, reviewedIndex: -1},
+            {tag: "removed last, where the page starts", anchor: 5, reviewed: 5, index: 4, inset: 0,
+                reviewedIndex: -1},
+            {tag: "removed last, older games follow", anchor: 5, reviewed: 5, cursor: true, index: 5, inset: 0,
+                reviewedIndex: -1}
+        ]
+    }
+
+    function test_aVisitKeepsItsPlaceByRow(data) {
+        var pager = findChild(history, "historyList")
+        var button = findChild(history, "loadOlderGamesButton")
+        history.filterSpeed = "blitz"
+        history.requestFiltered()
+        history.handleMessage({type: "GameHistory", request_id: history.pendingHistoryRequest,
+                               games: gamesForPaging(6), next_cursor: data.cursor ? {until_ms: 1} : null})
+        verify(waitForRendering(pager))
+        var rows = historyRows(history)
+        compare(rows.length, 6)
+        pager.contentY = data.anchor === "footer" ? button.y : rows[data.anchor].y + 5
+        var reviewedId = data.reviewed === null ? "" : "archive-" + data.reviewed
+        var visit = history.captureHistoryVisit(reviewedId, data.reviewed === null ? null
+                                                : {speed: data.speed || "rapid"})
+        compare(visit.games.length, data.reviewed === null || data.speed ? 6 : 5)
+        compare(visit.restoredPosition.index, data.index)
+        compare(visit.restoredPosition.inset, data.inset)
+        verify(Object.is(visit.restoredPosition.reviewedIndex, data.reviewedIndex))
+        pager.contentY = 0
+    }
+
+    // Back from Review at the same size, History shows the page it left;
+    // at another size it shows the game that was reviewed.
+    function test_backFromReviewHistoryShowsWhereItLeft_data() {
+        return [
+            {tag: "same size", width: 954, reviewed: "onPage"},
+            {tag: "narrower", width: 620, reviewed: "onPage"},
+            {tag: "narrower, the first game reviewed", width: 620, reviewed: 0}
+        ]
+    }
+
+    function test_backFromReviewHistoryShowsWhereItLeft(data) {
+        var pager = findChild(history, "historyList")
+        tryCompare(history, "width", 954)
+        loadGames(gamesForPaging(24, true))
+        verify(waitForRendering(pager))
+        pager.firstPage()
+        pager.pageDown()
+        var left = pager.contentY
+        verify(left > 0)
+        var rows = historyRows(history)
+        var anchor = rows.findIndex(function(row) { return row.y + row.height > left })
+        // The page's last game, which a narrower card pushes to a later page.
+        var lastOnPage = anchor
+        while (lastOnPage + 1 < rows.length && rows[lastOnPage + 1].headingOnPage) lastOnPage++
+        verify(lastOnPage + 1 < rows.length)
+        var reviewed = data.reviewed === 0 ? 0 : lastOnPage
+        verify(reviewed !== anchor)
+        var visit = history.captureHistoryVisit("archive-" + reviewed, null)
+        width = data.width
+        var screen = createTemporaryObject(freshHistory, testCase, visit)
+        var screenPager = findChild(screen, "historyList")
+        verify(waitForRendering(screen))
+        var screenRows = historyRows(screen)
+        compare(screenRows.length, 24)
+        function pageStart(y) { return screenPager.effectivePageStops[screenPager.pageIndexFor(y)] }
+        if (data.width === 954) {
+            tryCompare(screenPager, "contentY", left)
+        } else {
+            tryCompare(screenPager, "contentY", pageStart(screenRows[reviewed].y))
+            // Keeping the old page's first game would show another page.
+            verify(pageStart(screenRows[anchor].y) !== screenPager.contentY)
+        }
+        verify(screenRows[reviewed].headingOnPage)
+    }
 }
