@@ -282,6 +282,11 @@ TestCase {
         var offsets = bar.capturedDisplay.map(function(item) { return item.offset })
         verify(offsets[5] - offsets[4] < 1)
         verify(offsets[1] - offsets[0] > 1)
+        compare(offsets[0], 0)
+        // A rook taken before the queen still follows her.
+        bar.capturedPieces = ["bR", "bP", "bQ"]
+        compare(bar.capturedDisplay.map(function(item) { return item.code }), ["bQ", "bR", "bP"])
+        bar.capturedPieces = ["bP", "bN", "bP", "bQ", "bB", "bR"]
         var tray = findChild(bar, "playerCapturedPieces")
         var score = findChild(bar, "playerMaterialText")
         var name = findChild(bar, "playerNameText")
@@ -656,6 +661,88 @@ TestCase {
         compare(chip.width, theme.clockChipWidth)
     }
 
+    // The hour face is the largest whose widest reading ("0:00:00" in the
+    // font's widest digit, bold) fits the chip between its margins: one
+    // pixel larger would not.
+    FontMetrics { id: hourMetrics; font.family: theme.fontFamily; font.bold: true }
+    function hourTemplateWidth(pixelSize) {
+        hourMetrics.font.pixelSize = pixelSize
+        var widest = 0
+        for (var digit = 0; digit < 10; ++digit) widest = Math.max(widest, hourMetrics.advanceWidth(String(digit)))
+        return 5 * widest + 2 * hourMetrics.advanceWidth(":")
+    }
+
+    function test_theHourFaceIsTheLargestThatFits() {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: 860, playerName: "Rival", clockMs: 3611000, showClock: true, active: true
+        })
+        verify(bar && waitForRendering(bar))
+        var size = bar.hourClockPixelSize
+        var room = theme.clockChipWidth - theme.spacingXs * 2
+        verify(size < theme.fontClock)
+        compare(findChild(bar, "playerClockText").font.pixelSize, size)
+        verify(hourTemplateWidth(size) <= room, size + " px: " + hourTemplateWidth(size) + " of " + room)
+        verify(hourTemplateWidth(size + 1) > room, (size + 1) + " px: " + hourTemplateWidth(size + 1) + " of " + room)
+    }
+
+    // The clock's own text: a part second reads "<1s" from 1 ms up, and an
+    // hour or more pads its minutes.
+    function test_clockTextAtItsEdges_data() {
+        return [
+            {tag: "nothing left", ms: 0, text: "0:00"},
+            {tag: "one millisecond", ms: 1, text: "<1s"},
+            {tag: "just under a second", ms: 999, text: "<1s"},
+            {tag: "one second", ms: 1000, text: "0:01"},
+            {tag: "ten minutes", ms: 600000, text: "10:00"},
+            {tag: "an hour and a minute", ms: 3660000, text: "1:01:00"},
+            {tag: "an hour and nine minutes", ms: 4140000, text: "1:09:00"},
+            {tag: "an hour and ten minutes", ms: 4200000, text: "1:10:00"},
+            {tag: "an hour and eleven minutes", ms: 4260000, text: "1:11:00"}
+        ]
+    }
+
+    function test_clockTextAtItsEdges(data) {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: 860, playerName: "Rival", clockMs: data.ms, showClock: true
+        })
+        verify(bar)
+        compare(bar.formatClock(data.ms), data.text)
+        compare(findChild(bar, "playerClockText").text, data.text)
+    }
+
+    // The detail line under the name: each part once, joined by " · ", and a
+    // flair named from its slug whether it has one word or several.
+    function test_profileLineNamesEachDetail_data() {
+        return [
+            {tag: "nothing", fields: {}, text: ""},
+            {tag: "streaming alone", fields: {streaming: true}, text: "Live"},
+            {tag: "patron alone", fields: {patron: true}, text: "Patron"},
+            {tag: "a one-word flair", fields: {flair: "activity.lichess"}, text: "Lichess"},
+            {tag: "a hyphenated flair", fields: {flair: "nature.dog-face"}, text: "Dog face"},
+            {tag: "presence and a flair", fields: {presenceText: "Away", flair: "smileys.alien"}, text: "Away · Alien"},
+            {tag: "everything", fields: {presenceText: "Playing", streaming: true, patron: true, flair: "symbols.white-heart"},
+             text: "Playing · Live · Patron · White heart"}
+        ]
+    }
+
+    function test_profileLineNamesEachDetail(data) {
+        var bar = createTemporaryObject(playerBarComponent, testCase,
+                                        Object.assign({width: 860, playerName: "Rival"}, data.fields))
+        verify(bar)
+        compare(bar.profileText, data.text)
+    }
+
+    // The card is its height alone unless it carries the status strip.
+    function test_aBarIsItsCardUnlessItCarriesTheStatusLine() {
+        var plain = createTemporaryObject(playerBarComponent, testCase, {width: 860, playerName: "Rival"})
+        var withStatus = createTemporaryObject(playerBarComponent, testCase, {
+            width: 860, playerName: "Rival", showStatusLine: true, statusText: "Your move"
+        })
+        verify(plain && withStatus)
+        compare(plain.height, theme.playerBarHeight)
+        compare(withStatus.height, theme.playerBarHeight + withStatus.statusLineHeight)
+    }
+
     // Lichess's low-time threshold (clockCtrl.ts emergMs): 1/8 of the start
     // in [10s, 60s], and a fifth of a start under a minute, at least 2s.
     function test_lowTimeFollowsLichess_data() {
@@ -692,7 +779,8 @@ TestCase {
         return [
             {tag: "running", active: true, lowTime: true},
             {tag: "waiting", active: false, lowTime: true},
-            {tag: "plenty of time", active: true, lowTime: false}
+            {tag: "plenty of time", active: true, lowTime: false},
+            {tag: "plenty of time, waiting", active: false, lowTime: false}
         ]
     }
 
@@ -708,6 +796,8 @@ TestCase {
         var ring = findChild(bar, "playerLowTimeRing")
         var text = findChild(bar, "playerClockText")
         compare(ring.visible, data.lowTime)
+        // Bold digits mark the side to move, and low time on either side.
+        compare(text.font.bold, data.active || data.lowTime)
         if (!data.lowTime) return
         verify(ring.border.width >= 3)
         if (data.active) {

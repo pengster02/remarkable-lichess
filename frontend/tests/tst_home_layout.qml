@@ -283,7 +283,25 @@ TestCase {
             return [mark.x / black.squareSize, mark.y / black.squareSize]
         })
         compare(marks, [[6, 0], [5, 2]])
+        // White's a7a6 lies further down its board: a7 on the second row, a6 on the third.
+        compare(lastMoveMarks(white).map(function(mark) {
+            return [mark.x / white.squareSize, mark.y / white.squareSize]
+        }), [[0, 1], [0, 2]])
         verify(lastMoveMarks(black)[0].border.width >= 2)
+        // The 32 dark squares, and only they, carry the dark shade: a8 is light.
+        for (var board of [white, black]) {
+            var cells = Array.prototype.filter.call(findChild(board, "miniBoardSquares").children, function(item) {
+                return item.objectName === "miniBoardDarkSquare"
+            }).map(function(square) {
+                compare(square.width, board.squareSize)
+                return (square.y / board.squareSize) * 8 + square.x / board.squareSize
+            }).sort(function(a, b) { return a - b })
+            var dark = []
+            for (var cell = 0; cell < 64; ++cell) {
+                if ((cell % 8 + Math.floor(cell / 8)) % 2 === 1) dark.push(cell)
+            }
+            compare(cells, dark)
+        }
         // A thumbnail, not a board: no coordinates or other text inside it.
         verify(!hasText(white) && !hasText(black))
     }
@@ -306,6 +324,41 @@ TestCase {
         home.pieceSet = "cburnett"
         home.boardTheme = "brown"
         home.highlightLastMove = true
+    }
+
+    // An invitation that arrives during a press pushes the games down
+    // without renumbering them: the row that slid away from the finger is
+    // not opened, and the next tap opens the game under it.
+    function test_aRowThatSlidAwayMidPressDoesNotOpen() {
+        home.handleMessage({type: "PendingChallenges", challenges: [], outgoing: []})
+        loadGames([{game_id: "first", opponent_name: "First", is_my_turn: true},
+                   {game_id: "second", opponent_name: "Second", is_my_turn: false}])
+        var row = gameRows()[0]
+        var resume = findChild(row, "homeResumeButton")
+        var point = resume.mapToItem(home, resume.width / 2, resume.height / 2)
+        var index = row.index
+        mousePress(home, point.x, point.y)
+        verify(resume.pressed)
+        home.handleMessage({type: "PendingChallenges", challenges: [{id: "c1", challenger: "Kite"}], outgoing: []})
+        verify(waitForRendering(home))
+        compare(row.index, index)
+        verify(resume.mapToItem(home, 0, 0).y > point.y, "the row moved off the press")
+        mouseRelease(home, point.x, point.y)
+        compare(opened, [])
+        mouseClick(resume, resume.width / 2, resume.height / 2)
+        compare(opened, ["first"])
+    }
+
+    // A game nobody has moved in yet has no last move: Lichess sends "".
+    // The board still shows; nothing is outlined.
+    function test_aGameWithNoMoveYetOutlinesNothing() {
+        loadGames([{game_id: "fresh", opponent_name: "MagnusFan", is_my_turn: true,
+                    fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white", last_move: ""}])
+        var board = findChild(gameRows()[0], "homeGameBoard")
+        verify(board.visible)
+        compare(boardPieces(board).length, 32)
+        compare(board.lastMoveIndexes, [])
+        compare(lastMoveMarks(board).length, 0)
     }
 
     function test_rowsWithoutADrawablePositionStayTextOnly_data() {
@@ -682,6 +735,16 @@ TestCase {
         verify(rating.mapToItem(home, 0, 0).x >= name.mapToItem(home, name.width, 0).x)
         compare(findChild(first, "homeChallengeDetails").text,
                 "You play Black · 5+3 · Rated · Standard · No abort · No early draw")
+        // Playable: no note that it cannot be played, and Accept and Decline
+        // share the width under the text, edge to edge.
+        verify(!findChild(first, "homeUnsupportedChallenge").visible)
+        var accept = findChild(first, "homeAcceptChallenge")
+        var decline = findChild(first, "homeDeclineChallenge")
+        var details = findChild(first, "homeChallengeDetails")
+        fuzzyCompare(accept.width, decline.width, 0.5)
+        fuzzyCompare(accept.mapToItem(first, 0, 0).x, details.mapToItem(first, 0, 0).x, 0.5)
+        fuzzyCompare(decline.mapToItem(first, decline.width, 0).x, details.mapToItem(first, details.width, 0).x, 0.5)
+        verify(accept.mapToItem(first, accept.width, 0).x < decline.mapToItem(first, 0, 0).x)
 
         var second = rowOf("c2")
         name = findChild(second, "homeChallengeName")
@@ -691,12 +754,15 @@ TestCase {
         var rowRight = second.mapToItem(home, second.width, 0).x
         verify(rating.mapToItem(home, rating.width, 0).x <= rowRight)
         compare(findChild(second, "homeChallengeDetails").text, "Random side · Unlimited · Casual")
-        // Without a rating, the name has the line.
+        // Without a rating, the name has the line. Without board_supported
+        // (the backend leaves it out when it has no answer), it is playable.
         home.handleMessage({type: "PendingChallenges", challenges: [
-            {id: "c3", challenger: "Visitor", your_color: "white", time_control: "unlimited", board_supported: true}
+            {id: "c3", challenger: "Visitor", your_color: "white", time_control: "unlimited"}
         ]})
         verify(waitForRendering(home))
         var row = findChild(home, "homeDeclineChallenge").parent.parent
+        verify(!findChild(row, "homeUnsupportedChallenge").visible)
+        verify(findChild(row, "homeAcceptChallenge").enabled)
         verify(!findChild(row, "homeChallengeRating").visible)
         compare(findChild(row, "homeChallengeName").text, "Visitor")
         compare(findChild(row, "homeChallengeDetails").text, "You play White · Unlimited")

@@ -1460,6 +1460,26 @@ TestCase {
         mouseClick(item, item.width * (xFraction === undefined ? 0.5 : xFraction), item.height / 2)
     }
 
+    // A tile's checked state, which assistive readers announce, is the
+    // selection's and not the tile's own toggle: tapping one tile and then
+    // another leaves only the second checked.
+    function test_onlyTheChosenTimeTileReadsAsChecked() {
+        seek.selectMode("challenge")
+        verify(waitForRendering(seek))
+        var first = findChild(seek, "timeControl_3+2")
+        var second = findChild(seek, "timeControl_5+0")
+        tap(first)
+        verify(first.selected && first.checked)
+        tap(second)
+        verify(second.selected && second.checked)
+        verify(!first.selected)
+        verify(!first.checked, "the first tile let go of its check")
+        // Tapping the chosen tile again keeps it chosen, and checked.
+        tap(second)
+        verify(second.selected)
+        verify(second.checked, "a second tap is no toggle")
+    }
+
     function test_nextVisitOpensTheLastSetup_data() {
         return [
             {tag: "computer", mode: "computer", clock: "5+3", level: 6, color: "black",
@@ -1607,6 +1627,20 @@ TestCase {
         var grid = findChild(seek, "timeControlGrid")
         var tile = findChild(grid, "timeControlDays")
         compare(tile.visible, data.offered)
+        // The grid is as tall as its rows of tiles, so nothing under it covers the last row.
+        var tiles = []
+        var findTiles = function(item) {
+            for (var c = 0; c < item.children.length; ++c) {
+                var child = item.children[c]
+                if (child.visible && /^timeControl(_|Custom$|Days$)/.test(child.objectName)) tiles.push(child)
+                else findTiles(child)
+            }
+        }
+        findTiles(grid)
+        compare(tiles.length, grid.presets.length + 1 + (data.offered ? 1 : 0))
+        var lowest = 0
+        for (var t = 0; t < tiles.length; ++t) lowest = Math.max(lowest, tiles[t].mapToItem(grid, 0, tiles[t].height).y)
+        fuzzyCompare(grid.height, lowest, 0.5)
         if (!data.offered) return
         verify(inPage(tile))
         compare(tile.clock, "Days")

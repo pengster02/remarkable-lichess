@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import QtTest 1.2
+import "../ui"
 import "../ui/ReviewMemory.js" as ReviewMemory
 
 // Review's judged moves: Review options' jump rows and the panel's "Next ›"
@@ -501,6 +502,61 @@ TestCase {
         tryVerify(function() { return review.flashSquares.length === 0 })
         tryVerify(function() { return Qt.colorEqual(boardPixel(review, point.x, point.y), ink) }, 5000,
                   label + " " + ink)
+    }
+
+    // The overlay on its own, over a grey field, 800 px square at the
+    // window's corner: 100 px squares, a8's centre at (50, 50).
+    Component {
+        id: bareArrowsComponent
+        Rectangle {
+            property alias arrows: overlay.arrows
+            property alias overlay: overlay
+            x: 0; y: 0; z: 1000
+            width: 800; height: 800
+            color: "#808080"
+            BoardArrows { id: overlay; anchors.fill: parent }
+        }
+    }
+
+    function windowPixel(x, y) {
+        return grabImage(testCase).pixel(x, y)
+    }
+
+    // Every file and rank has a centre, the edge ones too, in screen order;
+    // a square off the board has none.
+    function test_arrowSquaresReachEveryEdge() {
+        var field = createTemporaryObject(bareArrowsComponent, testCase)
+        var overlay = field.overlay
+        compare(overlay.squareCenter("a8"), {x: 50, y: 50})
+        compare(overlay.squareCenter("h1"), {x: 750, y: 750})
+        compare(overlay.squareCenter("a1"), {x: 50, y: 750})
+        overlay.displayOrder = {files: ["h", "g", "f", "e", "d", "c", "b", "a"],
+                                ranks: ["1", "2", "3", "4", "5", "6", "7", "8"]}
+        compare(overlay.squareCenter("h1"), {x: 50, y: 50})
+        compare(overlay.squareCenter("a8"), {x: 750, y: 750})
+        for (var name of ["i1", "a9", "i9", "a0", "", "e"]) compare(overlay.squareCenter(name), null, name)
+    }
+
+    // An arrow up the a-file is drawn like any other.
+    function test_anArrowAlongTheEdgeFileIsDrawn() {
+        var field = createTemporaryObject(bareArrowsComponent, testCase, {arrows: [{from: "a2", to: "a4"}]})
+        verify(field)
+        tryVerify(function() { return Qt.colorEqual(windowPixel(50, 550), field.overlay.innerInk) }, 5000,
+                  "a3, mid-shaft")
+        verify(Qt.colorEqual(windowPixel(250, 550), "#808080"), "c3 untouched")
+    }
+
+    // The promotion disc pass reads every arrow: a plain one before the
+    // promotion leaves its disc in place.
+    function test_aPromotionAfterAPlainArrowKeepsItsDisc() {
+        var field = createTemporaryObject(bareArrowsComponent, testCase, {
+            arrows: [{from: "e2", to: "e4"}, {from: "b7", to: "b8", promotion: "q"}]
+        })
+        verify(field)
+        // b8's centre is (150, 50); inside the disc and clear of the letter and arrowhead.
+        tryVerify(function() { return Qt.colorEqual(windowPixel(150 - 16, 50), field.overlay.outerInk) }, 5000,
+                  "promotion disc")
+        verify(Qt.colorEqual(windowPixel(450, 550), field.overlay.innerInk), "the plain arrow's shaft at e3")
     }
 
     // Drawn, not just listed: the shaft's middle is solid ink with a paper

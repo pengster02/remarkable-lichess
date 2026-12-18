@@ -729,6 +729,39 @@ of `reset()` pin what a fresh session shows. BoardStyle's label helpers
 had no caller left and are gone. A test pins the last-move outline's hue
 on each palette.
 
+The display components were swept on their logic lines only (layout
+numbers left out). MiniBoard's FEN reading also ran against python-chess
+on 15,783 placements from generated games, full FENs, pockets, `~`
+marks and malformed text, with no difference but one it is laxer on
+("44" read as eight squares). Of four controls, two showed, one crashed,
+and one ("9" read as a digit) cannot change a result. Tests added from
+the sweeps:
+- MiniBoard (41 of 64, then 52): where the 32 dark squares sit, the
+  last-move outline lower on the board, and a game with no move yet
+  outlining nothing;
+- PlayerBar (54 of 83, then 69): a one-word flair ("activity.lichess"),
+  "Live" with no presence before it, a rook taken before the queen, 1 ms
+  reading "<1s", 1:09 to 1:11 past the hour, bold digits for the side to
+  move and for low time, the card's height with and without the status
+  strip, and the hour face as the largest that fits the chip (53 px fits
+  in 214.5 of 216 px, 54 px would not);
+- TimeControlGrid (34 of 43, then 36): the grid as tall as its rows in
+  each mode, and a second tap on the chosen tile keeping it checked;
+- HomeGameRow (19 of 23, then 23 with the routing tests): a row that an
+  invitation pushes away mid-press is not opened;
+- HomeChallengeRow (29 of 38, then 31): a playable invitation, also one
+  with no `board_supported`, shows no "cannot be played" note, and Accept
+  and Decline share the row;
+- BoardArrows (21 of 33, then 28): squares on every edge, flipped too,
+  and none off the board; an arrow up the a-file; a promotion's disc
+  after a plain arrow.
+What is left changes nothing Lichess or the backend sends: sizes under
+8 px, king or unknown piece codes, one-character names, flairs or
+titles, ratings of 0 or 1, ranks 0 and 9, zero columns, a last row of
+one tile (New game's grids have none), font guards that real metrics
+never trip, strokes and centring under a pixel, and the buttons'
+compact look.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
