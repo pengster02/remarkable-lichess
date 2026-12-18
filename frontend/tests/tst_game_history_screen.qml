@@ -1394,4 +1394,20 @@ TestCase {
         history.requestFiltered()
         compare(sentMessages.length, 2)
     }
+
+    // A rating with no room beside the name takes the second heading line
+    // even with no date to share it, and the meta line stays below it.
+    function test_aRatingUnderTheNameTakesItsLineWithoutADate() {
+        var row = showGame({opponent_name: "a_very_long_username_indeed", opponent_rating: 2345,
+                            created_at_ms: null})
+        var name = findChild(row, "historyOpponentName")
+        var rating = findChild(row, "historyOpponentRating")
+        var meta = findChild(row, "historyGameMeta")
+        verify(!findChild(row, "historyGameDate").visible)
+        verify(rating.visible)
+        var ratingTop = rating.mapToItem(row, 0, 0).y
+        verify(ratingTop >= name.mapToItem(row, 0, 0).y + name.height - 1)
+        verify(meta.mapToItem(row, 0, 0).y >= ratingTop + rating.height - 1)
+        verify(findChild(row, "historyGameHeading").height > name.height + 1)
+    }
 }
