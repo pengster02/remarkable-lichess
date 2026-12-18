@@ -1379,4 +1379,19 @@ TestCase {
         verify(!findChild(row, "historyGameDetails").visible)
         verify(!findChild(row, "historyAnalysis").visible)
     }
+
+    // The app's first request is number 1; a filter change during a wait
+    // still cancels it, and with nothing out cancels nothing.
+    function test_aWaitCancelsTheFirstReadAndNothingElse() {
+        testCase.requestSequence = 0
+        history.requestFiltered()
+        compare(sentMessages[0].request_id, 1)
+        history.historyRetryAt = Date.now() + 60000
+        history.filterRated = "rated"
+        history.requestFiltered()
+        compare(sentMessages.slice(1), [{type: "CancelGameHistory", request_id: 1}])
+        history.filterRated = "casual"
+        history.requestFiltered()
+        compare(sentMessages.length, 2)
+    }
 }
