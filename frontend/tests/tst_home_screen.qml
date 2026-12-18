@@ -729,6 +729,33 @@ TestCase {
         compare(home.nextRealtimeTickMs(data.remaining), data.next)
     }
 
+    // A deadline wakes Home where its label next changes: on the hour past a
+    // day, on the minute below one. A clock that has run out never wakes it.
+    function test_homeWakesWhereAClocksLabelNextChanges_data() {
+        return [
+            // 51 h 1 min 40.4 s: the label changes at 51 h, 101.4 s away.
+            {tag: "days, just past the hour", game: {speed: "correspondence", correspondence_seconds_left: 183701},
+             elapsed: 600, next: 101400},
+            // 5 h 7 min 20.25 s: the label changes at 5 h 7 min.
+            {tag: "hours, mid-minute", game: {speed: "correspondence", correspondence_seconds_left: 18441},
+             elapsed: 750, next: 21250},
+            {tag: "deadline run out", game: {speed: "correspondence", correspondence_seconds_left: 5},
+             elapsed: 6000, next: 0},
+            {tag: "real-time clock run out", game: {speed: "blitz", clock_seconds_left: 5, clock_running: true},
+             elapsed: 6000, next: 0}
+        ]
+    }
+
+    function test_homeWakesWhereAClocksLabelNextChanges(data) {
+        home.refresh()
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+            Object.assign({game_id: "timed", is_my_turn: true}, data.game)
+        ]})
+        home.correspondenceNowMs = home.correspondenceClocks.timed.receivedAtMs + data.elapsed
+        compare(home.nextCorrespondenceRefreshMs, data.next)
+        compare(findChild(home, "homeClockTimer").running, data.next > 0)
+    }
+
     function test_darkModeDefaultsOff() {
         compare(home.darkMode, false)
     }
