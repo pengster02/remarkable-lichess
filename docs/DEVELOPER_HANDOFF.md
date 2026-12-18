@@ -876,6 +876,51 @@ the backend sends. They are:
 - 1 px sizes, empty items a Column skips, and the buttons' compact look,
   error styling, bold and colours.
 
+History left 190 of 288 changes to GameHistoryScreen and 88 of 148 to
+HistoryGameCard against tst_game_history_screen.qml and
+tst_real_game_replay.qml. The 43 routing tests that open History catch 88
+and 2 more. Tests added from reading the rest:
+- a draft whose game cannot be replayed offers Export PGN from the notice
+  only when no listed card offers it, and the export, like a row Review
+  cannot open, opens without saving;
+- the header counts what loaded; the notice outline shows only with text,
+  padded evenly; Retry shows only after a failed read and waits out a
+  wait; a filter change during a wait names the most recent cause and
+  cancels only a read that is out, request 1 included;
+- Load older games waits while a read is out, a Review opens or a wait
+  runs, says why an older page failed or added nothing, and reads nothing
+  without a cursor. A failed older read that grows its footer past the
+  page keeps the footer in view, and leaves the view alone when tapped
+  from elsewhere;
+- rows meet with no gap and only a footer under rows is set apart; each
+  filter choice alone wakes Reset and counts as a filter; the filter
+  dialog closes from its background, sets speeds two to a row and shares
+  its footer between its actions; a new screen opens loading;
+- a visit keeps its place as a row and an inset, moves it to the nearest
+  row left when the reviewed game leaves the filtered list, and keeps a
+  footer-only page as the first index past the games. Back from Review at
+  the same size History shows the page left, even with the reviewed game
+  elsewhere; at another size it shows the reviewed game's page;
+- on the card: the heading takes a second line only for a rating or date
+  moved to it (a rating pushed under a long name takes it even with no
+  date, and a name with no rating keeps one line); the fallback actions
+  show and wait as they should; results and rating changes keep their
+  colours; only the first card rules its top; a card with no meta line or
+  details leaves them out.
+That leaves 45 and 64, none of which changes what History shows or sends
+for what the backend sends. They are:
+- defaults and resets written again before anything reads them (a read
+  starts over every older-page flag, and its answer sets the rest);
+- `> 1` on texts and on wall-clock wait times, which are never 1;
+- branches after the one-game header, and a sync with an unchanged count;
+- the footer reveal's own guards, which its one caller already checks, and
+  a capture at the list's top, which restores the top either way;
+- exact-fit edges in the heading layout and scroll tolerance, a date on a
+  second line that adds no height, and a removed second game in a list
+  that fits one page;
+- 1 px sizes and insets, empty items a Column skips, and the outline,
+  compact, bold, highlight and pressed looks.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
