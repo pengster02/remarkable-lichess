@@ -22,6 +22,13 @@ TestCase {
         selectGameForReview: function(game) { testCase.selectedGame = game }
     }
 
+    Theme { id: theme }
+
+    Component {
+        id: freshHistory
+        GameHistoryScreen {}
+    }
+
     function init() {
         sentMessages = []
         selectedGame = null
@@ -40,6 +47,10 @@ TestCase {
         history.openingReview = false
         history.openPgnExport = undefined
         history.selectGameForReview = function(game) { testCase.selectedGame = game }
+        history.draftPgnGameId = ""
+        history.gameExportCoolingDown = false
+        history.historyCooldownMessage = ""
+        history.olderLoadError = ""
     }
 
     function test_draftFiltersDoNotRequestUntilApplied() {
@@ -950,5 +961,381 @@ TestCase {
         compare(exported, [["selected", false]])
         mouseClick(retry)
         compare(selectedGame.game_id, "selected")
+    }
+
+    // A draft whose game cannot be replayed offers its PGN from the
+    // notice, unless the game's own card already offers it.
+    function test_aDraftsPgnExportShowsOnlyWhereNoCardOffersIt_data() {
+        return [
+            {tag: "game not listed, no replay", reply: {pgn_fallback: true}, shown: true},
+            {tag: "game not listed, no Review", reply: {review_supported: false}, shown: true},
+            {tag: "not a draft", reply: {pgn_fallback: true, draft_recovery: false}, shown: false},
+            {tag: "a draft that can still be replayed", reply: {}, shown: false},
+            {tag: "listed game, no replay", before: [{game_id: "draft1"}], reply: {pgn_fallback: true},
+                shown: false, row: {pgn_fallback: true}},
+            {tag: "listed game, no Review", before: [{game_id: "draft1"}], reply: {review_supported: false},
+                shown: false, row: {review_supported: false}},
+            {tag: "listed game that can still be replayed", before: [{game_id: "draft1"}], reply: {},
+                shown: false, row: {}},
+            {tag: "another game falls back", before: [{game_id: "other", pgn_fallback: true}],
+                reply: {pgn_fallback: true}, shown: true},
+            {tag: "listed afterwards, can be reviewed", after: [{game_id: "draft1", review_supported: true}],
+                reply: {pgn_fallback: true}, shown: true},
+            {tag: "listed afterwards, no replay", after: [{game_id: "draft1", pgn_fallback: true}],
+                reply: {pgn_fallback: true}, shown: false},
+            {tag: "no export here", reply: {pgn_fallback: true}, noExport: true, shown: false}
+        ]
+    }
+
+    function test_aDraftsPgnExportShowsOnlyWhereNoCardOffersIt(data) {
+        var exported = []
+        if (!data.noExport) history.openPgnExport = function(id, saveNow) { exported.push([id, saveNow]) }
+        if (data.before) loadGames(data.before)
+        else history.requestFiltered()
+        var pending = history.pendingHistoryRequest
+        var message = "Could not replay this game. Try again or export its PGN."
+        history.handleMessage(Object.assign({type: "GameMovesFailed", request_id: 7, game_id: "draft1",
+                                             draft_recovery: true, message: message}, data.reply))
+        if (data.after)
+            history.handleMessage({type: "GameHistory", request_id: pending, games: data.after})
+        var button = findChild(history, "historyDraftExportPgn")
+        compare(button.visible, data.shown)
+        compare(findChild(history, "historyErrorNotice").text, message)
+        if (data.row) {
+            compare(history.games[0].pgn_fallback, data.row.pgn_fallback)
+            compare(history.games[0].review_supported, data.row.review_supported)
+        }
+        if (!data.shown) return
+        verify(waitForRendering(button))
+        verify(button.enabled)
+        compare(button.text, "Export PGN")
+        mouseClick(button)
+        compare(exported, [["draft1", false]])
+        history.gameExportCoolingDown = true
+        verify(!button.enabled)
+        compare(button.text, "Export available shortly")
+        history.gameExportCoolingDown = false
+        history.openingReview = true
+        verify(!button.enabled)
+        compare(button.text, "Export PGN")
+    }
+
+    // A row Review cannot open goes straight to its PGN, without saving.
+    function test_aGameReviewCannotOpenGoesToItsPgn() {
+        var exported = []
+        history.openPgnExport = function(id, saveNow) { exported.push([id, saveNow]) }
+        var row = showGame({review_supported: false})
+        history.errorMessage = "Could not open this game."
+        mouseClick(row, row.width / 2, row.height / 2)
+        compare(exported, [["selected", false]])
+        compare(selectedGame, null)
+        compare(history.errorMessage, "")
+    }
+
+    // The line under the bar counts what loaded, and is gone while the
+    // list area says it is loading.
+    function test_theHeaderCountsWhatLoaded() {
+        var header = findChild(history, "historyHeader")
+        history.requestFiltered()
+        verify(!header.visible)
+        history.handleMessage({type: "GameHistory", request_id: history.pendingHistoryRequest, games: []})
+        verify(!header.visible)
+        loadGames([{game_id: "one"}])
+        verify(header.visible)
+        compare(header.text, "1 game loaded")
+        loadGames([{game_id: "one"}, {game_id: "two"}])
+        compare(header.text, "2 games loaded")
+        history.gameExportCoolingDown = true
+        compare(header.text, "Game exports available shortly")
+        history.openingReview = true
+        compare(header.text, "Opening game…")
+    }
+
+    // The outlined notice shows only with something to say, its text sits
+    // evenly inside the outline, and Retry comes only with a failed read.
+    function test_theErrorNoticeShowsOnlyWithSomethingToSay() {
+        var panel = findChild(history, "historyErrorPanel")
+        var notice = findChild(history, "historyErrorNotice")
+        var retry = findChild(history, "retryGameHistoryButton")
+        loadGames([{game_id: "one"}])
+        verify(!panel.visible)
+        history.errorMessage = "Could not open this game."
+        verify(panel.visible && waitForRendering(panel))
+        verify(!retry.visible)
+        var column = notice.parent
+        compare(column.x, theme.spacingSmall)
+        compare(column.y, theme.spacingSmall)
+        compare(column.x * 2 + column.width, panel.width)
+        compare(column.y * 2 + column.height, panel.height)
+
+        history.requestFiltered()
+        history.handleMessage({type: "GameHistoryFailed", request_id: history.pendingHistoryRequest,
+                               message: "History unavailable"})
+        verify(retry.visible && retry.enabled)
+        compare(retry.text, "Retry")
+        history.historyRetryAt = Date.now() + 60000
+        verify(!retry.enabled)
+        compare(retry.text, "Retry available shortly")
+        history.historyRetryAt = 0
+        verify(waitForRendering(retry))
+        var sent = sentMessages.length
+        mouseClick(retry)
+        compare(sentMessages.length, sent + 1)
+        compare(sentMessages[sent].type, "RequestGameHistory")
+    }
+
+    // A filter change during a wait says why nothing loads, naming the
+    // most recent cause it has, and cancels only a read that is out.
+    function test_aFilterChangeDuringAWaitSaysWhy_data() {
+        return [
+            {tag: "the wait's own words", cooldown: "Lichess asked to wait 30 seconds.", older: "Older failed",
+                load: "First failed", shown: "Lichess asked to wait 30 seconds."},
+            {tag: "an older read's failure", older: "Older failed", load: "", shown: "Older failed"},
+            {tag: "the list's failure", load: "First failed", shown: "First failed"},
+            {tag: "nothing said", shown: "Lichess limited game history requests."}
+        ]
+    }
+
+    function test_aFilterChangeDuringAWaitSaysWhy(data) {
+        loadGames([{game_id: "one"}])
+        history.historyCooldownMessage = data.cooldown || ""
+        history.olderLoadError = data.older || ""
+        history.loadError = data.load || ""
+        history.historyRetryAt = Date.now() + 60000
+        var sent = sentMessages.length
+        history.filterRated = "rated"
+        history.requestFiltered()
+        compare(sentMessages.length, sent)
+        compare(history.loadError, data.shown)
+        verify(!history.loading)
+    }
+
+    // The footer waits while a read is out, a Review opens or Lichess asks
+    // for a wait; a failed or empty older page says so under it.
+    function test_loadOlderGamesWaitsForWhatHoldsItBack() {
+        var button = findChild(history, "loadOlderGamesButton")
+        var cursor = {until_ms: 1765526400001, seen_at_cutoff: ["one"]}
+        history.requestFiltered()
+        history.loadOlderGames()
+        compare(sentMessages.length, 1)
+        history.handleMessage({type: "GameHistory", request_id: history.pendingHistoryRequest,
+                               games: [{game_id: "one"}], next_cursor: cursor})
+        verify(button.visible && button.enabled)
+        compare(button.title, "Load older games")
+        compare(button.subtitle, "")
+
+        history.openingReview = true
+        verify(!button.enabled)
+        history.loadOlderGames()
+        compare(sentMessages.length, 1)
+        history.openingReview = false
+        history.historyRetryAt = Date.now() + 60000
+        verify(!button.enabled)
+        compare(button.title, "Retry available shortly")
+        history.loadOlderGames()
+        compare(sentMessages.length, 1)
+        history.historyRetryAt = 0
+
+        // Request numbers start at 1 with the app.
+        testCase.requestSequence = 0
+        history.loadOlderGames()
+        compare(sentMessages.length, 2)
+        compare(sentMessages[1].request_id, 1)
+        compare(sentMessages[1].cursor, cursor)
+        verify(!button.enabled)
+        compare(button.title, "Loading older games…")
+        history.loadOlderGames()
+        compare(sentMessages.length, 2)
+
+        history.handleMessage({type: "GameHistoryFailed", request_id: 1, message: ""})
+        verify(button.enabled)
+        compare(button.title, "Retry loading older games")
+        compare(button.subtitle, "Lichess could not load older games.")
+        history.historyRetryAt = Date.now() + 60000
+        compare(button.subtitle, "Lichess could not load older games.")
+        history.historyRetryAt = 0
+
+        history.loadOlderGames()
+        history.handleMessage({type: "GameHistory", request_id: history.pendingHistoryRequest,
+                               games: [{game_id: "one"}], next_cursor: cursor})
+        compare(history.games.length, 1)
+        compare(button.title, "Load older games")
+        compare(button.subtitle, "No new games on that page.")
+        history.historyRetryAt = Date.now() + 60000
+        compare(button.subtitle, "")
+        history.historyRetryAt = 0
+        history.loadOlderGames()
+        history.handleMessage({type: "GameHistory", request_id: history.pendingHistoryRequest,
+                               games: [{game_id: "two"}], next_cursor: cursor})
+        compare(history.games.length, 2)
+        compare(button.subtitle, "")
+
+        // With no older page to read, the footer reads nothing.
+        history.handleMessage({type: "GameHistory", request_id: 0, games: []})
+        history.nextHistoryCursor = null
+        var sent = sentMessages.length
+        history.loadOlderGames()
+        compare(sentMessages.length, sent)
+    }
+
+    // A failed older read can grow its footer past the page it was tapped
+    // on; the view follows it so its error is seen. Tapped from elsewhere,
+    // the view stays where the reader is.
+    function test_aFailedOlderReadKeepsItsFooterInView() {
+        var pager = findChild(history, "historyList")
+        var button = findChild(history, "loadOlderGamesButton")
+        var games = []
+        for (var i = 0; i < 20; i++)
+            games.push({game_id: "g" + i, opponent_name: "Opponent " + i, result: "draw"})
+        var error = "Lichess could not load older games. It may be busy or down for maintenance, " +
+            "so wait a moment and then try loading them again from this button."
+        var followed = 0
+        for (var h = 1100; h <= 1900; h += 37) {
+            height = h
+            history.requestFiltered()
+            history.handleMessage({type: "GameHistory", request_id: history.pendingHistoryRequest,
+                                   games: games, next_cursor: {until_ms: 1}})
+            verify(waitForRendering(pager))
+            pager.lastPage()
+            verify(history.olderButtonInView(), "height " + h)
+            var viewBottom = pager.contentY + pager.pageHeight
+            history.loadOlderGames()
+            history.handleMessage({type: "GameHistoryFailed", request_id: history.pendingHistoryRequest,
+                                   message: error})
+            verify(waitForRendering(pager))
+            tryVerify(function() { return history.olderButtonInView() }, 1000, "height " + h)
+            if (button.y + button.height > viewBottom + pager.positionTolerance) followed++
+        }
+        verify(followed > 0)
+
+        history.requestFiltered()
+        history.handleMessage({type: "GameHistory", request_id: history.pendingHistoryRequest,
+                               games: games, next_cursor: {until_ms: 1}})
+        verify(waitForRendering(pager))
+        pager.firstPage()
+        compare(pager.contentY, 0)
+        verify(!history.olderButtonInView())
+        history.loadOlderGames()
+        history.handleMessage({type: "GameHistoryFailed", request_id: history.pendingHistoryRequest,
+                               message: error})
+        verify(waitForRendering(pager))
+        wait(50)
+        compare(pager.contentY, 0)
+    }
+
+    // Rows carry their own rules: each starts where the last ends, and
+    // only a footer under rows is set apart from them.
+    function test_rowsMeetAndOnlyTheFooterIsSetApart_data() {
+        return [
+            {tag: "one row and older games", count: 1, older: true},
+            {tag: "three rows and older games", count: 3, older: true},
+            {tag: "three rows, the archive's end", count: 3, older: false},
+            {tag: "an empty page and older games", count: 0, older: true}
+        ]
+    }
+
+    function test_rowsMeetAndOnlyTheFooterIsSetApart(data) {
+        var button = findChild(history, "loadOlderGamesButton")
+        var state = findChild(history, "historyEmptyState")
+        var column = button.parent
+        var games = []
+        for (var i = 0; i < data.count; i++) games.push({game_id: "g" + i, opponent_name: "Opponent " + i})
+        history.requestFiltered()
+        history.handleMessage({type: "GameHistory", request_id: history.pendingHistoryRequest, games: games,
+                               next_cursor: data.older ? {until_ms: 1} : null})
+        verify(waitForRendering(column))
+        var rows = Array.prototype.filter.call(column.children, function(child) {
+            return child.objectName === "historyGameRow"
+        })
+        compare(rows.length, data.count)
+        for (var r = 1; r < rows.length; r++) compare(rows[r].y, rows[r - 1].y + rows[r - 1].height)
+        var last = rows.length ? rows[rows.length - 1] : state
+        var end = last.y + last.height
+        compare(button.visible, data.older)
+        if (data.older) compare(button.y, end + (rows.length ? theme.spacingSmall : 0))
+        else compare(column.height, end)
+    }
+
+    // Each choice alone makes a filter: Reset wakes for it in the draft,
+    // and an empty list says the filters found nothing.
+    function test_eachChoiceAloneIsAFilter_data() {
+        return [
+            {tag: "game type", field: "Rated", value: "rated"},
+            {tag: "speed", field: "Speed", value: "blitz"},
+            {tag: "side", field: "Color", value: "black"}
+        ]
+    }
+
+    function test_eachChoiceAloneIsAFilter(data) {
+        var reset = findChild(history, "historyResetFilters")
+        history.openFilters()
+        verify(!reset.enabled)
+        history["draft" + data.field] = data.value
+        verify(reset.enabled)
+        history.applyFilters()
+        verify(history.filtersActive)
+        history.handleMessage({type: "GameHistory", request_id: history.pendingHistoryRequest, games: []})
+        compare(findChild(history, "historyEmptyTitle").text, "No games match these filters.")
+    }
+
+    // The dialog closes from its background; its choices sit two to a row
+    // and its two actions share the footer.
+    function test_theFilterDialogLaysOutAndCloses() {
+        var dialog = findChild(history, "historyFilterDialog")
+        history.openFilters()
+        verify(dialog.visible && waitForRendering(dialog))
+        var grid = findChild(dialog, "historySpeed_bullet").parent
+        var speeds = ["ultraBullet", "bullet", "blitz", "rapid", "classical", "correspondence"].map(function(id) {
+            return findChild(dialog, "historySpeed_" + id)
+        })
+        for (var s = 0; s < speeds.length; s++) {
+            compare(speeds[s].y, speeds[s - s % 2].y)
+            if (s % 2) {
+                compare(speeds[s].x + speeds[s].width, grid.width)
+                compare(speeds[s].x, speeds[s - 1].x + speeds[s - 1].width + grid.spacing)
+            } else {
+                compare(speeds[s].x, 0)
+                if (s) verify(speeds[s].y > speeds[s - 1].y)
+            }
+        }
+        var reset = findChild(dialog, "historyResetFilters")
+        var apply = findChild(dialog, "historyApplyFilters")
+        var footer = reset.parent
+        compare(reset.x, 0)
+        compare(apply.x, reset.width + footer.spacing)
+        compare(apply.x + apply.width, footer.width)
+        compare(reset.width, apply.width)
+
+        var panel = findChild(dialog, "dialogPanel")
+        var below = panel.mapToItem(dialog, 0, panel.height).y
+        verify(below + 20 < dialog.height)
+        mouseClick(dialog, dialog.width / 2, below + 10)
+        verify(!history.showFilters)
+        verify(!dialog.visible)
+        compare(sentMessages.length, 0)
+    }
+
+    // A screen opens loading, light, with no dialog or notice up.
+    function test_aNewScreenOpensLoadingWithNothingElseUp() {
+        var sent = []
+        var screen = createTemporaryObject(freshHistory, testCase)
+        screen.nextRequestId = function() { return 1 }
+        screen.backendSender = function(message) { sent.push(message) }
+        compare(sent.length, 1)
+        compare(sent[0].type, "RequestGameHistory")
+        verify(screen.loading)
+        verify(!screen.loadingOlder)
+        compare(String(screen.color), String(theme.background))
+        verify(waitForRendering(screen))
+        compare(findChild(screen, "historyEmptyTitle").text, "Loading your games…")
+        verify(findChild(screen, "historyEmptyState").visible)
+        verify(!findChild(screen, "historyHeader").visible)
+        verify(!findChild(screen, "historyFilterDialog").visible)
+        verify(!findChild(screen, "historyErrorPanel").visible)
+        verify(!findChild(screen, "historyUnavailableGamesNotice").visible)
+        verify(!findChild(screen, "loadOlderGamesButton").visible)
+        screen.handleMessage({type: "GameHistory", request_id: 1, games: []})
+        compare(findChild(screen, "historyEmptyTitle").text, "No finished games yet.")
+        verify(!findChild(screen, "historyEndNotice").visible)
     }
 }
