@@ -697,18 +697,38 @@ floors it itself.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
-past Qt's timer limit catch the cap and the `sampledAt` hook. Two gaps got
-tests: a wait of no time starts nothing, and a count read again by its own
-tick after a set-back is not moved back at the next look. The rest move an
-end by 1 ms at most, or change nothing: 1 ms boundaries, starting values
-(a wall clock near 0 would reach them), a count's `repeat` (its tick
-restarts or drops it), `seen` cleared in `slept` (the look that calls it
-sets it again), the check that a count was there when the watch saw a
-sleep (the watch runs only while one is), and the order of counts that end
-together (nothing outside the file reads which one is `primary`). These
-were judged by reading, not run beside the original: telling them apart
-needs Qt's timers to fire on a set millisecond, which a test cannot make
-them do.
+past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
+got tests then: a wait of no time starts nothing, and a count read again by
+its own tick after a set-back is not moved back at the next look. That left
+32. They were then run beside the original with Qt's timers stood in for by
+a scheduler that fires them on a set millisecond, on time and up to 1 s
+late, over 400 random scripts of 40 steps each (waits, outside writes,
+sleeps, set-backs). Controls showed: a wider sleep margin in 122 runs, a
+higher watch floor in 388; a wider tick margin in none, as a count's tick
+leaves time only on a count past Qt's limit. Of the 32, 12 changed what the
+app reads, and 3 more act only on counts past that limit (24.8 days). The
+tests now pin each boundary to the millisecond, catching all 15:
+- a 1 ms wait starts and runs out (the change turned it down; Home restores
+  a wait with nothing left as one, and its queued read would never have
+  run);
+- a count ends at its last tick, not a 1 ms tick later (399 of 400 runs);
+- a look up to 1 s late is not sleep, nor up to 1 s early a set-back (an
+  end moved by the sleep's or set-back's size, up to 2 s);
+- a wait reported in the same millisecond as a look moves back with a
+  set-back (an end 5 s late in one run);
+- a sleep found at the very time a count was read leaves its timer running
+  (2 s late in one run);
+- a sleep to the deadline ends the wait, and one 1 ms short of it does not;
+- a wait 1 ms shorter than the one running is turned down;
+- the watch looks after a thirtieth of the time left, to the millisecond;
+- a capped count's tick allows 1 s, and one with 1 ms left runs on.
+The 17 left changed nothing in any run: starting values and floors that a
+wall clock near 0 would reach, a count's `repeat` (its tick restarts or
+drops it), `seen` in `slept` (the look that calls it sets it again), the
+check that a count was there when the watch saw a sleep (the watch runs only
+while one is), `live` on a dropped count (a tick before it is destroyed is
+ignored), a hand-moved `sampledAt` with no count, and the order of counts
+that end together (nothing outside the file reads which one is `primary`).
 
 ChessDisplay against tst_chess_display.qml and the replay, judgment and
 History files left 141 of 405 changes. Tests added from them catch 120:

@@ -26,6 +26,17 @@ TestCase {
         return cooldown
     }
 
+    // A wall clock that moves only when a test moves it, for looks and
+    // ticks made by hand to the millisecond. The waits it is used with run
+    // longer than the test, so no timer of their own fires meanwhile.
+    property double stoppedAt: 0
+    function stoppedClockCooldown() {
+        var cooldown = shiftedCooldown()
+        stoppedAt = Date.now()
+        cooldown.wallClock = function() { return stoppedAt }
+        return cooldown
+    }
+
     // A clock corrected backwards mid-wait (the tablet syncing its time)
     // would otherwise hold moves, game creation and the rest back by however
     // far it went: the wait ends on its own timer.
@@ -486,5 +497,160 @@ TestCase {
         cooldown.retryAt = 0
         clockOffset = 0
         compare(cooldown.knownLeft(), 0)
+    }
+
+    // The tests below pin the boundaries, to the millisecond, of the
+    // changes a mutation sweep found the tests above let through and that
+    // a run beside the original showed to matter.
+
+    // A wait of 1 ms is a wait: it starts and runs out, so whatever waits
+    // on its end goes ahead. Home restores a wait with no time left as one
+    // (extend(Math.max(1, …))), and queues its read for when it ends.
+    function test_aOneMillisecondWaitStartsAndEnds() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(1))
+        verify(cooldown.running)
+        tryCompare(cooldown, "running", false, 1000)
+        compare(expiredCount, 1)
+    }
+
+    // A wait 1 ms shorter than the one running is turned down; one 1 ms
+    // longer replaces it.
+    function test_aWaitOneMillisecondShorterIsTurnedDown() {
+        var cooldown = stoppedClockCooldown()
+        var start = stoppedAt
+        verify(cooldown.extend(60000))
+        verify(!cooldown.extend(59999))
+        compare(cooldown.retryAt, start + 60000)
+        compare(cooldown.counts.length, 2)
+        verify(cooldown.extend(60001))
+        compare(cooldown.retryAt, start + 60001)
+        compare(cooldown.counts.length, 1)
+    }
+
+    // A look up to 1 s late is a busy screen, not sleep: the count keeps
+    // its own time awake, so the most the wait can have left stays whole.
+    // Later than that reads as sleep: the count is read again on the wall
+    // clock. A look up to 1 s early is not a set-back; earlier than that
+    // moves the deadline back with the clock.
+    function test_theWatchAllowsOneSecondEitherWay() {
+        var cooldown = stoppedClockCooldown()
+        var start = stoppedAt
+        verify(cooldown.extend(60000))
+        compare(cooldown.wakeWatch.interval, 2000)
+        stoppedAt = start + 2000 + 1000
+        cooldown.watch()
+        compare(cooldown.longestLeft(), 60000)
+        compare(cooldown.retryAt, start + 60000)
+        compare(cooldown.wakeWatch.interval, 2000)
+        stoppedAt += 2000 + 1001
+        cooldown.watch()
+        compare(cooldown.longestLeft(), 60000 - 6001)
+        compare(cooldown.retryAt, start + 60000)
+        stoppedAt += 2000 - 1000
+        cooldown.watch()
+        compare(cooldown.retryAt, start + 60000)
+        stoppedAt += 2000 - 1001
+        cooldown.watch()
+        compare(cooldown.retryAt, start + 60000 - 1001)
+        compare(expiredCount, 0)
+    }
+
+    // A wait reported in the same millisecond as the watch's look, then a
+    // set-back found at the next look: it may have been read on either
+    // side of the set-back, so it moves back with the clock (ending early,
+    // the cheap way, rather than late).
+    function test_aWaitReportedAtTheLookItselfMovesBackWithASetBack() {
+        var cooldown = stoppedClockCooldown()
+        var start = stoppedAt
+        verify(cooldown.extend(60000))
+        verify(cooldown.extend(70000))
+        stoppedAt = start + 2000 - 5000
+        cooldown.watch()
+        compare(cooldown.retryAt, start + 70000 - 5000)
+    }
+
+    // A sleep found at the very time a count was read takes nothing from
+    // it: its timer runs on rather than starting over. (The look is made by
+    // hand, on a clock that has not moved since the wait was reported.)
+    function test_aSleepAtTheTimeACountWasReadLeavesItsTimerRunning() {
+        var cooldown = stoppedClockCooldown()
+        var started = Date.now()
+        verify(cooldown.extend(1500))
+        wait(1000)
+        cooldown.slept(stoppedAt)
+        verify(cooldown.running)
+        tryCompare(cooldown, "running", false, 3000)
+        var took = Date.now() - started
+        // Started over, it would run until 2.5 s at the earliest.
+        verify(took < 2300, String(took))
+        compare(expiredCount, 1)
+    }
+
+    // A sleep through the wait's very deadline ends it at the look that
+    // finds it; one that leaves 1 ms leaves the wait running for that.
+    function test_aSleepToTheDeadlineEndsTheWaitAndOneShortOfItDoesNot() {
+        var cooldown = stoppedClockCooldown()
+        var start = stoppedAt
+        verify(cooldown.extend(60000))
+        stoppedAt = start + 59999
+        cooldown.watch()
+        verify(cooldown.running)
+        compare(cooldown.retryAt, start + 60000)
+        compare(expiredCount, 0)
+        tryCompare(cooldown, "running", false, 1000)
+        compare(expiredCount, 1)
+        verify(cooldown.extend(60000))
+        stoppedAt += 60000
+        cooldown.watch()
+        verify(!cooldown.running)
+        compare(expiredCount, 2)
+    }
+
+    // A count's last tick ends the wait there and then, not a tick later.
+    // A count capped at Qt's limit with 1 ms left after its tick runs on
+    // for that.
+    function test_aCountEndsAtItsLastTick() {
+        var cooldown = stoppedClockCooldown()
+        var start = stoppedAt
+        verify(cooldown.extend(60000))
+        stoppedAt = start + 60000
+        cooldown.triggered()
+        verify(!cooldown.running)
+        compare(expiredCount, 1)
+        verify(cooldown.extend(2147483648))
+        compare(cooldown.interval, 2147483647)
+        stoppedAt += 2147483647
+        cooldown.triggered()
+        verify(cooldown.running)
+        compare(cooldown.longestLeft(), 1)
+        tryCompare(cooldown, "running", false, 1000)
+        compare(expiredCount, 2)
+    }
+
+    // A capped count's tick up to 1 s off the wall clock keeps the deadline
+    // it was read with; further off, the deadline is read again on the
+    // clock as it is.
+    function test_aCappedCountsTickAllowsOneSecond() {
+        var cooldown = stoppedClockCooldown()
+        var start = stoppedAt
+        verify(cooldown.extend(30 * 86400000))
+        var deadline = cooldown.retryAt
+        cooldown.sampledAt -= cooldown.interval
+        stoppedAt = start + 1000
+        cooldown.triggered()
+        compare(cooldown.retryAt, deadline)
+        cooldown.sampledAt -= cooldown.interval
+        stoppedAt = start + 1001
+        cooldown.triggered()
+        compare(cooldown.retryAt, deadline + 1001)
+    }
+
+    // The watch looks after a thirtieth of the time left, to the nearest
+    // millisecond.
+    function test_theWatchIntervalIsAThirtiethOfTheTimeLeft() {
+        var cooldown = stoppedClockCooldown()
+        verify(cooldown.extend(60015))
+        compare(cooldown.wakeWatch.interval, 2001)
     }
 }
