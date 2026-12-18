@@ -2892,4 +2892,29 @@ TestCase {
         verify(!SeekMemory.takeClosedSeekMatch({rated: true, speed: "blitz"}, 1000 + 20001))
         SeekMemory.reset()
     }
+
+    // ... and opens at the moment the seek stopped: its stream's end and the
+    // pairing can be read in the same millisecond. A clock set back before
+    // that moment leaves the window's age unknown, so it closes.
+    function test_aClosedSeeksWindowOpensAtTheMomentItStopped() {
+        SeekMemory.reset()
+        var preferences = {rated: true, color: "random", speed: "blitz"}
+        SeekMemory.rememberClosedSeek(preferences, 1000)
+        verify(SeekMemory.takeClosedSeekMatch({rated: true, speed: "blitz"}, 1000))
+        SeekMemory.rememberClosedSeek(preferences, 1000)
+        verify(!SeekMemory.takeClosedSeekMatch({rated: true, speed: "blitz"}, 999))
+        verify(!SeekMemory.takeClosedSeekMatch({rated: true, speed: "blitz"}, 1000), "the set-back closed it")
+        SeekMemory.reset()
+    }
+
+    // A post holds New game back from the moment it is sent: only one sent
+    // later than now reads as a clock set back.
+    function test_aPostHoldsFromTheMomentItIsSent() {
+        SeekMemory.reset()
+        SeekMemory.rememberPostingSeek(1, 3, 10000)
+        verify(SeekMemory.hasPostingSeek(10000))
+        compare(SeekMemory.postingHoldRemainingMs(10000), 45000)
+        verify(!SeekMemory.hasPostingSeek(9999))
+        SeekMemory.reset()
+    }
 }

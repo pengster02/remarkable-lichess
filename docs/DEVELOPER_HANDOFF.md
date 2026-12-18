@@ -656,16 +656,59 @@ one step past an end that read undefined as zero, bits no step reads (a
 byte's ninth, codewords past capacity, the short block's placeholder),
 drawing that is redrawn, penalty terms that move every mask's score
 alike, and the version search's bounds (in byte mode the header and data
-are always 4 bits short of a whole byte). RequestCooldown against
+are always 4 bits short of a whole byte).
+
+Premove's 15 survivors ran beside the original on 6,000 generated
+positions (2,049 of them Chess960): every piece's targets, and
+`canPremove` and `castlingDestination` for every pair of squares; a
+control showed on 3,581. All 15 gave the original's answers. They need
+input the board never gives: a pawn step of 0, a piece letter outside
+pnbrqk, a rook on its king's file, and squares off the board (the target
+loops' extra row or file, which the bounds check turns away, and that
+check's own edges).
+
+SteadyClock's 5 survivors ran in node on 3,000 runs of 60 readings with
+set-backs, jumps and timer proofs, half without a reset as in the app; a
+control showed on all of them. All 5 give the original's gaps between
+readings, and every caller only subtracts one reading from another. A
+starting offset of 1 moves every reading by 1 ms, three differ only while
+the wall clock reads 0, and `<=` for `<` gives the same readings.
+EinkFlash's 2 change nothing either: its one caller (AppDialog) passes
+Theme's `overlayFlashMs`, 250, so the 1 ms floor never applies, and no
+other item stands above z 1000, so a flash at 1,000,000 or 1,000,001
+covers the same. LoginText against tst_login_screen.qml: 15 of 19
+caught. The 4 left need input the app never gives: a status of one
+letter (each is a sentence), a scope list of two (it is a constant four),
+and an empty text, which `>= 0` leaves empty anyway.
+
+SeekMemory's 17 survivors against tst_seek_screen.qml and tst_rematch.qml
+ran beside the original in node on 20,000 runs of 40 calls: closed
+seeks, lobby starts with other terms or fields missing, posts and their
+answers, joins with and without a clock, and refused posts, with times
+on each boundary and set back; both controls showed. 16 change a result,
+and the routing tests catch all 16 (the lobby-start rules, a join without
+a clock against a single seek, a closed seek's window, Home's note on a
+refused post). Two of them they catch only because their replies come
+in the same millisecond, so tst_seek_screen.qml now pins both: a closed
+seek's window opens at the moment it stopped, and a post holds from the
+moment it is sent. The one left, a 1 ms floor on the hold's time left,
+never applies: a post still holding has at least 1 ms left, and New game
+floors it itself.
+
+RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook. Two gaps got
 tests: a wait of no time starts nothing, and a count read again by its own
-tick after a set-back is not moved back at the next look. The rest change
-nothing: 1 ms boundaries, starting values, a count's `repeat` (its tick
+tick after a set-back is not moved back at the next look. The rest move an
+end by 1 ms at most, or change nothing: 1 ms boundaries, starting values
+(a wall clock near 0 would reach them), a count's `repeat` (its tick
 restarts or drops it), `seen` cleared in `slept` (the look that calls it
 sets it again), the check that a count was there when the watch saw a
 sleep (the watch runs only while one is), and the order of counts that end
-together.
+together (nothing outside the file reads which one is `primary`). These
+were judged by reading, not run beside the original: telling them apart
+needs Qt's timers to fire on a set millisecond, which a test cannot make
+them do.
 
 ChessDisplay against tst_chess_display.qml and the replay, judgment and
 History files left 141 of 405 changes. Tests added from them catch 120:
@@ -737,7 +780,9 @@ next press resets. The logic among it also ran beside the original:
   scrolling list takes the touch, and when the watch is hidden or
   disabled mid-stroke, so the cancel path never runs and both changes
   match the original. Each test run gets `MEMORY_MB` (3072) of address
-space, so a change that allocates without end stops there.
+space, so a change that allocates without end stops there, and
+`TIMEOUT_S` (180) per test file: tst_app_message_routing.qml takes
+about 290 s alone and more beside other runs, so give it 600.
 
 Newer Qt: the tablet's Qt is newer than Ubuntu's 6.4.2, so run the suite
 under a current release as well:

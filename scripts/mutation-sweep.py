@@ -12,16 +12,18 @@ Usage:  scripts/mutation-sweep.py TARGET TEST [TEST ...]
         TEST may be path@Case::test_a Case::test_b to run only those functions.
         JOBS=4 (parallel copies)  WORK=dir (default under ${TMPDIR:-/tmp})
         MEMORY_MB=3072 (address space per test run)
+        TIMEOUT_S=180 (per test file; tst_app_message_routing.qml needs 600)
 
 Example:
   scripts/mutation-sweep.py frontend/ui/HistoryFormat.qml \\
       frontend/tests/tst_history_format.qml frontend/tests/tst_game_history_screen.qml
 
 Text inside string literals and comments is left alone. Each changed copy
-gets 180 s per test file and MEMORY_MB of address space (a change that makes
+gets TIMEOUT_S per test file and MEMORY_MB of address space (a change that makes
 a loop allocate without end stops there instead of starving the machine); one
 that hangs, crashes or fails counts as caught.
-Exits non-zero if the unchanged file already fails its tests.
+Exits non-zero if the unchanged file already fails its tests, or runs out
+of time, naming the test file.
 """
 import os
 import re
@@ -37,6 +39,7 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 QMLTESTRUNNER = os.environ.get("QMLTESTRUNNER", "/usr/lib/qt6/bin/qmltestrunner")
 JOBS = int(os.environ.get("JOBS", "4"))
 MEMORY_BYTES = int(os.environ.get("MEMORY_MB", "3072")) * 1024 * 1024
+TIMEOUT_SECONDS = int(os.environ.get("TIMEOUT_S", "180"))
 
 OPERATORS = [
     (r"===", "!=="), (r"!==", "==="), (r"(?<![=!<>])==(?!=)", "!="),
@@ -103,17 +106,21 @@ def limit_memory():
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
 
 
-def run_tests(copy, tests, env):
+def run_tests(copy, tests, env, problems=None):
     for spec in tests:
         path, _, functions = spec.partition("@")
         try:
             result = subprocess.run([QMLTESTRUNNER, "-input", path, "-import", "frontend/ui",
                                      "-import", "frontend/tests/imports"] + functions.split(),
                                     cwd=copy, env=env, capture_output=True, text=True,
-                                    errors="replace", timeout=180, preexec_fn=limit_memory)
+                                    errors="replace", timeout=TIMEOUT_SECONDS, preexec_fn=limit_memory)
         except subprocess.TimeoutExpired:
+            if problems is not None:
+                problems.append(f"{path} ran past {TIMEOUT_SECONDS} s (raise TIMEOUT_S)")
             return False
         if result.returncode != 0 or "Totals: 0 passed" in result.stdout:
+            if problems is not None:
+                problems.append(f"{path} fails")
             return False
     return True
 
@@ -136,8 +143,9 @@ def main():
             for part in ("ui", "assets", "tests"):
                 shutil.copytree(os.path.join(REPO, "frontend", part), os.path.join(copy, "frontend", part))
             copies.append(copy)
-        if not run_tests(copies[0], tests, env):
-            sys.exit("the unchanged file fails its tests")
+        problems = []
+        if not run_tests(copies[0], tests, env, problems):
+            sys.exit("the unchanged file fails its tests: " + "; ".join(problems))
         candidates = mutants(lines)
         names = " ".join(os.path.basename(t.split("@")[0]) + (" (some)" if "@" in t else "") for t in tests)
         print(f"{target}: {len(candidates)} changes against {names}", flush=True)
