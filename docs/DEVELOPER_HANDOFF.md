@@ -831,6 +831,51 @@ nothing had changed when the line was said before the end, up to a second
 for a clock tick; it now waits only after the line it adds. Review itself
 draws no frame while idle.
 
+HomeScreen left 300 of 607 changes against tst_home_screen.qml and
+tst_home_layout.qml. The 182 routing tests that open Home (run alone with
+`path@Case::test …`) catch 140 more. Tests added from reading the rest:
+- where Home's clock next wakes (on the hour past a day, on the minute
+  below one; a clock that has run out never wakes it), and no wake with
+  clocks off or Home out of sight;
+- which reads start the invitation rereads: only one that leaves out an
+  invitation it listed before and that was never answered here. A lagging
+  read that lists an answered one again starts none, and one left out
+  while its answer is under way waits on that answer through later reads;
+- Home opened during a games wait restores what that read said of
+  Lichess's full list and owes the read. Because a wait queues its read, a
+  game that ends meanwhile stays off the list that read brings;
+- a full refresh asks for the backend's saved copy only before any list,
+  checks the connection again, and clears the last failure unless its card
+  stands over games it keeps. A games read asked for during another waits
+  for its answer;
+- only the row being answered shows the answer under way, and the status
+  line takes over once a read leaves that invitation out. A heading counts
+  a single entry, and counts nothing while its section stays only for an
+  answer;
+- the details-wait notice shows only for invitations missing details, a
+  failed seek reads "1 day", and the ratings card hides when empty. A
+  ratings failure with no ratings kept says nothing about last loaded
+  ratings, a single rating shows, and the columns span the card;
+- a start while the list is fresh waits for the read, and ratings are read
+  again after a rated finish (not an aborted one) and after a reconnect
+  with one game listed;
+- page rows keep each heading with its first entry, for invitations, sent
+  challenges and ratings, and an invitation's clock missing half of itself
+  reads "Real-time".
+That leaves 103, none of which changes what Home shows or sends for what
+the backend sends. They are:
+- 1 ms windows in the clock cadence, and defaults written before anything
+  reads them;
+- guards against a missing sender;
+- `> 1` on texts and ids that are never one character long, and
+  `retry_after_ms` edges (the backend sends one only when it is at least
+  1 ms);
+- the offscreen-invitation search: its heading always tops page one, cards
+  never hide while the list has entries, and the rest are exact-pixel
+  edges;
+- 1 px sizes, empty items a Column skips, and the buttons' compact look,
+  error styling, bold and colours.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps

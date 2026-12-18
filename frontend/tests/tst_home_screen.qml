@@ -2,6 +2,7 @@ import QtQuick 2.5
 import QtTest 1.2
 import "../ui"
 import "../ui/SteadyClock.js" as SteadyClock
+import "../ui/SeekMemory.js" as SeekMemory
 
 TestCase {
     id: testCase
@@ -434,6 +435,253 @@ TestCase {
         verify(findChild(home, "homeGamesRefreshDelay").running)
         findChild(home, "homeGamesRefreshDelay").stop()
         home.gamesRefreshQueued = false
+    }
+
+    function listRows(sectionName) {
+        return Array.prototype.filter.call(findChild(home, sectionName).children, function(row) {
+            return row.modelData && row.modelData.id
+        })
+    }
+
+    function invitationNamed(id) {
+        return {id: id, challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                increment_seconds: 3, board_supported: true}
+    }
+
+    // Only the row being answered shows the answer under way. Once a read
+    // leaves that invitation out, the status line says it instead.
+    function test_onlyTheRowBeingAnsweredShowsItsAnswer() {
+        home.handleMessage({type: "PendingChallenges",
+                            challenges: [invitationNamed("answer01"), invitationNamed("answer02")],
+                            outgoing: [invitationNamed("sent0001"), invitationNamed("sent0002")]})
+        var rows = listRows("homeChallengesSection")
+        var sent = listRows("homeSentChallengesSection")
+        compare(rows.length, 2)
+        compare(sent.length, 2)
+        function answers() {
+            return rows.map(function(row) { return [row.accepting, row.declining] })
+                .concat([sent.map(function(row) { return row.withdrawing })])
+        }
+        var status = findChild(home, "pendingInvitationStatus")
+        home.pendingInvitation = {challengeId: "answer01", action: "accept"}
+        compare(answers(), [[true, false], [false, false], [false, false]])
+        verify(!status.visible)
+        home.pendingInvitation = {challengeId: "answer02", action: "decline"}
+        compare(answers(), [[false, false], [false, true], [false, false]])
+        home.pendingInvitation = {challengeId: "sent0002", action: "withdraw"}
+        compare(answers(), [[false, false], [false, false], [false, true]])
+        home.pendingInvitation = {challengeId: "answer01", action: "accept"}
+        home.handleMessage({type: "PendingChallenges", challenges: [invitationNamed("answer02")]})
+        verify(status.visible)
+        compare(status.text, "Accepting challenge…")
+        home.pendingInvitation = null
+        home.readState.leftWhileAnsweringId = ""
+    }
+
+    // Each challenge heading counts its entries, one too. A section that
+    // stays only for an answer under way counts nothing.
+    function test_challengeHeadingsCountTheirEntries() {
+        var received = findChild(home, "homeChallengesSection")
+        var sent = findChild(home, "homeSentChallengesSection")
+        home.handleMessage({type: "PendingChallenges", challenges: [invitationNamed("count001")],
+                            outgoing: [invitationNamed("count002")]})
+        compare(received.children[0].count, "1")
+        compare(sent.children[0].count, "1")
+        home.pendingInvitation = {challengeId: "count001", action: "decline"}
+        home.handleMessage({type: "PendingChallenges", challenges: [], outgoing: []})
+        verify(received.visible)
+        compare(received.children[0].count, "")
+        home.pendingInvitation = {challengeId: "count002", action: "withdraw"}
+        verify(sent.visible)
+        compare(sent.children[0].count, "")
+        home.pendingInvitation = null
+        home.readState.leftWhileAnsweringId = ""
+    }
+
+    // The details wait is named only while an invitation lacks the details
+    // it holds back: one known unplayable on the board has them.
+    function test_theDetailsWaitShowsOnlyForInvitationsMissingDetails() {
+        var notice = findChild(home, "challengeDetailsCooldownNotice")
+        home.challengeDetailsCoolingDown = true
+        var unplayable = invitationNamed("unplay01")
+        unplayable.board_supported = false
+        home.handleMessage({type: "PendingChallenges", challenges: [unplayable, invitationNamed("playab01")]})
+        verify(!notice.visible)
+        var unknown = invitationNamed("nodetail")
+        delete unknown.board_supported
+        home.handleMessage({type: "PendingChallenges", challenges: [unplayable, unknown]})
+        verify(notice.visible)
+        home.challengeDetailsCoolingDown = false
+    }
+
+    function test_aFailedSeekNamesItsDaysPerMove() {
+        var notice = findChild(home, "failedSeekNotice")
+        SeekMemory.rememberFailedPost(1, "Too many seeks.")
+        home.handleMessage({type: "SeekFailed"})
+        verify(notice.visible)
+        compare(notice.title, "Seek not posted: 1 day per move")
+        SeekMemory.rememberFailedPost(14, "")
+        home.handleMessage({type: "SeekFailed"})
+        compare(notice.title, "Seek not posted: 14 days per move")
+        SeekMemory.forgetFailedPost()
+        home.handleMessage({type: "SeekFailed"})
+        verify(!notice.visible)
+    }
+
+    // The ratings card shows only what it has: nothing at all, a failure
+    // with no ratings kept, one rating, and columns that span the card.
+    function test_theRatingsCardShowsOnlyWhatItHas() {
+        var section = findChild(home, "homeRatingsSection")
+        var status = findChild(home, "homeRatingsStatus")
+        home.ratingsNotice = ""
+        verify(!section.visible)
+        home.ratingsNotice = "Lichess is limiting requests."
+        verify(section.visible)
+        compare(status.text, "Lichess is limiting requests.")
+        home.ratingsNotice = ""
+        home.ratings = [{speed: "blitz", rating: 1500}]
+        verify(section.visible)
+        verify(findChild(home, "homeRating_blitz").parent.parent.visible)
+        verify(!status.visible)
+        home.ratings = [{speed: "bullet", rating: 1400}, {speed: "blitz", rating: 1500},
+                        {speed: "rapid", rating: 1600}]
+        var cell = findChild(home, "homeRating_rapid").parent
+        var grid = cell.parent
+        verify(waitForItemPolished(grid))
+        compare(grid.columns, 3)
+        fuzzyCompare(cell.x + cell.width, grid.width, 0.5)
+        home.ratings = []
+    }
+
+    // A start Home's list does not hold yet waits for the read it queues
+    // when that list is fresh, to keep the list in Lichess's order.
+    function test_aStartWithAFreshListWaitsForTheRead() {
+        home.refresh()
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+            {game_id: "listed01", is_my_turn: true, speed: "correspondence"}
+        ]})
+        home.handleMessage({type: "GameStarted", game_id: "started1",
+                            home_game: {game_id: "started1", is_my_turn: true, speed: "blitz"}}, SteadyClock.now())
+        compare(home.ongoingGames.length, 1)
+        verify(home.gamesRefreshQueued)
+        findChild(home, "homeGamesRefreshDelay").stop()
+        home.gamesRefreshQueued = false
+    }
+
+    // Ratings are read again after a rated game ends, not an aborted one,
+    // and after a reconnect while a game is listed: one may have ended
+    // rated while the stream was down.
+    function test_ratingsAreReadAgainAfterARatedFinishOrAReconnect() {
+        home.handleMessage({type: "GameFinished", game_id: "abortrat", rated: true, aborted: true})
+        verify(!home.ratingsRefreshQueued)
+        home.handleMessage({type: "GameFinished", game_id: "ratedfin", rated: true})
+        verify(home.ratingsRefreshQueued)
+        home.ratingsRefreshQueued = false
+        home.refresh()
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+            {game_id: "listed01", is_my_turn: true, speed: "blitz"}
+        ]})
+        home.ratingsRefreshQueued = false
+        verify(!home.ratingsRetryOffered)
+        home.handleMessage({type: "AccountEventsResumed"})
+        verify(home.ratingsRefreshQueued)
+        home.ratingsRefreshQueued = false
+        home.readState.ratingsReadDue = false
+        findChild(home, "homeGamesRefreshDelay").stop()
+        home.gamesRefreshQueued = false
+    }
+
+    // Home pages each list entry by entry, its heading kept with the first
+    // entry, so a heading never ends a page alone.
+    function test_pageRowsKeepEachHeadingWithItsFirstEntry() {
+        home.handleMessage({type: "PendingChallenges",
+                            challenges: [invitationNamed("paged001"), invitationNamed("paged002")],
+                            outgoing: [invitationNamed("paged003"), invitationNamed("paged004")]})
+        home.ratings = [{speed: "blitz", rating: 1500}]
+        home.ratingsNotice = "Lichess is limiting requests."
+        var sections = ["homeChallengesSection", "homeSentChallengesSection"].map(function(name) {
+            return findChild(home, name)
+        })
+        var ratings = findChild(home, "homeRatingsSection")
+        verify(waitForItemPolished(ratings.parent))
+        sections.concat([ratings]).forEach(function(section) { verify(waitForItemPolished(section)) })
+        var rows = home.pageRows()
+        function startingAt(y) { return rows.filter(function(row) { return row.y === y }) }
+        ;["homeChallengesSection", "homeSentChallengesSection"].forEach(function(name, index) {
+            var section = sections[index]
+            var cards = listRows(name)
+            compare(cards.length, 2, name)
+            var head = startingAt(section.y)
+            compare(head.length, 1, name)
+            compare(head[0].height, cards[0].y + cards[0].height, name)
+            compare(startingAt(section.y + cards[0].y).length, 0, name)
+            var next = startingAt(section.y + cards[1].y)
+            compare(next.length, 1, name)
+            compare(next[0].height, cards[1].height, name)
+            compare(rows.indexOf(section), -1, name)
+        })
+        var status = findChild(home, "homeRatingsStatus")
+        compare(rows.indexOf(ratings), -1)
+        compare(startingAt(ratings.y)[0].height, status.y + status.height)
+        home.ratings = []
+        home.ratingsNotice = ""
+    }
+
+    function test_invitationTimeText_data() {
+        return [
+            {tag: "clock", challenge: {time_control: "clock", limit_seconds: 300, increment_seconds: 3},
+             text: "5+3"},
+            {tag: "clock without its limit", challenge: {time_control: "clock", increment_seconds: 3},
+             text: "Real-time"},
+            {tag: "clock without its increment", challenge: {time_control: "clock", limit_seconds: 300},
+             text: "Real-time"},
+            {tag: "no kind and half a clock", challenge: {increment_seconds: 3}, text: "Time control unavailable"},
+            {tag: "one day", challenge: {time_control: "correspondence", days_per_turn: 1}, text: "1 day per move"},
+            {tag: "no days", challenge: {time_control: "correspondence"}, text: "Correspondence"}
+        ]
+    }
+    function test_invitationTimeText(data) {
+        compare(home.invitationTimeText(data.challenge), data.text)
+    }
+
+    // A wait Lichess asks for owes the read it put off, so a game that ends
+    // meanwhile is kept off the list that read brings, though Lichess's
+    // list still lags with it.
+    function test_aGameThatEndsDuringAGamesWaitStaysOffTheList() {
+        var wait = findChild(home, "homeGamesCooldown")
+        home.refresh()
+        home.handleMessage({type: "HomeLoadFailed", request_id: home.homeRequestId, retry_after_ms: 60000,
+                            message: "Lichess is limiting requests."})
+        verify(wait.running)
+        verify(home.gamesRefreshQueued)
+        home.handleMessage({type: "GameFinished", game_id: "endedwt1"})
+        verify(home.finishedGameIds.indexOf("endedwt1") !== -1)
+        wait.retryAt = 0
+        home.readState.gamesHold.retryAt = 0
+        findChild(home, "homeGamesRefreshDelay").stop()
+        home.refreshGames(true)
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+            {game_id: "endedwt1", is_my_turn: true, speed: "blitz"}
+        ]})
+        compare(home.ongoingGames.length, 0)
+        findChild(home, "homeGamesRefreshDelay").stop()
+        home.gamesRefreshQueued = false
+        home.readState.gamesWait = null
+    }
+
+    // The note on a saved copy shows only over games it shows.
+    function test_aSavedCopyWithNoGamesShowsNoNoteOnIt() {
+        var note = findChild(home, "cachedHomeGamesStatus")
+        home.refresh()
+        home.handleMessage({type: "HomeGamesCached", request_id: home.homeRequestId,
+                            cached_games: {games: [], age_ms: 0}})
+        verify(home.displayingGamesCache)
+        verify(!note.visible)
+        home.handleMessage({type: "HomeGamesCached", request_id: home.homeRequestId, cached_games: {
+            games: [{game_id: "cached01", is_my_turn: true, speed: "blitz"}], age_ms: 0}})
+        verify(note.visible)
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: []})
+        verify(!home.displayingGamesCache)
     }
 
     // A retry with nothing cached keeps the failure's card through its read,
