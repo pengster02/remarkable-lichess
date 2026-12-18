@@ -527,6 +527,10 @@ TestCase {
              order: placed("newultra", 0)},
             {tag: "so does a 0+2 bullet clock", game: unmoved("newzero2", "bullet", 3),
              order: placed("newzero2", 0)},
+            // A ½+0 clock starts at 30 seconds, which is neither under nor
+            // over: not moved in, it goes before a moved game under 30.
+            {tag: "a half-minute clock is neither under nor over 30 seconds", game: unmoved("newhalf0", "bullet", 30),
+             order: placed("newhalf0", 0)},
             {tag: "two under 30 seconds, more time", game: moved("moved025", 25), order: placed("moved025", 1)},
             {tag: "two under 30 seconds, less time", game: moved("moved010", 10), order: placed("moved010", 0)},
             {tag: "a moved game over 30 seconds follows the unmoved ones", game: moved("moved100", 100),
@@ -615,6 +619,10 @@ TestCase {
             {tag: "an unmoved deadline just read", seconds: 259200, waitMs: 0, first: "newblitz",
              correspondence: true, unmoved: true},
             {tag: "an unmoved deadline read days ago", seconds: 259200, waitMs: 216000000, first: "listed01",
+             correspondence: true, unmoved: true},
+            // Two days read a day ago leave the new game's whole day: the
+            // listed one first at equal time.
+            {tag: "an unmoved deadline aged to the new one's", seconds: 172800, waitMs: 86400000, first: "listed01",
              correspondence: true, unmoved: true},
             // A cached list's age counts as well.
             {tag: "an unmoved deadline cached days ago", seconds: 259200, waitMs: 0, cachedAgeMs: 216000000,

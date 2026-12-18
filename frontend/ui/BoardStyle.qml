@@ -37,21 +37,6 @@ QtObject {
         {id: "chessnut", label: "Chessnut"}
     ]
 
-    function optionLabel(options, id) {
-        for (var i = 0; i < options.length; i++) {
-            if (options[i].id === id) return options[i].label
-        }
-        return options[0].label
-    }
-
-    function boardLabel() {
-        return boardStyle.optionLabel(boardStyle.boardOptions, boardStyle.boardTheme)
-    }
-
-    function pieceLabel() {
-        return boardStyle.optionLabel(boardStyle.pieceOptions, boardStyle.pieceSet)
-    }
-
     // Paper mode: L* 90.5 / 53, 3.2:1 apart. Dark mode: L* 87.5 / 51, 3.1:1.
     readonly property color lightSquare: {
         if (boardStyle.boardTheme === "blue")

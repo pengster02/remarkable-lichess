@@ -165,6 +165,18 @@ TestCase {
         })
     }
 
+    // The outline's hue stands apart from the board's: slate on brown and
+    // mono, bronze on blue and green.
+    function test_lastMoveOutlineHueContrastsWithThePalette() {
+        forEachPalette(function(label) {
+            var outline = style.lastMoveSquare
+            if (style.boardTheme === "brown" || style.boardTheme === "mono")
+                verify(outline.b > outline.r, label + " slate")
+            else
+                verify(outline.r > outline.b, label + " bronze")
+        })
+    }
+
     function test_marksUseDarkInkInBothModes() {
         // Every board stays light, so ink marks keep their contrast in dark mode.
         style.darkMode = true
