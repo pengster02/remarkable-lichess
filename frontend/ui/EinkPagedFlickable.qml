@@ -63,9 +63,6 @@ Item {
     readonly property real maximumContentY: keepRowsTogether
         ? Math.max(0, viewport.contentHeight - pageHeight)
         : (pagingNeeded ? lastPageOrigin : Math.max(0, contentHost.height - viewport.height))
-    readonly property real visibleFraction: viewport.contentHeight > 0
-        ? Math.min(1, pageViewport.height / viewport.contentHeight)
-        : 1
     readonly property real scrollProgress: maximumContentY > 0
         ? contentY / maximumContentY
         : 0
@@ -379,15 +376,24 @@ Item {
 
     // How much of a page starting at `origin` shows: up to the first block
     // that starts on the page but would be cut by its bottom edge. A block
-    // that started above the page (one split by strides) keeps showing.
+    // that started above the page (one split by strides) keeps showing, and
+    // so does a cut block with only blank space above it on the page: the
+    // plan gives that one overlapping strides from this page rather than a
+    // later page of its own, so hiding it here would hide its top on every page.
     function visibleHeightAt(origin) {
         var limit = origin + pageHeight
         var blocks = pager.pageBlocks
+        var contentBefore = false
         for (var i = 0; i < blocks.length; ++i) {
             var block = blocks[i]
-            if (block.top <= origin + positionTolerance) continue
+            if (block.bottom <= origin + positionTolerance) continue
+            if (block.top <= origin + positionTolerance) {
+                contentBefore = true
+                continue
+            }
             if (block.top >= limit - positionTolerance) break
-            if (block.bottom > limit + positionTolerance) return block.top - origin
+            if (block.bottom > limit + positionTolerance) return contentBefore ? block.top - origin : pageHeight
+            contentBefore = true
         }
         return pageHeight
     }

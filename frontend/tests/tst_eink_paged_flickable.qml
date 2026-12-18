@@ -202,16 +202,36 @@ TestCase {
     function test_chevronLabelsShowOnlyWhenTheyFit() {
         var wide = createTemporaryObject(widePager, testCase)
         verify(wide)
-        var cases = [{item: pager, labelled: false}, {item: wide, labelled: true}]
+        // Three pages: no « and », so Previous and Next have room to spare.
+        var roomy = createTemporaryObject(widePager, testCase, {contentHeight: 700})
+        verify(roomy)
+        // The new pagers make the next frame certain, and that frame lays
+        // out the whole window. Waiting again for each button asked for a
+        // second frame that nothing needs, and on a loaded machine it never
+        // came: the second wait ran out (2 in 60 runs, three at a time).
+        verify(waitForRendering(wide))
+        compare(roomy.pageCount, 3)
+        var cases = [{item: pager, labelled: false}, {item: wide, labelled: true}, {item: roomy, labelled: true}]
         for (var i = 0; i < cases.length; i++) {
             var up = findChild(cases[i].item, "pageUpButton")
             var down = findChild(cases[i].item, "pageDownButton")
-            verify(waitForRendering(up))
             compare(up.showsLabel, cases[i].labelled)
             compare(down.showsLabel, cases[i].labelled)
             verify(!up.contentItem.truncated)
             verify(!down.contentItem.truncated)
             verify(up.hasIcon && down.hasIcon)
+            // "‹ Previous" starts at its button's left padding and "Next ›"
+            // ends at its right one; a chevron alone sits centred.
+            var upIcon = findChild(up, "buttonIcon")
+            var downIcon = findChild(down, "buttonIcon")
+            if (cases[i].labelled) {
+                if (cases[i].item === roomy) verify(up.contentItem.width - up.contentItem.implicitWidth > 20)
+                compare(upIcon.x, 0)
+                compare(downIcon.x + downIcon.width, down.contentItem.width)
+            } else {
+                verify(Math.abs(upIcon.x + upIcon.width / 2 - up.contentItem.width / 2) <= 1)
+                verify(Math.abs(downIcon.x + downIcon.width / 2 - down.contentItem.width / 2) <= 1)
+            }
         }
     }
 
@@ -272,6 +292,7 @@ TestCase {
         blockPager.z = 0
         rowPager.pageStops = []
         rowPager.moveTo(0)
+        leafPager.pageStops = []
     }
 
     function test_pagesEndOnContentBoundaries() {
@@ -418,6 +439,11 @@ TestCase {
         blockPager.pageStops = [210]
         compare(blockPager.effectivePageStops[1], 210)
         compare(blockPager.visiblePageHeight, 420)
+        // A row past that start which page 1 already shows whole opens
+        // page 1, the first page that shows it.
+        blockPager.pageDown()
+        blockPager.showPageContaining(300, 50)
+        compare(blockPager.contentY, 0)
         blockPager.pageStops = []
     }
 
@@ -594,6 +620,235 @@ TestCase {
         pager.contentHeight = 920
         compare(pager.currentPage, 1)
         verify(pager.pageCount > 1)
+    }
+
+    // A pager as a screen opens it, before any page turn: blocks 0-200,
+    // 210-410, 420-570 and 580-780.
+    Component {
+        id: freshBlockPagerComponent
+        EinkPagedFlickable {
+            width: 600
+            height: 600
+            contentHeight: freshColumn.height
+
+            Column {
+                id: freshColumn
+                width: parent.width
+                spacing: 10
+                Rectangle { width: parent.width; height: 200 }
+                Rectangle { width: parent.width; height: 200 }
+                Rectangle { width: parent.width; height: 150 }
+                Rectangle { width: parent.width; height: 200 }
+            }
+        }
+    }
+
+    // The first page hides the block its bottom edge would cut from the
+    // start, not only after a page turn.
+    function test_aFreshPagerHidesTheBlockItsFirstPageWouldCut() {
+        var fresh = createTemporaryObject(freshBlockPagerComponent, testCase)
+        verify(fresh)
+        // The Column lays out on polish.
+        tryCompare(fresh, "contentHeight", 780)
+        compare(fresh.effectivePageStops, [0, 420])
+        compare(fresh.contentY, 0)
+        compare(fresh.freePosition, false)
+        compare(fresh.visiblePageHeight, 420)
+        compare(findChild(fresh, "pageClip").height, 420)
+    }
+
+    // Content at most a pixel taller than its room (a rounding remainder)
+    // fits without a page bar; any more pages.
+    function test_contentWithinAPixelOfItsRoomFits_data() {
+        return [
+            {tag: "half a pixel over", footer: false, extra: 0.5, paging: false},
+            {tag: "one pixel over", footer: false, extra: 1, paging: false},
+            {tag: "a pixel and a half over", footer: false, extra: 1.5, paging: true},
+            {tag: "beside a footer action, one pixel over", footer: true, extra: 1, paging: false},
+            {tag: "beside a footer action, a pixel and a half over", footer: true, extra: 1.5, paging: true}
+        ]
+    }
+
+    function test_contentWithinAPixelOfItsRoomFits(data) {
+        var target = data.footer ? footerPager : pager
+        var room = target.height - (data.footer ? theme.touchTarget + theme.spacingXs : 0)
+        target.contentHeight = room + data.extra
+        compare(target.pagingNeeded, data.paging)
+        compare(target.pageCount, data.paging ? 2 : 1)
+        compare(findChild(target, "pageDownButton").visible, data.paging)
+        footerPager.contentHeight = 300
+    }
+
+    Component {
+        id: darkHostComponent
+        Item {
+            property bool darkMode: true
+            property alias hosted: darkHostedPager
+            width: 600
+            height: 400
+            Item {
+                anchors.fill: parent
+                EinkPagedFlickable { id: darkHostedPager; anchors.fill: parent; contentHeight: 1200 }
+            }
+        }
+    }
+
+    // The pager takes the nearest ancestor's darkMode, and is light where
+    // no ancestor has one.
+    function test_darkModeComesFromTheNearestAncestorThatHasOne() {
+        compare(pager.darkMode, false)
+        compare(findChild(pager, "pageNumber").color, theme.text)
+        var host = createTemporaryObject(darkHostComponent, testCase)
+        verify(host)
+        compare(host.hosted.darkMode, true)
+        verify(findChild(host.hosted, "pageNumber").color !== theme.text)
+    }
+
+    // A supplied stop at the very end of the content starts no empty page.
+    function test_aStopAtTheContentEndAddsNoPage() {
+        var stops = logicalPager.pageStops
+        logicalPager.pageStops = [550, 275, logicalPager.contentHeight]
+        compare(logicalPager.effectivePageStops, [0, 275, 550])
+        logicalPager.pageStops = stops
+        compare(logicalPager.pageCount, 3)
+    }
+
+    // Blocks 0-200 and 210-400, a heading marked keepWithNext at 410-450,
+    // the row it heads at 460-660, and 670-770.
+    Component {
+        id: headingPagerComponent
+        EinkPagedFlickable {
+            width: 600
+            height: 600
+            contentHeight: headingColumn.height
+
+            Column {
+                id: headingColumn
+                width: parent.width
+                spacing: 10
+                Rectangle { width: parent.width; height: 200 }
+                Rectangle { width: parent.width; height: 190 }
+                Rectangle { property bool keepWithNext: true; width: parent.width; height: 40 }
+                Rectangle { width: parent.width; height: 200 }
+                Rectangle { width: parent.width; height: 100 }
+            }
+        }
+    }
+
+    // The heading fits page 1 but its row does not: page 2 starts at the
+    // heading, so no page shows the heading without its row.
+    function test_aHeadingStartsThePageOfTheRowItHeads() {
+        var headed = createTemporaryObject(headingPagerComponent, testCase)
+        verify(headed)
+        tryCompare(headed, "contentHeight", 770)
+        compare(headed.effectivePageStops, [0, 410])
+        compare(headed.visiblePageHeight, 410)
+    }
+
+    // Two cards of three 100 px rows (0-300 and 310-610), and a hidden row
+    // whose y (100, never laid out) would span both.
+    Component {
+        id: cardPagerComponent
+        EinkPagedFlickable {
+            width: 600
+            height: 600
+            contentHeight: cardColumn.height
+            property alias column: cardColumn
+
+            Column {
+                id: cardColumn
+                width: parent.width
+                spacing: 10
+                Repeater {
+                    model: 2
+                    Rectangle {
+                        width: cardColumn.width
+                        height: cardRows.height
+                        Column {
+                            id: cardRows
+                            width: parent.width
+                            Repeater {
+                                model: 3
+                                Rectangle { width: cardRows.width; height: 100 }
+                            }
+                        }
+                    }
+                }
+                Rectangle { objectName: "hiddenRow"; visible: false; y: 100; width: parent.width; height: 450 }
+            }
+        }
+    }
+
+    // A card that fits a page is one block even though it stacks rows: the
+    // second card starts page 2 at its edge instead of breaking between its
+    // rows. Hidden content takes no part in the plan.
+    function test_aCardThatFitsAPageStaysWhole() {
+        var cards = createTemporaryObject(cardPagerComponent, testCase)
+        verify(cards)
+        tryCompare(cards, "contentHeight", 610)
+        compare(findChild(cards, "hiddenRow").y, 100)
+        compare(cards.effectivePageStops, [0, 310])
+        compare(cards.visiblePageHeight, 310)
+        compare(cards.rowPageStops(cards.column.children, true), [310])
+    }
+
+    // keepRowsTogether's row starts: an oversized first row breaks inside
+    // at full page heights; a hidden row or one with no height starts no page.
+    function test_keptRowStopsFromTheFirstRowPastHiddenAndEmptyRows() {
+        compare(keptPager.pageHeight, 492)
+        compare(keptPager.rowPageStops([{visible: true, y: 0, height: 700},
+                                        {visible: true, y: 700, height: 100}]), [492])
+        compare(keptPager.rowPageStops([{visible: true, y: 0, height: 300},
+                                        {visible: false, y: 100, height: 450},
+                                        {visible: true, y: 600, height: 0},
+                                        {visible: true, y: 610, height: 100}]), [610])
+    }
+
+    // A section start in the spacing above a block taller than a page: the
+    // block gets overlapping strides from that start, not a second page
+    // that begins 5 px lower, and that page shows the block's top. Hiding
+    // it there as a cut block left the page 5 px of blank, and no page ever
+    // showed the block's first 463 px.
+    function test_aStopAboveATallBlockStridesFromTheStop() {
+        leafPager.pageStops = [105]
+        var step = leafPager.pageStep
+        compare(leafPager.effectivePageStops, [0, 105, 105 + step, 105 + step * 2])
+        leafPager.moveTo(105)
+        compare(leafPager.visiblePageHeight, leafPager.pageHeight)
+        leafPager.firstPage()
+        compare(leafPager.visiblePageHeight, 110)
+        var covered = 0
+        for (var guard = 0; guard < 10; ++guard) {
+            verify(leafPager.contentY <= covered + 0.5, "Next skipped " + covered + "-" + leafPager.contentY)
+            covered = Math.max(covered, leafPager.contentY + leafPager.visiblePageHeight)
+            if (leafPager.currentPage >= leafPager.pageCount) break
+            leafPager.pageDown()
+        }
+        verify(covered >= leafColumn.height - 0.5)
+        leafPager.pageStops = []
+        leafPager.firstPage()
+        compare(leafPager.effectivePageStops[1], 110)
+    }
+
+    Component {
+        id: singleLeafPagerComponent
+        EinkPagedFlickable {
+            width: 600
+            height: 600
+            contentHeight: singleLeaf.height
+            Rectangle { id: singleLeaf; width: parent.width; height: 1100 }
+        }
+    }
+
+    // Content that is one tall block (a dialog's long message) pages by
+    // overlapping strides to its end, as a tall block among others does.
+    function test_aSingleTallBlockPagesByStrides() {
+        var single = createTemporaryObject(singleLeafPagerComponent, testCase)
+        verify(single)
+        compare(single.contentHeight, 1100)
+        var step = single.pageStep
+        compare(single.effectivePageStops, [0, step, step * 2])
+        compare(single.pageBoundaries, [true, false, false])
     }
 
     // --- Swipes (gap 8) ---
@@ -803,6 +1058,64 @@ TestCase {
         swipe(150, 150, 450, 150)
         compare(swiped.currentPage, 1)
         if (data.name === "exemptBoardInput") verify(swiped.boardPresses >= 1)
+    }
+
+    // Three 100 px rows in a 400 px pager: no pages.
+    Component {
+        id: pagelessSwipeComponent
+        EinkPagedFlickable {
+            id: pagelessTarget
+            width: 600
+            height: 400
+            z: 10
+            contentHeight: pagelessRows.height
+            property int rowClicks: 0
+
+            Column {
+                id: pagelessRows
+                width: parent.width
+                Repeater {
+                    model: 3
+                    ListRow {
+                        required property int index
+                        objectName: "pagelessRow-" + index
+                        minimumHeight: 100
+                        title: "Row " + index
+                        onClicked: pagelessTarget.rowClicks++
+                    }
+                }
+            }
+        }
+    }
+
+    // A pager with no pages takes no swipe: the row under the finger keeps
+    // the press, and released on that row it is the row's tap, as a swipe
+    // from an edge band is on a pager with pages.
+    function test_aPagerWithoutPagesLeavesSwipesToItsRows() {
+        var pageless = createTemporaryObject(pagelessSwipeComponent, testCase)
+        verify(pageless)
+        verify(waitForRendering(pageless))
+        verify(!pageless.pagingNeeded)
+        swipe(450, 150, 150, 150)
+        compare(pageless.rowClicks, 1)
+        compare(pageless.contentY, 0)
+    }
+
+    // KOReader's footer: frameless chevrons around a bold page count, so the
+    // bar does not repeat the weight of the page's own outlined actions.
+    function test_pageControlsAreQuietChevronsAroundABoldCount() {
+        var wide = createTemporaryObject(widePager, testCase)
+        verify(wide)
+        compare(wide.pageCount, 5)
+        var names = ["pageFirstButton", "pageUpButton", "pageDownButton", "pageLastButton"]
+        for (var i = 0; i < names.length; i++) {
+            var button = findChild(wide, names[i])
+            verify(button.visible, names[i])
+            compare(button.background.border.width, 0)
+            compare(button.background.color, Qt.rgba(0, 0, 0, 0))
+            compare(button.font.bold, false)
+        }
+        compare(findChild(wide, "pageNumber").font.bold, true)
     }
 
     // «/» join the bar only beyond four pages, as 96 px icon targets

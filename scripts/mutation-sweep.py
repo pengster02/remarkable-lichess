@@ -21,7 +21,8 @@ Example:
 Text inside string literals and comments is left alone. Each changed copy
 gets TIMEOUT_S per test file and MEMORY_MB of address space (a change that makes
 a loop allocate without end stops there instead of starving the machine); one
-that hangs, crashes or fails counts as caught.
+that hangs, crashes, fails or prints what scripts/qml-tests.sh fails on (a
+script error, a binding loop) counts as caught.
 Exits non-zero if the unchanged file already fails its tests, or runs out
 of time, naming the test file.
 """
@@ -40,6 +41,9 @@ QMLTESTRUNNER = os.environ.get("QMLTESTRUNNER", "/usr/lib/qt6/bin/qmltestrunner"
 JOBS = int(os.environ.get("JOBS", "4"))
 MEMORY_BYTES = int(os.environ.get("MEMORY_MB", "3072")) * 1024 * 1024
 TIMEOUT_SECONDS = int(os.environ.get("TIMEOUT_S", "180"))
+# The same messages scripts/qml-tests.sh fails a run on.
+SCRIPT_PROBLEM = re.compile(r"ReferenceError|TypeError|SyntaxError|RangeError|[Bb]inding loop|"
+                            r"Unable to assign|Cannot assign|is not a function|Cannot read propert")
 
 OPERATORS = [
     (r"===", "!=="), (r"!==", "==="), (r"(?<![=!<>])==(?!=)", "!="),
@@ -121,6 +125,12 @@ def run_tests(copy, tests, env, problems=None):
         if result.returncode != 0 or "Totals: 0 passed" in result.stdout:
             if problems is not None:
                 problems.append(f"{path} fails")
+            return False
+        # What scripts/qml-tests.sh also fails on: a change that only makes a
+        # handler throw would otherwise read as unnoticed.
+        if SCRIPT_PROBLEM.search(result.stdout + result.stderr):
+            if problems is not None:
+                problems.append(f"{path} prints a script error or binding loop")
             return False
     return True
 

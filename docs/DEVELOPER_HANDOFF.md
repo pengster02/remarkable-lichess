@@ -607,7 +607,10 @@ scripts/mutation-sweep.py frontend/ui/Premove.js frontend/tests/tst_premove.qml
 
 It makes one small change at a time (a comparison flipped or loosened, `&&`
 and `||` swapped, a number moved by one), runs the named test files on each
-copy, and lists the changes no test noticed. Read each survivor before acting:
+copy, and lists the changes no test noticed. A copy that prints what
+`scripts/qml-tests.sh` fails on (a script error, a binding loop) counts as
+noticed, as it would in the suite; before that, a change whose only effect
+was a handler throwing read as a survivor. Read each survivor before acting:
 many change nothing (a branch no input reaches, a check repeated elsewhere, a
 shortcut that only saves time); the rest are gaps. A sweep of the helper
 scripts and HistoryFormat added tests for:
@@ -761,6 +764,54 @@ titles, ratings of 0 or 1, ranks 0 and 9, zero columns, a last row of
 one tile (New game's grids have none), font guards that real metrics
 never trip, strokes and centring under a pixel, and the buttons'
 compact look.
+
+EinkPagedFlickable left 175 of 337 changes against its own tests and
+tst_components.qml. The screens that page (Home, History, Settings, Review,
+New game, the variation dialog, swipes) catch 17 more. Reading the rest
+turned up one defect: a page that starts in the spacing above a block
+taller than a page hid that block as cut. The plan gives such a block
+overlapping strides from that page, not a later page of its own, so the
+page showed a few pixels of blank, and no page showed the block's top.
+`visibleHeightAt()` now hides a cut block only when content comes before it
+on the page, the rule the plan already used. No screen settles on such a
+page today: their page starts are row tops, which are block tops. A
+logging run of the suite met it once, mid-turn, in New game's pager.
+`visibleFraction` had no reader and is gone. Tests added:
+- a pager as it opens hides the block its first page would cut;
+- content up to a pixel taller than its room (a rounding remainder) gets
+  no page bar, beside a footer action too;
+- `darkMode` from the nearest ancestor that has one, light otherwise;
+- a supplied stop at the content's end adds no empty page;
+- a `keepWithNext` heading starts the page of the row it heads;
+- a card that fits a page stays whole though it stacks rows, and hidden
+  content (with a stale y) takes no part in the plan or in row stops;
+- keepRowsTogether's row stops from an oversized first row, past hidden
+  and empty rows;
+- a stop above a tall block strides from the stop, its page shows the
+  block, and every part of the content shows on some page;
+- one tall block alone pages by strides;
+- an earlier page that already shows a row is the one turned to;
+- a pager without pages leaves a swipe to the row under it;
+- "‹ Previous" and "Next ›" sit at their buttons' outer edges, a chevron
+  alone sits centred, and the bar's buttons are frameless around a bold
+  count.
+A sweep of the fixed file against its own tests and tst_components.qml now
+catches 197 of 337 and leaves 140. What is left changes nothing a screen
+does: comparisons that differ only at exactly a pixel's hundredth, the
+stride path (only content with no blocks takes it, and every pager holds
+a Column), the `pageBoundaries` flags (read by tests only), keepRowsTogether's
+walk back (its previous page always ends at the next row start), the
+return values of `reveal()` and `finishSwipe()` (no caller reads them),
+guards against heights under a pixel and nesting deeper than six, a
+vertical drag released on the row it began on, and the bar's layout
+numbers and compact look.
+
+A test in the same file, `test_chevronLabelsShowOnlyWhenTheyFit`, waited
+for a frame per button, and the second wait asked for a frame that nothing
+needed. Run three at a time on a loaded machine it timed out 2 times in 60
+(12 in 60 once the new tests ran before it). It now waits once, right
+after creating the pagers, when a frame is certain; 60 of 60 pass under
+the same load.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
