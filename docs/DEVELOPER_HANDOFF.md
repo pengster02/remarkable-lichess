@@ -682,8 +682,12 @@ e8. No screen shows such a jump, since the board and Review step one ply.
 `castleSquares` now asks for the castle squares. A geometric check in
 python-chess agrees with it on all 506 castles over the played and
 shifted pairs, and single moves mark the same squares as before. A sweep
-of `moveEndpoints` and `castleSquares` after the change made 75 changes;
-the tests catch 69, and the 6 left are the castle checks above.
+of `moveEndpoints` and `castleSquares` after the change made 75 changes,
+and the tests catch 70. The 5 left ran beside the code on those pairs and
+on every first-rank arrangement of a king and two rooks against every
+later one (455,224 pairs), with no other result; they are the castle
+checks above. A sixth had read as harmless but showed on that run (a
+castle and a captured knight read at once), and is tested now.
 
 The same pass swept MoveRequestGate, ClockStepper, ClockTickTimer,
 ScreenRefresh, PostedSeeksNotice and RefreshSwipe. It found five gaps,

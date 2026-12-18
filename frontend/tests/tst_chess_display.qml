@@ -169,7 +169,8 @@ TestCase {
             {tag: "plies at once, a knight moved and a rook round a king that stayed", before: "4k3/8/8/8/8/8/8/1N4KR w - - 0 1", after: "4k3/8/8/8/8/2N5/8/5RK1 w - - 0 3", chess960: false, squares: []},
             {tag: "plies at once, a rook round its king past f", before: "4k3/8/8/8/8/8/8/6KR w - - 0 1", after: "4k3/8/8/8/8/8/8/4R1K1 w - - 0 3", chess960: true, squares: ["h1", "e1"]},
             {tag: "plies at once, the rook onto f and the king off its rank on g", before: "4k3/8/8/8/8/8/8/4K2R w - - 0 1", after: "4k3/8/8/8/8/8/6K1/5R2 w - - 0 3", chess960: false, squares: []},
-            {tag: "plies at once, the king onto g past its rook and the other rook taken", before: "4k3/8/8/8/8/8/8/4KR1R w - - 0 1", after: "4k3/8/8/8/8/8/8/5RK1 w - - 0 3", chess960: false, squares: []}
+            {tag: "plies at once, the king onto g past its rook and the other rook taken", before: "4k3/8/8/8/8/8/8/4KR1R w - - 0 1", after: "4k3/8/8/8/8/8/8/5RK1 w - - 0 3", chess960: false, squares: []},
+            {tag: "plies at once, castled and a knight taken", before: "4k3/8/8/8/8/8/8/1N2K2R w - - 0 1", after: "4k3/8/8/8/8/8/8/5RK1 w - - 0 3", chess960: false, squares: []}
         ]
     }
 
