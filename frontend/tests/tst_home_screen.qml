@@ -300,6 +300,47 @@ TestCase {
         verify(sweep.running)
     }
 
+    // Which reads start the few minutes of rereads: only one that leaves out
+    // an invitation it listed before, never answered here.
+    function test_onlyAnUnansweredInvitationLeavingStartsRereads() {
+        var linger = home.readState.challengeSweepLinger
+        var blitz = {id: "listed01", challenger: "Quick Owl", time_control: "clock", limit_seconds: 300,
+                     increment_seconds: 3, board_supported: true}
+        home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
+        // A read that lists it again starts none.
+        home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
+        verify(!linger.running)
+        // Once answered here it never comes back: a read lagging behind the
+        // answer that lists it again, and the next that leaves it out,
+        // start none.
+        home.handleMessage({type: "ChallengeDeclined", challenge_id: "listed01"})
+        home.handleMessage({type: "PendingChallenges", challenges: [blitz]})
+        home.handleMessage({type: "PendingChallenges", challenges: []})
+        verify(!linger.running)
+        // One a read leaves out while its answer is under way waits on that
+        // answer, through further reads that leave it out too.
+        var waiting = Object.assign({}, blitz, {id: "waiting1"})
+        home.handleMessage({type: "PendingChallenges", challenges: [waiting]})
+        home.pendingInvitation = {challengeId: "waiting1", action: "accept"}
+        home.handleMessage({type: "PendingChallenges", challenges: []})
+        compare(home.readState.leftWhileAnsweringId, "waiting1")
+        home.handleMessage({type: "PendingChallenges", challenges: []})
+        compare(home.readState.leftWhileAnsweringId, "waiting1")
+        verify(!linger.running)
+        home.pendingInvitation = null
+        home.readState.leftWhileAnsweringId = ""
+        // One left unanswered starts them, and says nothing of another whose
+        // answer is under way.
+        var unanswered = Object.assign({}, blitz, {id: "unanswd1"})
+        var stillListed = Object.assign({}, blitz, {id: "waiting2"})
+        home.handleMessage({type: "PendingChallenges", challenges: [stillListed, unanswered]})
+        home.pendingInvitation = {challengeId: "waiting2", action: "decline"}
+        home.handleMessage({type: "PendingChallenges", challenges: [stillListed]})
+        verify(linger.running)
+        compare(home.readState.leftWhileAnsweringId, "")
+        home.pendingInvitation = null
+    }
+
     // A retry with nothing cached keeps the failure's card through its read,
     // so the rows do not jump up and back down while it runs.
     function test_aRetryKeepsItsCardUntilTheListAnswers_data() {
@@ -702,7 +743,13 @@ TestCase {
 
         home.liveClockEnabled = false
         compare(home.realtimeClockMs("running"), 151000)
+        // With clocks off, or Home out of sight, nothing wakes Home.
+        verify(!findChild(home, "homeClockTimer").running)
         home.liveClockEnabled = true
+        verify(findChild(home, "homeClockTimer").running)
+        home.visible = false
+        verify(!findChild(home, "homeClockTimer").running)
+        home.visible = true
 
         home.refreshGames(true)
         home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
