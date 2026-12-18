@@ -306,6 +306,11 @@ TestCase {
                 truncated: false, resultWrapped: false, ratingLine: "name", dateLine: "name"},
             {tag: "longest Lichess username", viewport: 954, name: "a_very_long_username", result: "win",
                 truncated: false, resultWrapped: false, ratingLine: "name", dateLine: "meta"},
+            // A meta line with no room left for the date gives it a second
+            // heading line, under the name and its rating.
+            {tag: "longest Lichess username, full meta line", viewport: 954, name: "a_very_long_username",
+                result: "win", truncated: false, resultWrapped: false, ratingLine: "name", dateLine: "second",
+                fields: {your_color: "black", speed: "correspondence", days_per_turn: 14, variant: "kingOfTheHill"}},
             {tag: "name wider than its rating's room", viewport: 954, name: "a_very_long_username_indeed",
                 result: "win", truncated: false, resultWrapped: false, ratingLine: "second", dateLine: "second"},
             {tag: "long name", viewport: 954, name: "WWWWWWWWWWWWWWWWWWWW", result: "win",
@@ -319,9 +324,9 @@ TestCase {
     function test_historyHeadingFitsItsCard(data) {
         width = data.viewport
         tryCompare(history, "width", data.viewport)
-        var row = showGame({opponent_name: data.name, opponent_rating: 2345, result: data.result,
-                            rating_diff: 0, your_analysis: null,
-                            created_at_ms: history.referenceTimeMs - 3 * 86400000})
+        var row = showGame(Object.assign({opponent_name: data.name, opponent_rating: 2345, result: data.result,
+                                          rating_diff: 0, your_analysis: null,
+                                          created_at_ms: history.referenceTimeMs - 3 * 86400000}, data.fields || {}))
         var name = findChild(row, "historyOpponentName")
         var rating = findChild(row, "historyOpponentRating")
         var date = findChild(row, "historyGameDate")
@@ -365,11 +370,15 @@ TestCase {
             compare(meta.lineCount, 1)
         } else {
             verify(top(date) >= secondLine - 1)
-            fuzzyCompare(baseline(date), baseline(rating), 1)
-            verify(right(rating) <= left(date))
+            if (data.ratingLine === "second") {
+                fuzzyCompare(baseline(date), baseline(rating), 1)
+                verify(right(rating) <= left(date))
+            }
             // The second heading line sits above the meta line.
             verify(top(meta) >= Math.max(top(date) + date.height, top(rating) + rating.height) - 1)
         }
+        // The heading takes a second line only for what moved to it.
+        compare(heading.height > name.height + 1, data.ratingLine === "second" || data.dateLine === "second")
         // Nothing leaves the row's text column.
         for (var item of [name, rating, date, meta])
             verify(right(item) <= right(heading) + 0.5, item.objectName + " overflows the row")
@@ -885,6 +894,46 @@ TestCase {
         history.openingReview = true
         verify(!findChild(rows[0], "historyRowFrame").visible)
         verify(!findChild(rows[1], "historyRowFrame").visible)
+    }
+
+    // Both choices show only on a game whose Review fell back to its PGN
+    // and that can still be reviewed and exported. Neither runs while a
+    // Review opens, and Retry also waits out an export wait.
+    function test_reviewFailureActionsShowAndWaitWhenTheyShould() {
+        history.openPgnExport = function() {}
+        var row = showGame({})
+        verify(!findChild(row, "historyRetryReview").visible)
+        row = showGame({pgn_fallback: true, review_supported: false})
+        verify(!findChild(row, "historyRetryReview").visible)
+        row = showGame({pgn_fallback: true})
+        var retry = findChild(row, "historyRetryReview")
+        var exportButton = findChild(row, "historyFallbackExportPgn")
+        verify(retry.visible && retry.enabled && exportButton.enabled)
+        history.gameExportCoolingDown = true
+        verify(!retry.enabled)
+        verify(exportButton.enabled)
+        history.gameExportCoolingDown = false
+        history.openingReview = true
+        verify(!retry.enabled)
+        verify(!exportButton.enabled)
+        history.openingReview = false
+    }
+
+    // A win, a loss and a draw each mark the card in their own colour, and
+    // a rating gained, lost or kept reads in the same three.
+    function test_resultsAndRatingChangesKeepTheirColours_data() {
+        return [
+            {tag: "win", result: "win", diff: 8, resultColor: "#256b2a", diffColor: "#256b2a"},
+            {tag: "loss", result: "loss", diff: -8, resultColor: "#a03030", diffColor: "#a03030"},
+            {tag: "draw", result: "draw", diff: 0, resultColor: "#4a453b", diffColor: "#4a453b"},
+            {tag: "one point", result: "win", diff: 1, resultColor: "#256b2a", diffColor: "#256b2a"},
+            {tag: "one point lost", result: "loss", diff: -1, resultColor: "#a03030", diffColor: "#a03030"}
+        ]
+    }
+    function test_resultsAndRatingChangesKeepTheirColours(data) {
+        var row = showGame({result: data.result, rating_diff: data.diff})
+        compare(String(findChild(row, "historyResultMarker").color), data.resultColor)
+        compare(String(findChild(row, "historyRatingChange").color), data.diffColor)
     }
 
     function test_reviewFailureActionsShareTheRowWidth() {
