@@ -626,10 +626,27 @@ scripts and HistoryFormat added tests for:
   below their parent, wrappers with no size, clipped items);
 - an overlay flash with no host or no area.
 
-What still survives there is of the first kind: QR penalty terms that
-move every mask's score alike, item-kind checks that only real Qt items
-reach (a text field has both properties, a button all three), and
-boundaries no input can hit. RequestCooldown against
+What still survives there is of the first kind: item-kind checks that
+only real Qt items reach (a text field has both properties, a button all
+three), and boundaries no input can hit. The QR encoder's 61 survivors
+(of 785) ran beside the original against qrcodegen on 2,732 texts: random
+ASCII, URL-like and UTF-8 ones from 0 to 1,500 bytes, and the longest
+text of every version 1-40 at every level, automatic and forced masks;
+both controls showed. 13 changed a symbol there, and a fourteenth on
+4,000 more texts of 0-40 bytes; tests catch all 14 now:
+- eleven penalty details (run and finder-like rules, the balance step and
+  its weight, ties going to the lowest mask) that pick another mask on
+  some texts (five more reference symbols);
+- the alignment spacing at version 32 (every version's centres, which
+  match ISO/IEC 18004 Annex E);
+- the UTF-8 lead byte in planes 4-16 (every length boundary);
+- version 0 for texts under 7 bytes, which throws.
+The 47 left gave the original's symbol on all 6,732 texts. They are loops
+one step past an end that read undefined as zero, bits no step reads (a
+byte's ninth, codewords past capacity, the short block's placeholder),
+drawing that is redrawn, penalty terms that move every mask's score
+alike, and the version search's bounds (in byte mode the header and data
+are always 4 bits short of a whole byte). RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook. Two gaps got
 tests: a wait of no time starts nothing, and a count read again by its own

@@ -69,6 +69,32 @@ TestCase {
         }
     }
 
+    // Texts where a detail of the penalty rules decides the mask: each run and
+    // finder-like rule, the balance step and its weight, and ties (the lowest
+    // mask wins). "73" and "8" are also shorter than any text above (7 bytes).
+    function test_theMaskChoiceWhereThePenaltyDetailsDecide() {
+        for (var i = 0; i < Reference.maskChoices.length; ++i) {
+            var expected = Reference.maskChoices[i]
+            var label = expected.level + " " + JSON.stringify(expected.text)
+            compareSymbol(QrEncode.encode(expected.text, expected.level), expected, label)
+        }
+    }
+
+    // Every version's alignment centres, including those (version 32) that
+    // a rounding slip in the spacing formula would move.
+    function test_alignmentPositionsMatchTheReference() {
+        for (var version = 1; version <= 40; ++version) {
+            compare(QrEncode.alignmentPositions(version, version * 4 + 17),
+                    Reference.alignmentPositions[version], "version " + version)
+        }
+    }
+
+    // Each UTF-8 length boundary, and code points in planes 4-16 where the
+    // lead byte's bits above 0xf0 are not zero.
+    function test_utf8AtEveryLengthAndPlane() {
+        compare(QrEncode.utf8Bytes(Reference.utf8Boundaries.text), Reference.utf8Boundaries.bytes)
+    }
+
     function test_rowsAreSquareStringsOfModules() {
         var matrix = QrEncode.encode("https://lichess.org")
         compare(matrix.rows.length, matrix.size)
