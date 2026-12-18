@@ -162,6 +162,7 @@ Rectangle {
     // the list, and a queue of every event repeats reads for the same snapshot.
     Timer {
         id: gameRefreshDelay
+        objectName: "homeGamesRefreshDelay"
         interval: 250
         onTriggered: homeScreen.refreshGames(true)
     }

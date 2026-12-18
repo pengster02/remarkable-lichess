@@ -341,6 +341,101 @@ TestCase {
         home.pendingInvitation = null
     }
 
+    // Home opened again during a games wait shows what that read said of
+    // Lichess's full list, and owes the read once the wait ends.
+    function test_homeOpenedDuringAGamesWaitRestoresWhatItSaid_data() {
+        return [
+            {tag: "some left out, none on your move", more: true, unlisted: 0},
+            {tag: "one on your move left out", more: true, unlisted: 1},
+            {tag: "all listed", more: false, unlisted: 0}
+        ]
+    }
+    function test_homeOpenedDuringAGamesWaitRestoresWhatItSaid(data) {
+        var state = home.readState
+        var wait = findChild(home, "homeGamesCooldown")
+        state.gamesWait = {message: "Lichess is limiting requests.", games: [], clocks: {}, finished: [],
+                           moreOnLichess: data.more, unlistedMyTurn: data.unlisted}
+        state.gamesHold.extend(60000)
+        home.moreGamesOnLichess = !data.more
+        home.unlistedMyTurn = 2
+        home.gamesRefreshQueued = false
+        home.restoreReadWaits()
+        compare(home.moreGamesOnLichess, data.more)
+        compare(home.unlistedMyTurn, data.unlisted)
+        compare(home.loadError, "Lichess is limiting requests.")
+        verify(wait.running)
+        verify(home.gamesRefreshQueued)
+        wait.retryAt = 0
+        state.gamesHold.retryAt = 0
+        state.gamesWait = null
+        home.gamesRefreshQueued = false
+        home.moreGamesOnLichess = false
+        home.unlistedMyTurn = 0
+    }
+
+    // A full refresh asks for the backend's saved copy only while Home has
+    // never had a list. It checks the connection again and clears the last
+    // failure, unless that failure's card stands over games it keeps: the
+    // list last loaded, or the one a games wait saved.
+    function test_aFullRefreshStartsOverUnlessAFailureKeepsGames() {
+        function lastRead() {
+            var reads = sentMessages.filter(function(message) { return message.type === "RequestHome" })
+            return reads[reads.length - 1]
+        }
+        function refreshAll() {
+            home.ratingsLoadPending = false
+            home.refresh()
+            verify(!lastRead().games_only)
+        }
+        refreshAll()
+        compare(lastRead().replay_cached, true)
+        home.handleMessage({type: "ConnectivityState", online: true, wifi_connected: true, message: ""})
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: []})
+        verify(home.connectivityKnown)
+        // An empty list is a list: the next refresh reads Lichess.
+        refreshAll()
+        verify(!lastRead().replay_cached)
+        verify(!home.connectivityKnown)
+        verify(!home.loadedOnce)
+        home.handleMessage({type: "HomeLoadFailed", request_id: home.homeRequestId, message: "Couldn't load."})
+        refreshAll()
+        compare(home.loadError, "")
+
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+            {game_id: "kept0001", is_my_turn: true, speed: "blitz"}
+        ]})
+        refreshAll()
+        home.handleMessage({type: "HomeLoadFailed", request_id: home.homeRequestId, message: "Couldn't load."})
+        verify(home.showingLastLoadedGames)
+        refreshAll()
+        compare(home.loadError, "Couldn't load.")
+
+        home.ongoingGames = []
+        home.loadedOnce = true
+        home.loadError = "Lichess is limiting requests."
+        home.readState.gamesWait = {message: home.loadError, games: [], clocks: {}, finished: []}
+        refreshAll()
+        compare(home.loadError, "Lichess is limiting requests.")
+        verify(home.loadedOnce)
+        home.readState.gamesWait = null
+    }
+
+    // Asked for while a read runs, a games read waits for that one's answer
+    // rather than starting another over it.
+    function test_aReadQueuedDuringAReadWaitsForItsAnswer() {
+        home.refresh()
+        verify(home.gamesLoadPending)
+        home.queueGamesRefresh()
+        verify(home.gamesRefreshQueued)
+        verify(!findChild(home, "homeGamesRefreshDelay").running)
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: []})
+        verify(!home.gamesLoadPending)
+        home.queueGamesRefresh()
+        verify(findChild(home, "homeGamesRefreshDelay").running)
+        findChild(home, "homeGamesRefreshDelay").stop()
+        home.gamesRefreshQueued = false
+    }
+
     // A retry with nothing cached keeps the failure's card through its read,
     // so the rows do not jump up and back down while it runs.
     function test_aRetryKeepsItsCardUntilTheListAnswers_data() {
