@@ -802,6 +802,10 @@ TestCase {
                                         {visible: false, y: 100, height: 450},
                                         {visible: true, y: 600, height: 0},
                                         {visible: true, y: 610, height: 100}]), [610])
+        // A row that ends exactly at the page's bottom edge fits that page.
+        compare(keptPager.rowPageStops([{visible: true, y: 0, height: 300},
+                                        {visible: true, y: 300, height: 192},
+                                        {visible: true, y: 492, height: 100}]), [492])
     }
 
     // A section start in the spacing above a block taller than a page: the

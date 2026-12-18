@@ -796,8 +796,11 @@ logging run of the suite met it once, mid-turn, in New game's pager.
   alone sits centred, and the bar's buttons are frameless around a bold
   count.
 A sweep of the fixed file against its own tests and tst_components.qml now
-catches 197 of 337 and leaves 140. What is left changes nothing a screen
-does: comparisons that differ only at exactly a pixel's hundredth, the
+catches 198 of 337 and leaves 139. Five changes the first sweep counted as
+caught survived this one: the chevron test's flake (below) had failed
+their runs, so a flaky test makes a sweep read high. One was a gap, and a
+test now pins it: a kept row that ends exactly at the page's bottom edge
+fits that page. What is left changes nothing a screen does: comparisons that differ only at exactly a pixel's hundredth, the
 stride path (only content with no blocks takes it, and every pager holds
 a Column), the `pageBoundaries` flags (read by tests only), keepRowsTogether's
 walk back (its previous page always ends at the next row start), the
