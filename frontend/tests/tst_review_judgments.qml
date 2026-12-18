@@ -108,9 +108,13 @@ TestCase {
         return out
     }
 
+    // Taps the middle of `item` once any layout pending above it is done.
+    // It asks for no frame: one comes only when something on screen
+    // changed, and the wait after that change has already taken it, so a
+    // second wait lived on stray frames and timed out under load.
     function click(item) {
         verify(item && item.visible && item.enabled)
-        verify(waitForRendering(item))
+        for (var above = item; above; above = above.parent) verify(waitForItemPolished(above))
         mouseClick(item, item.width / 2, item.height / 2)
     }
 

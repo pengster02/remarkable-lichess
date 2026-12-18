@@ -816,6 +816,21 @@ needed. Run three at a time on a loaded machine it timed out 2 times in 60
 after creating the pagers, when a frame is certain; 60 of 60 pass under
 the same load.
 
+The other asserted frame waits got the same check. Each file with one ran
+60 times, three at a time (16 files, `tst_app_message_routing.qml` aside),
+and each test function with one ran alone: all 168 pass alone, and one run
+in 960 failed, in `tst_review_judgments.qml`. Its `click()` waited for a
+frame before every tap, often right after `openMenu()` had waited for the
+menu's. Logged, none of those waits had layout pending: each lived on the
+frame that removes the dialog flash 250 ms later (`EinkFlash.js`), and
+under load that frame can come before the wait starts. `click()` in it and
+in `tst_review_explore.qml` now waits only for layout pending above the
+item (`waitForItemPolished()`, which asks for no frame). A probe that logs
+every wait's length found one more: `tst_live_chat.qml` waited after
+nothing had changed when the line was said before the end, up to a second
+for a clock tick; it now waits only after the line it adds. Review itself
+draws no frame while idle.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps

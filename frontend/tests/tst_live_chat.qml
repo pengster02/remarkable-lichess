@@ -719,8 +719,10 @@ TestCase {
             // The card docks where it would with no line kept.
             compare(cardTop, board.resultDockTopFor(result.item.heightWithoutChatLine))
             chatLine("gg")
+            // Only a line said now changes the card; with nothing changed
+            // since the wait above, a frame would come only by chance.
+            verify(waitForRendering(result.item))
         }
-        verify(waitForRendering(result.item))
         if (data.before || kept) {
             compare(rectIn(panel, board), cardRect)
         } else {
