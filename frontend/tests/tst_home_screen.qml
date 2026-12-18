@@ -732,4 +732,106 @@ TestCase {
     function test_darkModeDefaultsOff() {
         compare(home.darkMode, false)
     }
+
+    Component {
+        id: readStateComponent
+        HomeReadState {}
+    }
+
+    // A fresh read state, and one reset at a sign-out or an account
+    // switch, has nothing due and no wait running: the next account's
+    // first board reads nothing extra, and its Home reads at once.
+    function test_aReadStateStartsAndResetsWithNothingDue() {
+        var state = createTemporaryObject(readStateComponent, testCase)
+        function idle(when) {
+            verify(!state.boardRereadDue, when)
+            verify(!state.ratingsReadDue, when)
+            verify(!state.gamesHold.running, when)
+            verify(!state.ratingsHold.running, when)
+            verify(!state.challengeSweepLinger.running, when)
+        }
+        idle("fresh")
+        state.boardRereadDue = true
+        state.ratingsReadDue = true
+        state.gamesHold.extend(60000)
+        state.ratingsHold.extend(60000)
+        state.lingerChallengeSweep()
+        state.reset()
+        idle("after a reset")
+    }
+
+    // The waits a restart replays (HomeReadCooldowns): a games wait alone,
+    // as the backend leaves out a ratings key with no wait; a wait of 1 ms,
+    // which is still a wait; one of no time, which is none; and another
+    // account's sign-in, which drops them.
+    function test_startupWaitsAreKeptToTheMillisecond() {
+        var state = createTemporaryObject(readStateComponent, testCase)
+        function games(ms) { return {retry_after_ms: ms, message: "", cached_games: {games: [], age_ms: 0}} }
+        function ratings(ms) { return {retry_after_ms: ms, message: "", ratings: []} }
+        state.stageStartup({username: "player", games: games(60000)})
+        verify(state.gamesHold.running)
+        verify(!state.ratingsHold.running)
+        state.restoreStartup("player")
+        verify(state.gamesWait)
+        compare(state.ratingsWait, null)
+        state.reset()
+        state.stageStartup({username: "player", games: games(1), ratings: ratings(1)})
+        verify(state.gamesHold.running)
+        verify(state.ratingsHold.running)
+        state.restoreStartup("player")
+        verify(state.gamesWait)
+        verify(state.ratingsWait)
+        state.reset()
+        state.stageStartup({username: "player", games: games(0), ratings: ratings(0)})
+        verify(!state.gamesHold.running)
+        verify(!state.ratingsHold.running)
+        state.restoreStartup("player")
+        compare(state.gamesWait, null)
+        compare(state.ratingsWait, null)
+        state.stageStartup({username: "player", games: games(60000), ratings: ratings(60000)})
+        state.restoreStartup("someone")
+        verify(!state.gamesHold.running)
+        verify(!state.ratingsHold.running)
+        compare(state.gamesWait, null)
+        compare(state.ratingsWait, null)
+    }
+
+    // A finish is noted once per game; an id that is no string, or empty,
+    // never. The last 128 are kept, as the backend keeps its finished games.
+    function test_finishesAreNotedOnceAndTheLast128Kept() {
+        var state = createTemporaryObject(readStateComponent, testCase)
+        verify(!state.rememberRatingGame(""))
+        verify(!state.rememberRatingGame(5))
+        verify(state.rememberRatingGame("game0000"))
+        verify(!state.rememberRatingGame("game0000"))
+        for (var i = 1; i <= 128; ++i) verify(state.rememberRatingGame("game" + i))
+        compare(state.ratingsSeenGameIds.length, 128)
+        verify(state.rememberRatingGame("game0000"), "the oldest was let go")
+        state.gamesWait = {message: "", games: [], clocks: {}, finished: []}
+        for (var j = 0; j < 129; ++j) state.applyGameEvent({type: "GameFinished", game_id: "done" + j}, 0)
+        compare(state.gamesWait.finished.length, 128)
+        compare(state.gamesWait.finished[0], "done1")
+    }
+
+    // In the list saved for a wait: a finish takes its game off unless it
+    // only says more about one already heard; a board's turn with no
+    // position to compare, at the turn the row shows, leaves the row and
+    // its clock; and an empty FEN shows no position.
+    function test_theSavedListTakesFinishesAndLeavesUnchangedTurns() {
+        var state = createTemporaryObject(readStateComponent, testCase)
+        state.gamesWait = {message: "", finished: [], games: [
+            {game_id: "first001", is_my_turn: false, speed: "blitz"},
+            {game_id: "deadline", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 3600},
+            {game_id: "theirs01", is_my_turn: false, speed: "blitz"}
+        ], clocks: {deadline: {remainingMs: 3600000, receivedAtMs: 0}}}
+        function ids() { return state.gamesWait.games.map(function(game) { return game.game_id }) }
+        state.applyGameEvent({type: "GameFinished", game_id: "first001", metadata_only: false}, 0)
+        compare(ids(), ["deadline", "theirs01"])
+        state.applyGameEvent({type: "GameFinished", game_id: "theirs01", metadata_only: true}, 0)
+        compare(ids(), ["deadline", "theirs01"])
+        state.applyBoardTurn("deadline", true, null)
+        compare(state.gamesWait.games[0].correspondence_seconds_left, 3600)
+        compare(state.gamesWait.clocks.deadline.remainingMs, 3600000)
+        verify(!state.showsPosition(""))
+    }
 }

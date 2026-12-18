@@ -695,6 +695,40 @@ moment it is sent. The one left, a 1 ms floor on the hold's time left,
 never applies: a post still holding has at least 1 ms left, and New game
 floors it itself.
 
+HomeReadState against tst_home_screen.qml and the routing tests left 37
+of 164 changes. Where it puts a game a start event adds ran beside the
+backend's own code for it (`home_goes_before` and its helpers, copied
+unchanged into a scratch crate) on 40,000 generated lists shaped as the
+backend sends them. The two agree on every list, and three controls
+showed (on 21, 1,830 and 9 lists). That run and the sweep found gaps,
+tested now:
+- a ½+0 game not yet moved in starts at exactly 30 s, which lila's
+  `Pov.priority` counts as neither under nor over 30 s, so it goes
+  before a moved game under 30 s;
+- a deadline equal to a listed one's, aged, goes after it;
+- a fresh or reset read state has nothing due and no wait running;
+- a restart's games wait with no ratings key (the backend leaves it out),
+  a 1 ms wait, a wait of no time, and another account's sign-in;
+- a finish noted once per game, never under an empty id, and only the
+  last 128 kept;
+- the saved list is left as it was by a finish that only adds to one
+  already heard, and by a board's turn with no position.
+The 11 left change nothing the backend can reach:
+- the 3-minute challenge linger 1 ms longer;
+- a stopped real-time clock (a real-time time always comes with its
+  clock running);
+- speeds of no letters or one (only Lichess's keys come);
+- rank numbers kept in the same order, and `<=` between ranks already
+  known to differ;
+- a one-character FEN;
+- a wait of 0 ms, which starts nothing;
+- the 30 s line moved 1 ms, which changed no order on the 40,000 lists.
+
+ReviewMemory's default now lives where `reset()` reads it, so the tests
+of `reset()` pin what a fresh session shows. BoardStyle's label helpers
+had no caller left and are gone. A test pins the last-move outline's hue
+on each palette.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
