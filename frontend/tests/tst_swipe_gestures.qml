@@ -329,6 +329,69 @@ TestCase {
         }
     }
 
+    // Where items overlap: a child above its parent, z over declaration order,
+    // a text field, and the item a pager's search stops at.
+    Component {
+        id: stackTree
+
+        Item {
+            width: 400
+            height: 100
+
+            // A control inside a control, at the same z: the inner one is on top.
+            MouseArea {
+                objectName: "outerArea"
+                width: 100
+                height: 100
+                MouseArea { objectName: "innerArea"; anchors.fill: parent }
+            }
+            // A raised child declared first is still above a later sibling.
+            Item {
+                x: 100
+                width: 100
+                height: 100
+                MouseArea { objectName: "raisedFirst"; z: 1; anchors.fill: parent }
+                MouseArea { objectName: "plainSecond"; anchors.fill: parent }
+            }
+            TextInput { objectName: "textField"; x: 200; width: 100; height: 100 }
+            // A pager (stopAt) above a control: the search ends at the pager.
+            MouseArea { objectName: "underStop"; x: 300; width: 100; height: 100 }
+            Item { objectName: "stopHere"; x: 300; width: 100; height: 100 }
+        }
+    }
+
+    function test_pressTargetStacksAndStopsTheWayQtDoes() {
+        var tree = createTemporaryObject(stackTree, testCase)
+        verify(tree)
+        var stop = null
+        for (var i = 0; i < tree.children.length; ++i)
+            if (tree.children[i].objectName === "stopHere") stop = tree.children[i]
+        verify(stop)
+        function target(x, y, stopAt) {
+            var scene = tree.mapToItem(null, x, y)
+            var found = SwipeGesture.pressTarget(tree, scene.x, scene.y, stopAt)
+            return found ? found.kind + ":" + found.item.objectName : "none"
+        }
+        compare(target(50, 50), "input:innerArea", "a child is above its parent")
+        compare(target(150, 50), "input:raisedFirst", "z before declaration order")
+        compare(target(250, 50), "exempt:textField", "a text field keeps its drags")
+        compare(target(350, 50, stop), "stop:stopHere", "nothing above the pager took the press")
+        compare(target(350, 50), "input:underStop")
+    }
+
+    // A swipe may start on a pager's blank space, where nothing above it takes
+    // the press, as on History's list below its rows.
+    function test_aPageSwipeMayStartOnThePagersBlankSpace() {
+        endpoint.reply({type: "GameHistory", request_id: screen.item.pendingHistoryRequest, games: [
+            {game_id: "game0001", opponent_name: "MagnusFan", opponent_rating: 2241, result: "win", speed: "rapid"}]})
+        var pager = findChild(screen.item, "historyList")
+        verify(pager && pager.visible)
+        var blank = pager.mapToItem(null, pager.width / 2, pager.height - 150)
+        var found = SwipeGesture.pressTarget(SwipeGesture.sceneRoot(pager), blank.x, blank.y, pager)
+        compare(found ? found.kind : "none", "stop")
+        verify(pager.swipeMayStartAt(blank.x, blank.y))
+    }
+
     function test_pressTargetSearchesTheWayItsRuleSays() {
         var tree = createTemporaryObject(pressTree, testCase)
         verify(tree)

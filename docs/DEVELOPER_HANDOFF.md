@@ -626,13 +626,23 @@ scripts and HistoryFormat added tests for:
   below their parent, wrappers with no size, clipped items);
 - an overlay flash with no host or no area.
 
-What still survives there is of the first kind: item-kind checks that
-only real Qt items reach (a text field has both properties, a button all
-three), and boundaries no input can hit. The QR encoder's 61 survivors
-(of 785) ran beside the original against qrcodegen on 2,732 texts: random
-ASCII, URL-like and UTF-8 ones from 0 to 1,500 bytes, and the longest
-text of every version 1-40 at every level, automatic and forced masks;
-both controls showed. 13 changed a symbol there, and a fourteenth on
+SwipeGesture's 15 survivors ran beside the original on every screen of
+tst_touch_bounds.qml, portrait and landscape: on a 24 px grid, the press
+target, each pager's `swipeMayStartAt` and the refresh swipe's decision
+(both controls showed). 7 changed what the app decides, and the press
+tests catch them now: the item a pager's search stops at (without it a
+swipe from a list's blank space turns no page), a child above its parent
+at the same z, z before declaration order, and text fields keeping their
+drags. The 8 left gave the original's target at every point: item-kind
+checks no item of the app tells apart (a text field has both properties,
+a button all three, and the board's `blocksSwipes` is also checked before
+them), and the page swipe's direction at `dx` 0 to 1, which only a
+minimum distance under 1 px reaches (the app's is 160).
+
+The QR encoder's 61 survivors (of 785) ran beside the original against
+qrcodegen on 2,732 texts: random ASCII, URL-like and UTF-8 ones from 0 to
+1,500 bytes, and the longest text of every version 1-40 at every level,
+automatic and forced masks; both controls showed. 13 changed a symbol there, and a fourteenth on
 4,000 more texts of 0-40 bytes; tests catch all 14 now:
 - eleven penalty details (run and finder-like rules, the balance step and
   its weight, ties going to the lowest mask) that pick another mask on
