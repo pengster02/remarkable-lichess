@@ -157,7 +157,19 @@ TestCase {
             {tag: "plies at once, the moved piece since taken", before: "k7/8/8/8/8/8/8/R3K3 w - - 0 1", after: "8/k7/8/8/8/8/8/4K3 w - - 0 2", chess960: false, squares: []},
             {tag: "plies at once, the king off its rank", before: "4k3/8/8/8/8/8/8/4K2R w - - 0 1", after: "4k3/8/8/8/8/7R/5K2/8 w - - 0 3", chess960: false, squares: []},
             {tag: "plies at once, a rook moved and a knight taken", before: "4k3/8/8/8/8/8/8/1N2K2R w - - 0 1", after: "4k3/8/8/8/8/8/8/4KR2 w - - 0 3", chess960: false, squares: []},
-            {tag: "plies at once, the rook taken and its square refilled", before: "4k3/8/8/8/8/8/8/4K2R w - - 0 1", after: "4k3/8/8/8/8/8/8/3K3N w - - 0 3", chess960: false, squares: []}
+            {tag: "plies at once, the rook taken and its square refilled", before: "4k3/8/8/8/8/8/8/4K2R w - - 0 1", after: "4k3/8/8/8/8/8/8/3K3N w - - 0 3", chess960: false, squares: []},
+            // A castle leaves the king on g and the h-side rook on f, or on c
+            // and d: plies that leave them elsewhere are no castle.
+            {tag: "plies at once, a knight and a rook moved beside a king that stayed", before: "rnbqkbnr/pppppppp/8/8/7P/8/PPPPPPP1/RNBQKBNR b KQkq - 0 1", after: "1rbqkbnr/pppppppp/2n5/8/7P/5N2/PPPPPPP1/RNBQKB1R w KQk - 3 3", chess960: false, squares: []},
+            {tag: "plies at once, the king and the a-rook past each other off the castle squares", before: "4k3/8/8/8/8/8/8/R2K4 w - - 0 1", after: "4k3/8/8/8/8/8/8/3RK3 w - - 0 3", chess960: false, squares: []},
+            {tag: "plies at once, the king toward a rook but not onto c", before: "4k3/8/8/8/8/8/8/3R3K w - - 0 1", after: "4k3/8/8/8/8/8/8/3RK3 w - - 0 4", chess960: false, squares: ["h1", "e1"]},
+            {tag: "plies at once, the king on g and its rook not on f", before: "4k3/8/8/8/8/8/8/4K2R w - - 0 1", after: "4k3/8/8/8/8/8/8/4R1K1 w - - 0 3", chess960: false, squares: []},
+            {tag: "plies at once, the rook from off the back rank", before: "4k3/8/8/8/8/7R/8/4K3 w - - 0 1", after: "4k3/8/8/8/8/8/8/5RK1 w - - 0 3", chess960: false, squares: []},
+            {tag: "plies at once, the rook from the king's other side", before: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1", after: "4k3/8/8/8/8/8/8/5RK1 w - - 0 3", chess960: false, squares: []},
+            {tag: "plies at once, a knight moved and a rook round a king that stayed", before: "4k3/8/8/8/8/8/8/1N4KR w - - 0 1", after: "4k3/8/8/8/8/2N5/8/5RK1 w - - 0 3", chess960: false, squares: []},
+            {tag: "plies at once, a rook round its king past f", before: "4k3/8/8/8/8/8/8/6KR w - - 0 1", after: "4k3/8/8/8/8/8/8/4R1K1 w - - 0 3", chess960: true, squares: ["h1", "e1"]},
+            {tag: "plies at once, the rook onto f and the king off its rank on g", before: "4k3/8/8/8/8/8/8/4K2R w - - 0 1", after: "4k3/8/8/8/8/8/6K1/5R2 w - - 0 3", chess960: false, squares: []},
+            {tag: "plies at once, the king onto g past its rook and the other rook taken", before: "4k3/8/8/8/8/8/8/4KR1R w - - 0 1", after: "4k3/8/8/8/8/8/8/5RK1 w - - 0 3", chess960: false, squares: []}
         ]
     }
 

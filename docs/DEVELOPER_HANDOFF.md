@@ -653,18 +653,37 @@ History files left 141 of 405 changes. Tests added from them catch 120:
 - several plies read at once marking no move;
 - a summary with counts but no accuracy.
 
-History's clock-limit test catches 6 of the other 21. The 15 left change
-nothing:
-- castle checks no legal position splits (a king that moved is both an
-  origin and a destination; a rook on its king's file would stand on the
-  king);
+History's clock-limit test catches 6 of the other 21, and a test of the
+analysis values' edges catches a limit of 2^32. The 12 left outside the
+clock-limit shortcut also ran beside the original on the same inputs, and
+none gave any other result. The inputs:
+- 141,114 position pairs from generated standard and Chess960 games, one to
+  six plies apart, 11,119 of them castles;
+- 172,000 pairs with pieces shifted at random;
+- 1.8 million correspondence clock values;
+- 80,000 judgment lines and 333,470 move rows and labels.
+
+Five changes that do alter results ran with them, and all five showed. The
+14 left change nothing:
 - the day boundary, where both units divide evenly;
 - the whole-minute shortcut, which the general case repeats;
 - a one-move line, which cannot shorten;
 - reading one past the end of the clocks or analysis (nothing there
   reads as none);
 - a ply's parity moved by two;
-- a limit of 2^32, which no count reaches.
+- castle checks that would need two pieces on one square (a king that
+  moved is both an origin and a destination; a rook on its king's file
+  would stand on the king, or on f or d beside a king on g or c).
+
+That run also found plies read at once marked as a castle that leaves the
+king and rook off any castle's squares: 10,160 of 10,849 such readings on
+those games, such as a knight move and a rook move marked as a castle on
+e8. No screen shows such a jump, since the board and Review step one ply.
+`castleSquares` now asks for the castle squares. A geometric check in
+python-chess agrees with it on all 506 castles over the played and
+shifted pairs, and single moves mark the same squares as before. A sweep
+of `moveEndpoints` and `castleSquares` after the change made 75 changes;
+the tests catch 69, and the 6 left are the castle checks above.
 
 The same pass swept MoveRequestGate, ClockStepper, ClockTickTimer,
 ScreenRefresh, PostedSeeksNotice and RefreshSwipe. It found five gaps,
@@ -1648,10 +1667,11 @@ Minimum emulator smoke test:
   live from the backend's `last_move`, and from the positions when the
   board steps back or Review or its variation arrows show it
   (`ChessDisplay.moveEndpoints`, given the game's Chess960 flag). There a
-  castle is the move that changes both the king and a rook, or, in
-  Chess960, only the rook crossing its own king (the king already on g1 or
-  c1) or only the king going two files or more (the rook already on f1 or
-  d1). Outside Chess960 one off e1/e8 with the a/h rook marks the king's
+  castle leaves the king on g1 and the h-side rook on f1, or the king on c1
+  and the a-side rook on d1. It changes both, or, in Chess960, only the rook
+  crossing its own king (the king already on g1 or c1) or only the king
+  moving toward its rook (the rook already on f1 or d1). Plies read at once
+  that leave them anywhere else are no castle. Outside Chess960 one off e1/e8 with the a/h rook marks the king's
   two squares; any other marks the king's square and its rook's (g1 and h1
   for O-O with the king staying on g1), as lila marks it.
 - A Chess960 review's opening explorer asks the Lichess database and hides

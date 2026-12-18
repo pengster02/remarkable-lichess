@@ -75,30 +75,37 @@ QtObject {
     // castle, else null. A castle is the one move that changes two of the
     // mover's pieces, but in Chess960 one of them may already stand where it
     // ends: then only the rook moves, over its own king (no rook move can),
-    // or only the king, two files or more (no king step can).
+    // or only the king, toward its rook (no king step beside it can). Every
+    // castle leaves the king on g and the rook from the h side on f, or the
+    // king on c and the rook from the a side on d, so plies read at once
+    // that leave them anywhere else are no castle.
     function castleSquares(previousPieces, pieces, white, origins, destinations) {
         var rank = white ? "1" : "8"
         var rook = white ? "R" : "r"
         var kingFrom = kingSquare(previousPieces, white ? "white" : "black")
         var kingTo = kingSquare(pieces, white ? "white" : "black")
         if (kingFrom.charAt(1) !== rank || kingTo.charAt(1) !== rank) return null
+        var kingside = kingTo.charAt(0) === "g"
+        if (!kingside && kingTo.charAt(0) !== "c") return null
+        var rookEnd = (kingside ? "f" : "d") + rank
+        var file = function(square) { return square.charCodeAt(0) }
         if (origins.length === 2 && destinations.length === 2) {
             var rookFrom = origins.find(function(square) { return previousPieces[square] === rook })
             var rookTo = destinations.find(function(square) { return pieces[square] === rook })
-            return rookFrom && rookTo ? {kingFrom: kingFrom, kingTo: kingTo, rookFrom: rookFrom} : null
+            return rookFrom && rookTo === rookEnd && rookFrom.charAt(1) === rank &&
+                origins.indexOf(kingFrom) !== -1 && (file(rookFrom) > file(kingFrom)) === kingside
+                ? {kingFrom: kingFrom, kingTo: kingTo, rookFrom: rookFrom} : null
         }
         if (origins.length !== 1 || destinations.length !== 1) return null
         var from = origins[0]
         var to = destinations[0]
-        var file = function(square) { return square.charCodeAt(0) }
         if (from === kingFrom && to === kingTo) {
-            var rookStays = (file(to) > file(from) ? "f" : "d") + rank
-            return Math.abs(file(to) - file(from)) >= 2 && pieces[rookStays] === rook
-                ? {kingFrom: kingFrom, kingTo: kingTo, rookFrom: rookStays} : null
+            return (file(to) > file(from)) === kingside && pieces[rookEnd] === rook
+                ? {kingFrom: kingFrom, kingTo: kingTo, rookFrom: rookEnd} : null
         }
         var crossesKing = (file(kingFrom) - file(from)) * (file(kingFrom) - file(to)) < 0
-        return previousPieces[from] === rook && pieces[to] === rook && from.charAt(1) === rank &&
-            to.charAt(1) === rank && kingFrom === kingTo && crossesKing
+        return previousPieces[from] === rook && to === rookEnd && pieces[to] === rook &&
+            from.charAt(1) === rank && kingFrom === kingTo && crossesKing
             ? {kingFrom: kingFrom, kingTo: kingTo, rookFrom: from} : null
     }
 
