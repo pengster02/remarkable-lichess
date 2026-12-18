@@ -1338,4 +1338,45 @@ TestCase {
         compare(findChild(screen, "historyEmptyTitle").text, "No finished games yet.")
         verify(!findChild(screen, "historyEndNotice").visible)
     }
+
+    // With no rating to place, a long name keeps the heading to its own
+    // line, cut at the card's edge.
+    function test_aNameWithoutARatingKeepsTheHeadingToOneLine() {
+        var row = showGame({opponent_name: "WWWWWWWWWWWWWWWWWWWW", opponent_rating: null,
+                            created_at_ms: history.referenceTimeMs - 3 * 86400000})
+        var name = findChild(row, "historyOpponentName")
+        verify(!findChild(row, "historyOpponentRating").visible)
+        verify(name.truncated)
+        compare(findChild(row, "historyGameHeading").height, name.height)
+    }
+
+    // Each card rules its foot; only the first also rules its top, so
+    // cards share one rule between them.
+    function test_onlyTheFirstCardRulesItsTop() {
+        loadGames([{game_id: "first", opponent_name: "One"}, {game_id: "second", opponent_name: "Two"}])
+        var rows = Array.prototype.filter.call(findChild(history, "historyGameRow").parent.children,
+            function(child) { return child.objectName === "historyGameRow" })
+        verify(waitForRendering(rows[1]))
+        function rules(row, top) {
+            return Array.prototype.filter.call(row.children, function(child) {
+                return child.visible && child.height === 2 && child.width === row.width &&
+                    child.y === (top ? 0 : row.height - 2)
+            }).length
+        }
+        compare([rules(rows[0], true), rules(rows[0], false)], [1, 1])
+        compare([rules(rows[1], true), rules(rows[1], false)], [0, 1])
+    }
+
+    // A card with no meta line or details to show leaves their lines out.
+    function test_aCardSaysOnlyWhatItKnows() {
+        loadGames([{game_id: "bare", opponent_name: "Opponent"}])
+        var row = findChild(history, "historyGameRow")
+        verify(row && waitForRendering(row))
+        var meta = findChild(row, "historyGameMeta")
+        compare(meta.text, "")
+        verify(!meta.parent.visible)
+        compare(findChild(row, "historyGameDetails").text, "")
+        verify(!findChild(row, "historyGameDetails").visible)
+        verify(!findChild(row, "historyAnalysis").visible)
+    }
 }
