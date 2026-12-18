@@ -699,7 +699,17 @@ now tested:
 - the diagonal watch never taking a drag.
 
 What survives there is defaults every user sets, looks, and state the
-next press resets. Each test run gets `MEMORY_MB` (3072) of address
+next press resets. The logic among it also ran beside the original:
+- ClockStepper's seven step-search changes give the same next values,
+  button states and clicked text at every value the three New game
+  steppers can hold (1,347 states). One differs only below the first
+  step: a negative minute, or days off their list, neither of which any
+  field can hold.
+- RefreshSwipe's cancel lines: real strokes give the watch only a grab
+  and an ungrab on Qt 6.4.2 and 6.12.1. That holds when a control or a
+  scrolling list takes the touch, and when the watch is hidden or
+  disabled mid-stroke, so the cancel path never runs and both changes
+  match the original. Each test run gets `MEMORY_MB` (3072) of address
 space, so a change that allocates without end stops there.
 
 Newer Qt: the tablet's Qt is newer than Ubuntu's 6.4.2, so run the suite
