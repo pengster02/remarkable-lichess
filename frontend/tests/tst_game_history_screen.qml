@@ -1463,6 +1463,7 @@ TestCase {
     function test_backFromReviewHistoryShowsWhereItLeft_data() {
         return [
             {tag: "same size", width: 954, reviewed: "onPage"},
+            {tag: "same size, the reviewed game on another page", width: 954, reviewed: 0},
             {tag: "narrower", width: 620, reviewed: "onPage"},
             {tag: "narrower, the first game reviewed", width: 620, reviewed: 0}
         ]
@@ -1500,6 +1501,7 @@ TestCase {
             // Keeping the old page's first game would show another page.
             verify(pageStart(screenRows[anchor].y) !== screenPager.contentY)
         }
-        verify(screenRows[reviewed].headingOnPage)
+        // A game reviewed from another page stays off the page left.
+        compare(screenRows[reviewed].headingOnPage, data.width !== 954 || data.reviewed !== 0)
     }
 }
