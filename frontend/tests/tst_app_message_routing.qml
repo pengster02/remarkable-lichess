@@ -704,6 +704,78 @@ TestCase {
         first[0].rowChanged.disconnect(countFirstRowUpdate)
     }
 
+    // An open move list on its last page follows the game: a move whose row
+    // falls past the page turns to it, told as one more move or as the whole
+    // game. A reader who paged back keeps the page they are reading.
+    function test_anOpenMoveListOnItsLastPageFollowsNewMoves_data() {
+        return [{tag: "told as one more move", full: false},
+                {tag: "told with the whole game", full: true}]
+    }
+
+    function test_anOpenMoveListOnItsLastPageFollowsNewMoves(data) {
+        app.openGame("follow-moves")
+        var snapshot = boardState("follow-moves")
+        var boards = [
+            "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - ",
+            "rnbqkb1r/pppppppp/5n2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - ",
+            "rnbqkb1r/pppppppp/5n2/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - ",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - "
+        ]
+        var notation = ["Nf3", "Nf6", "Ng1", "Ng8"]
+        function positionAt(ply) {
+            return boards[(ply - 1) % 4] + ply + " " + (1 + Math.floor(ply / 2))
+        }
+        for (var ply = 1; ply <= 80; ply++) {
+            snapshot.move_history.push(notation[(ply - 1) % 4])
+            snapshot.position_history.push(positionAt(ply))
+        }
+        snapshot.fen = snapshot.position_history[80]
+        endpoint.reply(snapshot)
+        var board = screen.item
+        var loader = findChild(board, "moveHistoryLoader")
+        board.showMoves = true
+        tryVerify(function() { return loader.item !== null })
+        var pager = findChild(loader.item, "dialogPager")
+        tryVerify(function() { return pager.pageCount > 1 }, 5000, "the list needs more than one page")
+        tryVerify(function() { return loader.item.atLastPage }, 5000, "Moves opens on the latest move")
+
+        function play(next) {
+            var turn = next % 2 === 1 ? "black" : "white"
+            if (data.full) {
+                snapshot.move_history.push(notation[(next - 1) % 4])
+                snapshot.position_history.push(positionAt(next))
+                endpoint.reply(Object.assign({}, snapshot, {fen: positionAt(next), turn: turn}))
+            } else {
+                endpoint.reply(Object.assign({}, snapshot, {
+                    fen: positionAt(next), turn: turn,
+                    move_history: null, position_history: null,
+                    appended_move: notation[(next - 1) % 4]
+                }))
+            }
+        }
+        var pages = pager.pageCount
+        var next = 81
+        while (pager.pageCount === pages && next <= 200) {
+            play(next)
+            compare(board.moveHistory.length, next)
+            next += 1
+            tryVerify(function() { return loader.item.atLastPage }, 5000,
+                      "the list follows ply " + (next - 1))
+        }
+        verify(pager.pageCount > pages, "a new move started another page")
+        compare(pager.currentPage, pager.pageCount)
+
+        // Paged back, the reader's page stays through a move.
+        pager.pageUp()
+        tryVerify(function() { return pager.currentPage === pager.pageCount - 1 })
+        var reading = pager.currentPage
+        play(next)
+        compare(board.moveHistory.length, next)
+        wait(50)
+        compare(pager.currentPage, reading)
+        verify(!loader.item.atLastPage)
+    }
+
     function test_liveMovesEmptyOrShortHistoryFitsWithoutPaging_data() {
         return [{tag: "empty", plies: 0}, {tag: "one move", plies: 1}]
     }

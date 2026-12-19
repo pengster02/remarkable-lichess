@@ -1042,7 +1042,8 @@ TestCase {
         return [{tag: "decline frame after the premove went", premove: true},
                 {tag: "cancel refused after the opponent's no", premove: true, cancel: true},
                 {tag: "decline frame after a move made by hand"},
-                {tag: "decline told on our move's own board", onOwnBoard: true}]
+                {tag: "decline told on our move's own board", onOwnBoard: true},
+                {tag: "decline frame after the premove went, then a reconnect", premove: true, reconnect: true}]
     }
 
     function test_aDeclineToldWhileOurMoveIsOutStaysThroughIt(row) {
@@ -1092,9 +1093,10 @@ TestCase {
         played.resolved_move_request_id = sentMoves()[0].request_id
         endpoint.reply(played)
         compare(board.topStatusText(), "Waiting for opponent · Takeback declined")
-        if (row.onOwnBoard) {
+        if (row.onOwnBoard || row.reconnect) {
             // Bound to that position as any notice: a new identity for it
-            // (a reconnect's snapshot) takes it.
+            // (a reconnect's snapshot) takes it, once our move's own board
+            // has been drawn.
             endpoint.reply(Object.assign({}, played, {position_id: 8, resolved_move_request_id: undefined}))
             verify(board.topStatusText().indexOf("Takeback declined") === -1, board.topStatusText())
             return
