@@ -467,7 +467,9 @@ TestCase {
         compare(board.fen, afterE5)
         compare([marked("e7"), marked("e5")], liveMarks)
         compare(board.topStatusText(), "Exploring · moves are not sent")
-        verify(findChild(board, "boardBackToGameButton").visible)
+        // Back to game is the way out, drawn out from the row.
+        var back = findChild(board, "boardBackToGameButton")
+        verify(back.visible && back.highlighted)
         verify(!findChild(board, "boardGameActionsButton").visible)
         verify(!findChild(board, "boardMovesButton").visible)
         // Previous and Next step along the line tried, not while a move
@@ -475,6 +477,8 @@ TestCase {
         var previous = findChild(board, "boardExplorePreviousButton")
         var next = findChild(board, "boardExploreNextButton")
         verify(previous.visible && next.visible)
+        // A touch target each, so they show their arrows, not their names.
+        verify(previous.iconOnly && next.iconOnly)
         verify(!previous.enabled && !next.enabled)
 
         board.onSquareTapped("g1")

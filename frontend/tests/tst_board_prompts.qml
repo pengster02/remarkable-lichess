@@ -372,8 +372,24 @@ TestCase {
         endpoint.reply(snapshot)
         verify(findChild(board, "offerResponse").visible)
         board.showGameActions = true
-        verify(findChild(board, "acceptDrawAction").visible)
+        // Accept draw leads the dialog, drawn out as its main answer.
+        var accept = findChild(board, "acceptDrawAction")
+        verify(accept.visible && accept.prominent)
         verify(findChild(board, "declineDrawButton").visible)
+    }
+
+    // A game action wait rests Resign with the other game actions, and its
+    // end brings Resign back.
+    function test_aGameActionWaitRestsResign() {
+        endpoint.reply(state([start, afterE4, afterE5], ["e4", "e5"], "white"))
+        board.showGameActions = true
+        var resign = findChild(board, "resignAction")
+        var primary = findChild(resign, "confirmActionPrimary")
+        verify(resign.visible && primary.enabled)
+        board.gameActionCoolingDown = true
+        verify(resign.visible && !primary.enabled)
+        board.gameActionCoolingDown = false
+        verify(primary.enabled)
     }
 
     function test_resultButtonsIgnoreTapsForAMoment_data() {

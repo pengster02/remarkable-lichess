@@ -475,6 +475,9 @@ TestCase {
             verify(rect.y + rect.h <= rectIn(a8, board).y, name + " overlaps the board")
             verify(rect.x >= status.mapToItem(board, status.width, 0).x, name + " covers the status")
         }
+        // Accept is the answer drawn out; Decline stays plain.
+        verify(findChild(board, "offerAcceptButton").highlighted)
+        verify(!findChild(board, "offerDeclineButton").highlighted)
 
         endpoint.reply(snapshot())
         verify(!response.visible)
@@ -1087,6 +1090,24 @@ TestCase {
         verify(findChild(result.item, "dialogPager").pageCount <= 1)
     }
 
+    // While the board waits for the final position, its Review game button
+    // takes the compact type and padding of the result card's buttons, a
+    // full cell's rather than a three-up cell's, and stands centered under
+    // the panel.
+    function test_theWaitingReviewButtonIsCompact() {
+        open()
+        endpoint.reply({type: "GameFinished", game_id: "layout"})
+        verify(board.awaitingFinalPosition)
+        var review = findChild(board, "reviewWaitingGameButton")
+        verify(review && review.visible)
+        compare(review.font.pixelSize, theme.fontLabel)
+        compare(review.leftPadding, theme.spacingSmall)
+        verify(waitForRendering(review))
+        var rect = rectIn(review, board)
+        verify(rect.w < board.panelWidth, rect.w)
+        fuzzyCompare(rect.x + rect.w / 2, board.panelX + board.panelWidth / 2, 0.5)
+    }
+
     function test_departedOpponentIsExplicit() {
         open({fen: afterE4, turn: "black", position_history: [start, afterE4], move_history: ["e4"],
               last_move: ["e2", "e4"], game_stream_connected: true,
@@ -1478,6 +1499,9 @@ TestCase {
         verify(board.viewingHistory)
         var returnToLive = findChild(board, "boardReturnToLiveButton")
         verify(returnToLive.visible && !next.visible && waitForRendering(returnToLive))
+        // The way back to the game is drawn out from the row.
+        verify(returnToLive.highlighted)
+        verify(!findChild(board, "boardMovesButton").highlighted)
         // Actions | Moves | Return to live take the row edge to edge, and
         // Actions, whose labels run longer ("Connection details"), keeps
         // the wider slot.

@@ -1075,19 +1075,6 @@ TestCase {
         compare(board.boardAnnotations.length, 0)
     }
 
-    // While the board waits for the final position, its Review game button
-    // takes the compact size the result card's buttons take.
-    function test_theWaitingReviewButtonIsCompact() {
-        app.openGame("selected")
-        var board = screen.item
-        endpoint.reply(boardState("selected"))
-        endpoint.reply({type: "GameFinished", game_id: "selected"})
-        verify(board.awaitingFinalPosition)
-        var review = findChild(board, "reviewWaitingGameButton")
-        verify(review && review.visible)
-        verify(review.compact)
-    }
-
     function test_liveHistoryClearUsesTheVisiblePiecesAndMoveMarks_data() {
         return [
             {tag: "marks on", showMarks: true, expected: ["b8", "c6", "f3", "g1"]},
@@ -1137,7 +1124,12 @@ TestCase {
         compare(bottom.capturedPieces, [])
         endpoint.reply({type: "SettingsState", show_captured_pieces: false})
         compare(top.capturedPieces, [])
+        // Nor is the material count shown on either bar.
+        compare(top.materialAdvantage, 0)
+        compare(bottom.materialAdvantage, 0)
+        verify(!findChild(top, "playerMaterialText").visible)
         endpoint.reply({type: "SettingsState", show_captured_pieces: true})
+        compare(top.materialAdvantage, 1)
         compare(top.capturedPieces, ["bP"])
 
         board.showHistoryPosition(0)
@@ -15717,6 +15709,28 @@ TestCase {
     // A finish with no final position stops a running clock where it stands
     // at the finish, not where the board's last tick left it: the tick runs
     // once a second at most, and not at all while the tablet sleeps.
+    // Turning the live clock back on shows the time as it stands at once,
+    // not as it stood when the clock last ticked.
+    function test_turningTheLiveClockOnShowsTheTimeAtOnce() {
+        var wall = 1800000000000
+        SteadyClock.reset(function() { return wall })
+        var gameId = "running2"
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        app.openGame(gameId)
+        var board = screen.item
+        endpoint.reply(Object.assign(boardState(gameId), {
+            fen: e5, position_history: [startFen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", e5],
+            move_history: ["e4", "e5"], initial_clock_ms: 600000, white_time_ms: 60000, black_time_ms: 50000
+        }))
+        endpoint.reply({type: "SettingsState", live_clock_enabled: false})
+        verify(!board.liveClockEnabled)
+        compare(board.displayClockFor("white"), 60000)
+        wall += 7300
+        endpoint.reply({type: "SettingsState", live_clock_enabled: true})
+        verify(board.liveClockEnabled)
+        compare(board.displayClockFor("white"), 53000)
+    }
+
     function test_anUnavailableFinishStopsTheClockAsOfTheFinish() {
         var wall = 1800000000000
         SteadyClock.reset(function() { return wall })
