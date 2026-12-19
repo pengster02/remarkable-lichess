@@ -2232,6 +2232,18 @@ TestCase {
         verify(!home.ratingsRefreshQueued)
     }
 
+    // A casual finish while Review's read is out marks its game casual and
+    // keeps the rest of what was known of it.
+    function test_aCasualFinishKeepsThePendingReviewsGame() {
+        var request = choose("casual01")
+        endpoint.reply({type: "GameFinished", game_id: "casual01", rated: false})
+        replyWithMoves(request, "e4")
+        var review = screen.item
+        compare(review.pgnGameId, "casual01")
+        compare(review.game.opponent_name, "casual01")
+        compare(review.game.rated, false)
+    }
+
     function test_finishModeUpdateRefreshesRatingsWithoutReschedulingGames() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
@@ -3565,6 +3577,9 @@ TestCase {
         review.clicked()
         compare(gameMoveRequests().length, 1)
         compare(gameMoveRequests()[0].game_id, "another1")
+        // The closed export kept its file through the other board's visit.
+        app.openPgnExport("arch0001", false)
+        compare(dialog.savedPath, path)
     }
 
     function test_reviewPgnExportTracksRetryReceiptAndCancellation() {
@@ -12053,6 +12068,20 @@ TestCase {
         compare(home.actionError, "")
     }
 
+    // Only a refusal Lichess will not lift marks the list unreadable; one
+    // that is retried leaves it readable.
+    function test_aRetriedChallengeFailureLeavesTheListReadable() {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "ChallengesLoadFailed", message: "Lichess is down", retryable: true})
+        verify(!app.challengeListUnreadable)
+        endpoint.reply({type: "ChallengesLoadFailed", message: "Lichess is down"})
+        verify(!app.challengeListUnreadable)
+        endpoint.reply({type: "ChallengesLoadFailed", retryable: false,
+                        message: "To see incoming challenges, sign in with a token with Read challenges "
+                            + "(challenge:read) permission."})
+        verify(app.challengeListUnreadable)
+    }
+
     // A token without challenge:read can still challenge (lila's apiCreate
     // and apiCancel take board:play), but Home lists nothing it sent: New
     // game sends the player to lichess.org for a correspondence challenge
@@ -12356,6 +12385,41 @@ TestCase {
         endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
                         cached_games: {games: [Object.assign({}, fresh, {correspondence_age_ms: 1000})], age_ms: 60000}})
         compare(homeRowSummaries(screen.item)[0], "corrA: Your move · 3d 0h left")
+    }
+
+    // A board whose side is unverified, or that awaits its final position,
+    // says nothing of whose move it is in the account's games.
+    function test_aBoardWithoutAKnownTurnLeavesTheAccountsTurn_data() {
+        return [{tag: "side unverified", listed: true, extra: {your_color_unverified: true, turn: "black"}},
+                {tag: "awaiting its final position", listed: false, extra: {awaiting_final_position: true}}]
+    }
+
+    function test_aBoardWithoutAKnownTurnLeavesTheAccountsTurn(data) {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(),
+                        ongoing_games: [{game_id: "a", is_my_turn: data.listed}]})
+        app.openGame("a")
+        endpoint.reply(Object.assign(boardState("a"), data.extra))
+        compare(accountGames(), [data.listed ? "a*" : "a"])
+    }
+
+    // An account event without a position at the same turn keeps the one
+    // a board showed, which still moves an older cached row on.
+    function test_anEventWithoutAPositionKeepsTheBoardsPosition() {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800,
+                     fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.openGame("corrA")
+        endpoint.reply(afterE5State())
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "corrA", is_my_turn: true, speed: "correspondence"}})
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeGamesCached", request_id: latestHomeRequest(),
+                        cached_games: {games: [listA], age_ms: 1000}})
+        var row = screen.item.ongoingGames[0]
+        compare(row.fen, "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR")
+        compare(row.last_move, "e7e5")
+        compare(homeRowSummaries(screen.item)[0], "corrA: Your move")
     }
 
     // Moves made elsewhere can bring the turn back before the board shows
@@ -14833,7 +14897,12 @@ TestCase {
     // A packet with no outcome that rejects Review's replay restores the
     // board as one whose final position is unavailable, which leaves the
     // game's stream as any finished board does.
-    function test_aRejectingPacketWithoutAnOutcomeLeavesTheStream() {
+    function test_aRejectingPacketWithoutAnOutcomeLeavesTheStream_data() {
+        return [{tag: "another start", awaiting: false},
+                {tag: "awaiting its final position without a history", awaiting: true}]
+    }
+
+    function test_aRejectingPacketWithoutAnOutcomeLeavesTheStream(data) {
         var gameId = "finished"
         var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
         var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
@@ -14843,11 +14912,13 @@ TestCase {
         findChild(screen.item, "reviewWaitingGameButton").clicked()
         var first = gameMoveRequests()[0]
         endpoint.reply({type: "GameMoves", request_id: first.request_id, game_id: gameId,
-                        moves: ["e4"], fens: [startFen, afterE4]})
+                        moves: ["e4"], fens: [startFen, afterE4], initial_fen_inferred: data.awaiting})
         compare(screen.item.pgnGameId, gameId)
         var sent = endpoint.sentMessages.length
-        endpoint.reply(Object.assign(boardState(gameId), {position_id: 30, fen: middle,
-            position_history: [customStart, middle], move_history: ["e4"]}))
+        endpoint.reply(Object.assign(boardState(gameId), data.awaiting
+            ? {position_id: 30, fen: middle, position_history: null, move_history: null,
+               awaiting_final_position: true, review_requires_initial_fen: true}
+            : {position_id: 30, fen: middle, position_history: [customStart, middle], move_history: ["e4"]}))
         var board = screen.item
         verify(String(screen.source).endsWith("BoardScreen.qml"))
         verify(board.finalPositionUnavailable)
@@ -14855,6 +14926,30 @@ TestCase {
             return message.type === "LeaveGame" || message.type === "RequestBoardSnapshot"
         })
         compare(attachment, [{type: "LeaveGame", game_id: gameId}])
+    }
+
+    // A rejecting packet that brings no start of its own leaves the board
+    // the start it had when Review opened, and the game stays rated.
+    function test_aRestoredBoardKeepsWhatItKnewOfTheGame() {
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        app.openGame("finished")
+        var snapshot = Object.assign(boardState("finished"), {position_id: 5, fen: afterE4, rated: true,
+            position_history: [startFen, afterE4], move_history: ["e4"], outcome: {result: "white", reason: "Resignation"}})
+        endpoint.reply(snapshot)
+        var board = screen.item
+        compare(board.reviewInitialFen, startFen)
+        compare(board.resultRated, true)
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", game_id: "finished", request_id: request.request_id,
+                        moves: ["e4"], fens: [startFen, afterE4], line_hash: "archive"})
+        compare(screen.item.pgnGameId, "finished")
+        endpoint.reply(Object.assign({}, snapshot, {position_id: 6, position_history: null, move_history: null,
+                                                    terminal_line_hash: "other"}))
+        board = screen.item
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(board.reviewInitialFen, startFen)
+        compare(board.resultRated, true)
     }
 
     function test_lateFinalBoardKeepsThePendingFinishedGameReview_data() {
