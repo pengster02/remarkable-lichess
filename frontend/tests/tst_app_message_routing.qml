@@ -8032,6 +8032,38 @@ TestCase {
         compare(screen.item.initialInCheck, data.inCheck)
     }
 
+    // A move the backend appends carries no history, so the board keeps
+    // what it knew of the start: stepping back to it shows the start's
+    // check, or none.
+    function test_anAppendedMoveKeepsTheStartsCheck_data() {
+        return [{tag: "a start in check", fen: "4k3/8/8/8/8/8/8/4K2r w - - 0 1",
+                 moved: "4k3/8/8/8/8/8/4K3/7r b - - 1 1", inCheck: true},
+                {tag: "a start not in check", fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1",
+                 moved: "4k3/8/8/8/8/8/4K3/R7 b - - 1 1", inCheck: false}]
+    }
+
+    function test_anAppendedMoveKeepsTheStartsCheck(data) {
+        app.openGame("appended")
+        var snapshot = boardState("appended")
+        snapshot.fen = data.fen
+        snapshot.position_history = [data.fen]
+        snapshot.in_check = data.inCheck
+        snapshot.initial_in_check = data.inCheck
+        endpoint.reply(snapshot)
+        var board = screen.item
+        compare(board.initialInCheck, data.inCheck)
+        endpoint.reply(Object.assign({}, snapshot, {
+            fen: data.moved, turn: "black", in_check: false, initial_in_check: undefined, last_move: ["e1", "e2"],
+            move_history: null, position_history: null, appended_move: "Ke2"
+        }))
+        compare(board.positionHistory, [data.fen, data.moved])
+        compare(board.initialInCheck, data.inCheck)
+        compare(board.checkedKingSquare(), "")
+        board.showHistoryPosition(0)
+        verify(board.viewingHistory)
+        compare(board.checkedKingSquare(), data.inCheck ? "e1" : "")
+    }
+
     function test_timeGiftConfirmationSurvivesClockAndOfferUpdates() {
         app.openGame("active")
         var snapshot = boardState("active")
