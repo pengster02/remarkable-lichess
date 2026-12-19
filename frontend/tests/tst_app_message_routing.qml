@@ -158,6 +158,10 @@ TestCase {
         verify(screen.item.awaitingFinalPosition)
         verify(!screen.item.gameOver)
         app.openGame("third")
+        // Handed another game, the board waits for no final position of the
+        // game it leaves, even before the new game's board comes.
+        verify(!screen.item.awaitingFinalPosition)
+        verify(screen.item.topStatusText().indexOf("Game ended") === -1, screen.item.topStatusText())
         endpoint.reply(boardState("third"))
         verify(!screen.item.awaitingFinalPosition)
         verify(screen.item.moveInputAvailable)
