@@ -7783,6 +7783,31 @@ TestCase {
     // asks for the backend's board, and a look before the hour waits on. A
     // clock set forward looks the same here; the backend's board, on a clock
     // that counts sleep and no setting, gives the rest of the wait.
+    // The wait's timer runs at most a minute at a time, and a clock set back
+    // holds the steady time still: a timer that fires with time left counts
+    // on rather than stopping, and asks for the board once the wait is over.
+    function test_aGiftWaitFiredWithTimeLeftCountsOn() {
+        var wall = 1800000000000
+        SteadyClock.reset(function() { return wall })
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: false,
+                                                     give_time_resets_days: 3, give_time_available_in_ms: 200}))
+        var giftWait = findChild(screen.item, "giveTimeWait")
+        verify(giftWait.running)
+        compare(giftWait.interval, 200)
+        function snapshotRequests() {
+            return Array.prototype.filter.call(endpoint.sentMessages, function(message) {
+                return message.type === "RequestBoardSnapshot" && message.game_id === "corrA"
+            }).length
+        }
+        wait(500)
+        verify(giftWait.running)
+        compare(snapshotRequests(), 0)
+        wall += 200
+        tryCompare(giftWait, "running", false)
+        compare(snapshotRequests(), 1)
+    }
+
     function test_theGiftWaitCountsTheTabletsSleep_data() {
         return [{tag: "slept past the hour", sleptMs: 3000001, lapsed: true, leftMs: 0},
                 {tag: "slept part of it", sleptMs: 1200000, lapsed: false, leftMs: 0},
