@@ -15617,6 +15617,32 @@ TestCase {
     // A finish whose moves had a gap and whose final position Lichess could
     // not give still takes the finished board that comes later: only a
     // finish whose position is shown keeps it.
+    // A finish with no final position stops a running clock where it stands
+    // at the finish, not where the board's last tick left it: the tick runs
+    // once a second at most, and not at all while the tablet sleeps.
+    function test_anUnavailableFinishStopsTheClockAsOfTheFinish() {
+        var wall = 1800000000000
+        SteadyClock.reset(function() { return wall })
+        var gameId = "running1"
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        app.openGame(gameId)
+        var board = screen.item
+        endpoint.reply(Object.assign(boardState(gameId), {
+            fen: e5, position_history: [startFen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", e5],
+            move_history: ["e4", "e5"], initial_clock_ms: 600000, white_time_ms: 60000, black_time_ms: 50000
+        }))
+        verify(findChild(board, "boardClockTimer").running)
+        compare(board.displayClockFor("white"), 60000)
+        wall += 5400
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: gameId, your_color: "white",
+                        outcome: {result: "black", reason: "Time forfeit"}})
+        verify(board.gameOver && board.finalPositionUnavailable)
+        compare(board.displayClockFor("white"), 55000)
+        compare(board.displayClockFor("black"), 50000)
+        wall += 3000
+        compare(board.displayClockFor("white"), 55000)
+    }
+
     function test_anUnavailableFinishAfterAGapTakesTheLateFinalBoard() {
         var gameId = "linked01"
         var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
