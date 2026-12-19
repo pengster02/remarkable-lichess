@@ -581,6 +581,8 @@ TestCase {
              rematch: true, newOpponent: false},
             {tag: "computer game", terms: {level: 4, minutes: 5, increment: 3, rated: false, color: "black"},
              rematch: true, newOpponent: false},
+            {tag: "computer game, level 1", terms: {level: 1, minutes: 5, increment: 3, rated: false, color: "black"},
+             rematch: true, newOpponent: false},
             {tag: "seek game", terms: {username: "Rival", minutes: 10, increment: 5, rated: true, color: "black",
                                        new_opponent: true},
              rematch: true, newOpponent: true},

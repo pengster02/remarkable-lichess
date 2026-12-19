@@ -7691,6 +7691,7 @@ TestCase {
     // back. A newer board restarts or ends the wait.
     function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour_data() {
         return [{tag: "the wait lapses", next: null, shown: true},
+                {tag: "the wait lapses in a one-day game", next: null, shown: true, days: 1},
                 {tag: "a newer board restarts it", shown: false, waiting: true,
                  next: {turn: "black", legal_moves: [], can_give_time: false, give_time_resets_days: 3,
                         give_time_available_in_ms: 600000}},
@@ -7705,9 +7706,10 @@ TestCase {
     }
 
     function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour(data) {
+        var days = data.days || 3
         app.openGame("corrA")
         endpoint.reply(correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: false,
-                                                     give_time_resets_days: 3, give_time_available_in_ms: 200}))
+                                                     give_time_resets_days: days, give_time_available_in_ms: 200}))
         var board = screen.item
         board.showGameActions = true
         var gift = findChild(board, "giveTimeAction")
@@ -7726,9 +7728,9 @@ TestCase {
             tryVerify(function() { return snapshotRequests() === 1 })
             verify(!gift.visible)
             endpoint.reply(correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: true,
-                                                         give_time_resets_days: 3}))
+                                                         give_time_resets_days: days}))
             verify(gift.visible)
-            compare(gift.actionText, "Reset opponent's clock to 3 days")
+            compare(gift.actionText, "Reset opponent's clock to " + (days === 1 ? "1 day" : days + " days"))
         } else {
             wait(400)
             verify(!gift.visible)
@@ -7833,6 +7835,39 @@ TestCase {
         endpoint.reply({type: "GameActionCompleted", game_id: "active", action: "AddTime",
                         request_id: second, seconds: 15})
         compare(screen.item.statusText, "Draw · Agreement")
+    }
+
+    // The Actions button stands out only when it has something to say: an
+    // action on its way, the opponent's offer, the opponent gone, or the
+    // game over. A plain live game leaves it plain.
+    function test_theActionsButtonStandsOutOnlyWithSomethingToSay_data() {
+        return [{tag: "a plain live game", highlighted: false},
+                {tag: "an action on its way", sendAction: true, highlighted: true},
+                {tag: "the opponent's draw offer", flag: "draw_offered_by_opponent", highlighted: true},
+                {tag: "the opponent's takeback offer", flag: "takeback_offered_by_opponent", highlighted: true},
+                {tag: "the opponent gone", departure: true, highlighted: true},
+                {tag: "the game over", finish: true, highlighted: true}]
+    }
+
+    function test_theActionsButtonStandsOutOnlyWithSomethingToSay(data) {
+        app.openGame("active")
+        var snapshot = boardState("active")
+        snapshot.game_stream_connected = true
+        if (data.flag) snapshot[data.flag] = true
+        if (data.departure) snapshot.opponent_departure = {claim_win_in_seconds: 12}
+        endpoint.reply(snapshot)
+        var board = screen.item
+        if (data.sendAction) {
+            board.requestGameAction({type: "AddTime", seconds: 15}, "AddTime")
+            compare(board.gameActionsLabel(), "Working…")
+        }
+        if (data.finish) {
+            endpoint.finishGame("active", "draw", "Agreement")
+            board.showGameOverDialog = false
+        }
+        var actions = findChild(board, "boardGameActionsButton")
+        verify(actions.visible)
+        compare(actions.highlighted, data.highlighted)
     }
 
     function test_timeGiftConfirmationSurvivesClockAndOfferUpdates() {
