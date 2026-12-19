@@ -8333,12 +8333,15 @@ TestCase {
             app.setLiveClockEnabled(true)
             return
         }
+        // It asks at the deadline the board names, not before.
+        compare(timer.interval, 400)
         compare(snapshotRequests(), before)
         tryCompare(timer, "running", false, 2000)
         compare(snapshotRequests(), before + 1)
         // An answer from before Lichess's deadline names it again.
         endpoint.reply(Object.assign({}, snapshot, {first_move_time_ms: 300}))
         verify(timer.running)
+        compare(timer.interval, 300)
         tryVerify(function() { return snapshotRequests() === before + 2 }, 2000)
         // The answer with the clock running ends the wait.
         endpoint.reply(Object.assign({}, snapshot, {first_move_time_ms: null, main_clock_paused: false}))

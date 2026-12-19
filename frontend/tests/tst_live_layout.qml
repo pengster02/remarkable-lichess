@@ -1180,6 +1180,11 @@ TestCase {
             verify(rectIn(strip, board).y + strip.height <= board.height - theme.pageBottomMargin)
             var lines = shownLines(strip)
             compare(lines.length, data.lines)
+            // The lines share the strip's width, a gap apart, edge to edge.
+            compare(lines.length, strip.lineCount)
+            compare(rectIn(lines[0], strip).x, 0)
+            var lastLine = rectIn(lines[lines.length - 1], strip)
+            fuzzyCompare(lastLine.x + lastLine.w, strip.width, 0.5)
             for (var line of lines) {
                 for (var text of visibleTexts(line)) verify(!text.truncated, text.text)
                 verify(findChild(line, "whiteMoveCell").width >= theme.touchTarget)
