@@ -731,6 +731,9 @@ TestCase {
         var cardRect = rectIn(panel, board)
         var pages = findChild(result.item, "dialogPager").pageCount
         var kept = board.resultChatLineFits
+        // A plain card has room for the line on every canvas: only notices
+        // can take it.
+        if (!data.notices) verify(kept, "a plain result card keeps room for the line")
         if (!data.before) {
             compare(shown.text, "")
             compare(shown.visible, kept)
