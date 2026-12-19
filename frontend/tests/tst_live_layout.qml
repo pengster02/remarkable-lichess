@@ -1435,7 +1435,20 @@ TestCase {
 
         board.showHistoryPosition(1)
         verify(board.viewingHistory)
-        verify(findChild(board, "boardReturnToLiveButton").visible && !next.visible)
+        var returnToLive = findChild(board, "boardReturnToLiveButton")
+        verify(returnToLive.visible && !next.visible && waitForRendering(returnToLive))
+        // Actions | Moves | Return to live take the row edge to edge, and
+        // Actions, whose labels run longer ("Connection details"), keeps
+        // the wider slot.
+        var toolbar = findChild(board, "boardToolbar")
+        var row = rectIn(toolbar, board)
+        var slots = [findChild(board, "boardGameActionsButton"), findChild(board, "boardMovesButton"), returnToLive]
+            .map(function(button) { return rectIn(button, board) })
+        fuzzyCompare(slots[0].x, row.x, 0.5)
+        for (var i = 1; i < slots.length; i++)
+            fuzzyCompare(slots[i].x, slots[i - 1].x + slots[i - 1].w + toolbar.spacing, 0.5)
+        fuzzyCompare(slots[2].x + slots[2].w, row.x + toolbar.width, 0.5)
+        verify(slots[0].w > slots[2].w, slots[0].w + " " + slots[2].w)
         board.returnToLive()
         verify(next.visible)
 
