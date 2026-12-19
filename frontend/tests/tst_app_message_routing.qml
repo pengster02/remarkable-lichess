@@ -15110,7 +15110,10 @@ TestCase {
             {tag: "unavailable position after replay", loaded: true, fallback: true, archiveResult: false},
             {tag: "verified archive wins over late snapshot", loaded: true, fallback: false, archiveResult: true},
             {tag: "verified archive wins over earlier snapshot", loaded: false, fallback: false, archiveResult: true},
-            {tag: "export already says rated", loaded: true, fallback: false, archiveResult: false, archiveRated: true}
+            {tag: "export already says rated", loaded: true, fallback: false, archiveResult: false, archiveRated: true},
+            {tag: "export says casual", loaded: true, fallback: false, archiveResult: false, archiveRated: false},
+            {tag: "unverified side", loaded: true, fallback: false, archiveResult: false, unverified: true},
+            {tag: "unavailable position with a side", loaded: true, fallback: true, archiveResult: false, keepSide: true}
         ]
     }
 
@@ -15127,15 +15130,17 @@ TestCase {
                       moves: [], fens: [startFen],
                       archive_outcome: data.archiveResult ? {result: "draw", termination: "Time expired"} :
                           {termination: "Unknown finish", termination_unspecified: true, draw_compatible: true}}
-        if (data.archiveRated) replay.archive_rated = true
+        if (data.archiveRated !== undefined) replay.archive_rated = data.archiveRated
         if (data.loaded) endpoint.reply(replay)
 
         var snapshot = boardState("finished")
         snapshot.rated = true
         snapshot.outcome = {result: "black", reason: "Resignation", rating_diff: 0}
+        snapshot.opponent_player = {name: "Rival", rating: 1500, provisional: true}
+        if (data.unverified) snapshot.your_color_unverified = true
         if (data.fallback) {
             snapshot.type = "FinalPositionUnavailable"
-            snapshot.your_color = null
+            if (!data.keepSide) snapshot.your_color = null
         }
         endpoint.reply(Object.assign({}, snapshot, {game_id: "unrelated"}))
         if (data.loaded) compare(screen.item.game.result, data.archiveResult ? "draw" : "")
@@ -15146,12 +15151,19 @@ TestCase {
             compare(board.gameResult, data.fallback ? "black" : "loss")
             endpoint.reply(replay)
         }
+        var casual = data.archiveRated === false
+        var sideless = (data.fallback && !data.keepSide) || data.unverified === true
         compare(screen.item.pgnGameId, "finished")
-        compare(screen.item.game.result, data.archiveResult ? "draw" : (data.fallback ? "black" : "loss"))
+        compare(screen.item.game.result, data.archiveResult ? "draw" : (sideless ? "black" : "loss"))
         compare(screen.item.game.termination, data.archiveResult ? "Time expired" : "Resignation")
-        compare(screen.item.game.your_color, data.fallback ? null : "white")
-        compare(screen.item.game.rating_diff, 0)
-        compare(screen.item.game.rated, true)
+        compare(screen.item.game.your_color, sideless ? null : "white")
+        compare(screen.item.game.opponent_name, sideless ? null : "Rival")
+        if (!sideless) {
+            compare(screen.item.game.opponent_rating, 1500)
+            compare(screen.item.game.opponent_provisional, true)
+        }
+        compare(screen.item.game.rating_diff, casual ? null : 0)
+        compare(screen.item.game.rated, !casual)
         // A repeat of the final packet once Review has settled changes nothing.
         var settled = screen.item.game
         endpoint.reply(snapshot)
