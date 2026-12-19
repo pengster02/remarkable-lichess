@@ -6410,6 +6410,38 @@ TestCase {
         compare(screen.item, settings)
     }
 
+    // The chooser stays open while a game is left in it and closes with
+    // the last one.
+    function test_theDraftChooserClosesWithItsLastGame() {
+        var draft = function(gameId, revision) {
+            return {gameId: gameId, revision: revision, requestId: null, error: "",
+                    variations: {positions: [{fen: startFen, nodes: []}]}, game: null}
+        }
+        app.reviewVariationDrafts = {"a:1": draft("a", 1), "b:1": draft("b", 2)}
+        findChild(app, "variationRecoveryButton").clicked()
+        var dialog = findChild(app, "variationRecoveryDialog")
+        verify(dialog.visible)
+        app.reviewVariationDrafts = {"b:1": draft("b", 2)}
+        verify(dialog.visible)
+        verify(findChild(dialog, "recoverVariationGame-b").visible)
+        app.reviewVariationDrafts = {}
+        verify(!dialog.visible)
+    }
+
+    // Before any connection check, the first sign-in page says Connecting…
+    // with the hollow dot, not Online.
+    function test_theFirstSignInPageStartsItsConnectionUnknown() {
+        var component = Qt.createComponent("../ui/main.qml")
+        var fresh = createTemporaryObject(component, this)
+        verify(fresh)
+        findChild(fresh, "testAppLoadEndpoint").reply({type: "AuthenticationRequired"})
+        var bar = findChild(fresh, "connectivityBar")
+        verify(bar.visible)
+        verify(!fresh.online)
+        compare(fresh.connectivityLabel(false), "Connecting…")
+        verify(findChild(fresh, "topBarStatusDot").border.width > 0)
+    }
+
     // An accept Lichess refused after the player left Home is named when
     // Home opens again; a wait is not, since the cooldown shows itself.
     function test_aRefusedAcceptWaitsForHome_data() {
@@ -11587,6 +11619,29 @@ TestCase {
         compare(gamesOnlyReads().length, before + 2, "the last move in the minute is read when it ends")
     }
 
+    // One move's read is all the minute owes: with no second move, its end
+    // reads nothing more.
+    function test_aSingleMoveLeavesNoGamesReadQueued() {
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA", {}))
+        var board = screen.item
+        var before = gamesOnlyReads().length
+        board.onBoardGesture("e2", "e4")
+        if (board.pendingMoveConfirmation) board.confirmPendingMove()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "MakeMove")
+        endpoint.reply(correspondenceState("corrA", {fen: e4, turn: "black", legal_moves: [], last_move: ["e2", "e4"],
+            position_history: [startFen, e4], move_history: ["e4"], resolved_move_request_id: request.request_id}))
+        endpoint.reply({type: "MoveSubmitted", game_id: "corrA", request_id: request.request_id})
+        compare(gamesOnlyReads().length, before + 1)
+        var spacing = findChild(app, "accountRereadSpacing")
+        verify(spacing.running)
+        spacing.stop()
+        spacing.triggered()
+        compare(gamesOnlyReads().length, before + 1)
+    }
+
     // A correspondence move rereads the games list at most once a minute;
     // a read the old account queued does not run for the next account.
     function test_aQueuedGamesReadStaysWithItsAccount() {
@@ -12186,6 +12241,18 @@ TestCase {
             compare(waitOnACorrespondenceChallenge("corr0002").text, home)
         }
         verify(!app.challengeListUnreadable)
+    }
+
+    // Replies that share the invitation list's handling list no challenges
+    // of their own: a listed rematch offer outlives them.
+    function test_aListedRematchOfferOutlivesOtherChallengeReplies() {
+        function offerIds() { return app.rematchOffers.map(function(offer) { return offer.id }) }
+        endpoint.reply({type: "PendingChallenges", challenges: [{id: "rematch1", challenger: "Kite", rematch_of: "game0001"}]})
+        compare(offerIds(), ["rematch1"])
+        endpoint.reply({type: "GameHistory", request_id: 999999, games: []})
+        endpoint.reply({type: "ChallengesLoadFailed", retryable: true, message: "Lichess did not answer."})
+        compare(offerIds(), ["rematch1"])
+        compare(app.listedRematchOffers.length, 1)
     }
 
     // A withdrawal holds invitation answers back as another answer does; its
