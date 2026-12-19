@@ -140,6 +140,20 @@ TestCase {
              expected: function(id) {
                  return {type: "ChallengeAi", request_id: id, level: 3, minutes: 10, increment: 5, color: "black"}
              }},
+            // lila's correspondence choices start at one day per move.
+            {tag: "friend, one day per move",
+             request: {kind: "challenge", username: "Rival", days: 1, rated: true, color: "black"},
+             mode: "challenge", summary: "Rival · 1 day per move · Rated · Black",
+             expected: function(id) {
+                 return {type: "CreateChallenge", request_id: id, username: "Rival", days: 1, rated: true,
+                         color: "black"}
+             }},
+            {tag: "computer, level 1",
+             request: {kind: "computer", level: 1, minutes: 3, increment: 2, rated: false, color: "white"},
+             mode: "computer",
+             expected: function(id) {
+                 return {type: "ChallengeAi", request_id: id, level: 1, minutes: 3, increment: 2, color: "white"}
+             }},
             {tag: "computer, a long increment",
              request: {kind: "computer", level: 5, minutes: 5, increment: 180, rated: false, color: "white"},
              mode: "computer",
@@ -266,6 +280,9 @@ TestCase {
         return [
             {tag: "no opponent", request: {kind: "challenge", username: "", minutes: 5, increment: 3, color: "black"}},
             {tag: "no level", request: {kind: "computer", level: 9, minutes: 5, increment: 3, color: "black"}},
+            {tag: "level 0", request: {kind: "computer", level: 0, minutes: 5, increment: 3, color: "black"}},
+            {tag: "days Lichess does not offer",
+             request: {kind: "challenge", username: "Rival", days: 4, rated: false, color: "white"}},
             {tag: "half minutes", request: {kind: "seek", minutes: 1.5, increment: 0, rated: false}},
             {tag: "a start Lichess does not take",
              request: {kind: "challenge", username: "Rival", limit_seconds: 20, increment: 3, color: "black"}},
@@ -303,6 +320,22 @@ TestCase {
         compare(SeekMemory.takeQueuedGame(), null)
     }
 
+    // The app's first request is numbered 1. A replay sent with it holds
+    // Cancel back for a moment like any other.
+    function test_theFirstRequestsCancelWaitsAMoment() {
+        requestSequence = 0
+        var screen = openWith({kind: "seek", minutes: 10, increment: 0, rated: false})
+        compare(sentMessages[0].request_id, 1)
+        var guard = findChild(screen, "queuedSendGuard")
+        verify(guard.running)
+        var cancel = findChild(screen, "cancelMatchButton")
+        cancel.clicked()
+        compare(sentMessages.length, 1)
+        tryVerify(function() { return !guard.running }, 3000)
+        cancel.clicked()
+        compare(sentMessages[1].type, "CancelMatch")
+    }
+
     // New game opened with a replay and left in the same moment, as when a
     // game starts with the tap, sends nothing. Its queued send ran on the
     // discarded screen, and a challenge no screen showed or would cancel
@@ -325,6 +358,8 @@ TestCase {
         var screen = openWith({kind: "challenge", username: "Rival", minutes: 5, increment: 3, rated: true,
                                color: "black"}, {matchCreationCoolingDown: true})
         compare(sentMessages.length, 0)
+        // Nothing was sent, so there is no Cancel to hold back.
+        verify(!findChild(screen, "queuedSendGuard").running)
         verify(!SeekMemory.hasQueuedGame())
         compare(screen.mode, "challenge")
         compare(findChild(screen, "usernameField").text, "Rival")
