@@ -1179,8 +1179,14 @@ TestCase {
     }
 
     // The start can reach the app before the board stream's refusal; that
-    // refusal is then retried once, as the start's arrival would have.
-    function test_anAcceptedRematchRefusedAfterItsStartIsRetriedOnce() {
+    // refusal is then retried once, as the start's arrival would have. A
+    // snapshot the backend made itself, not from the game's stream, is no
+    // answer from that stream and spends nothing.
+    function test_anAcceptedRematchRefusedAfterItsStartIsRetriedOnce_data() {
+        return [{tag: "refused first"}, {tag: "a snapshot not from its stream first", snapshot: true}]
+    }
+
+    function test_anAcceptedRematchRefusedAfterItsStartIsRetriedOnce(data) {
         openApp()
         endpoint.reply(finished(friendTerms))
         endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
@@ -1191,6 +1197,10 @@ TestCase {
         var next = findChild(app, "screenLoader").item
         var resumes = function() {
             return sentOfType("ResumeGame").filter(function(message) { return message.game_id === "next1234" }).length
+        }
+        if (data.snapshot) {
+            endpoint.reply(Object.assign(finished(), {game_id: "next1234", outcome: undefined,
+                                                      awaiting_game_start: true}))
         }
         endpoint.reply({type: "GameStarted", game_id: "next1234"})
         compare(resumes(), 1)

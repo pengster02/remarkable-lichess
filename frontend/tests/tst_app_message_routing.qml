@@ -8658,7 +8658,8 @@ TestCase {
     }
 
     // The bar's action buttons are compact, so they stay inside its one-row
-    // height instead of hanging over the page below it.
+    // height instead of hanging over the page below it, and filled, so they
+    // stand out from its title and status.
     function test_theTopBarsActionsStayInsideTheBar() {
         var bar = findChild(app, "connectivityBar")
         openHomeWithFiftyGames()
@@ -8676,6 +8677,7 @@ TestCase {
             var top = button.mapToItem(bar, 0, 0).y
             verify(top >= 0 && top + button.height <= bar.height,
                    button.objectName + " spans " + top + " to " + (top + button.height) + " of " + bar.height)
+            verify(button.highlighted, button.objectName)
         })
     }
 
@@ -13015,6 +13017,17 @@ TestCase {
         compare(login.statusText(), "Lichess sign-in is temporarily unavailable.")
     }
 
+    // Sign-in replies are the sign-in screen's alone: one that turns up
+    // while signed in, even with no request number, holds no next sign-in.
+    function test_aSignInReplyWhileSignedInHoldsNoNextSignIn() {
+        app.navigateTo("HomeScreen.qml")
+        verify(app.hasToken)
+        var timer = findChild(app, "signInCooldown")
+        endpoint.reply({type: "LoginFailed", reason: "Lichess limited sign-in requests.", retry_after_ms: 60000})
+        verify(!timer.running)
+        compare(timer.message, "")
+    }
+
     // A wait that holds only the account that met it leaves sign-in open:
     // a reloaded app asks for a code and takes a token, and that account's
     // refusal says why without holding the next try, another account's.
@@ -15292,7 +15305,9 @@ TestCase {
     }
 
     function test_lateAbortCorrectsTheBoardAndReview_data() {
-        return [{tag: "pending replay", pending: true}, {tag: "open replay", pending: false}]
+        return [{tag: "pending replay", pending: true}, {tag: "open replay", pending: false},
+                {tag: "pending replay, stream's finish", pending: true, stream: true},
+                {tag: "open replay, stream's finish", pending: false, stream: true}]
     }
 
     function test_lateAbortCorrectsTheBoardAndReview(data) {
@@ -15315,8 +15330,13 @@ TestCase {
         }
 
         endpoint.reply({type: "GameFinished", game_id: "another", aborted: true})
-        endpoint.reply({type: "GameFinished", game_id: "abrt0001", rated: true, aborted: true})
-        if (data.pending) compare(screen.item.statusText, "Aborted")
+        if (data.stream) {
+            endpoint.reply({type: "GameStreamReconnecting", game_id: "another", finish: {rated: true, aborted: true}})
+            endpoint.reply({type: "GameStreamReconnecting", game_id: "abrt0001", finish: {rated: true, aborted: true}})
+        } else endpoint.reply({type: "GameFinished", game_id: "abrt0001", rated: true, aborted: true})
+        // A finished board leaves reconnects alone; the account's own finish
+        // event, which the stream's finish repeats, corrects its card.
+        if (data.pending && !data.stream) compare(screen.item.statusText, "Aborted")
         var delta = {type: "RatingDiff", game_id: "abrt0001", rating_diff: 14}
         endpoint.reply(delta)
         if (data.pending) endpoint.reply(replay)
