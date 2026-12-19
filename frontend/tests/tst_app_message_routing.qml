@@ -7907,6 +7907,44 @@ TestCase {
         verify(!berserk.visible)
     }
 
+    // Each game action Lichess gates is in Actions only where the board
+    // says it may be used: a missing or false field leaves it out.
+    function test_eachGatedActionShowsOnlyWhereLichessAllowsIt_data() {
+        var actions = [{name: "Offer draw", flag: "can_offer_draw", control: "drawOfferAction"},
+                       {name: "Offer takeback", flag: "can_offer_takeback", control: "offerTakebackButton"},
+                       {name: "Give time", flag: "can_give_time", control: "giveTimeAction"},
+                       {name: "Abort", flag: "can_abort", actionText: "Abort"}]
+        var rows = []
+        actions.forEach(function(action) {
+            rows.push(Object.assign({tag: action.name + ", allowed", allowed: true}, action))
+            rows.push(Object.assign({tag: action.name + ", not said"}, action))
+            rows.push(Object.assign({tag: action.name + ", refused", allowed: false}, action))
+        })
+        return rows
+    }
+
+    function test_eachGatedActionShowsOnlyWhereLichessAllowsIt(data) {
+        app.openGame("gated")
+        var snapshot = boardState("gated")
+        snapshot.game_stream_connected = true
+        if (data.allowed !== undefined) snapshot[data.flag] = data.allowed
+        endpoint.reply(snapshot)
+        var board = screen.item
+        board.showGameActions = true
+        var menu = findChild(board, "gameActionsLoader").item
+        function byText(item) {
+            if (item.actionText === data.actionText) return item
+            for (var i = 0; i < item.children.length; i++) {
+                var found = byText(item.children[i])
+                if (found) return found
+            }
+            return null
+        }
+        var control = data.control ? findChild(menu, data.control) : byText(menu)
+        verify(control !== null)
+        compare(control.visible, data.allowed === true)
+    }
+
     function test_timeGiftConfirmationSurvivesClockAndOfferUpdates() {
         app.openGame("active")
         var snapshot = boardState("active")
@@ -15302,6 +15340,9 @@ TestCase {
                 position_history: null, move_history: null, appended_move: "d5"}))
             compare(board.moveHistory, ["e4", "d5"])
             verify(!board.moveHistoryIncomplete)
+            // The next position id continues the line: the history Review
+            // would replay stays whole.
+            verify(board.reviewHistoryComplete)
             compare(snapshots(), [])
             return
         }
