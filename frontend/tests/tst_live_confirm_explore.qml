@@ -470,6 +470,12 @@ TestCase {
         verify(findChild(board, "boardBackToGameButton").visible)
         verify(!findChild(board, "boardGameActionsButton").visible)
         verify(!findChild(board, "boardMovesButton").visible)
+        // Previous and Next step along the line tried, not while a move
+        // tried is on its way.
+        var previous = findChild(board, "boardExplorePreviousButton")
+        var next = findChild(board, "boardExploreNextButton")
+        verify(previous.visible && next.visible)
+        verify(!previous.enabled && !next.enabled)
 
         board.onSquareTapped("g1")
         verify(findChild(board, "boardSquare-f3").isLegalDestination)
@@ -480,13 +486,16 @@ TestCase {
         compare([piece("g1"), piece("f3")], ["", "wN"])
         verify(marked("g1") && marked("f3"))
         compare(sorted(board.flashSquares), ["e5", "e7", "f3", "g1"])
+        verify(previous.enabled && !next.enabled)
         // Either side moves in Explore, as on an analysis board.
         board.onBoardGesture("b8", "c6")
         var black = last("MakeAnalysisMove")
         compare([black.fen, black.from, black.to], [afterNf3, "b8", "c6"])
+        verify(!previous.enabled && !next.enabled)
         endpoint.reply(analysisMove(black, afterNc6, "Nc6"))
         compare(piece("c6"), "bN")
         compare(board.exploreIndex, 2)
+        verify(previous.enabled && !next.enabled)
         var lines = findChild(board, "recentMovesStrip")
         verify(lines.visible)
         compare(board.recentMoveRows(4).length, 1)
@@ -494,12 +503,14 @@ TestCase {
         compare(board.recentMoveRows(4)[0].white.san, "Nf3")
         compare(board.recentMoveRows(4)[0].black.san, "Nc6")
 
-        findChild(board, "boardExplorePreviousButton").clicked()
+        previous.clicked()
         compare(board.fen, afterNf3)
-        findChild(board, "boardExploreNextButton").clicked()
+        verify(previous.enabled && next.enabled)
+        next.clicked()
         compare(board.fen, afterNc6)
         board.showExploreStep(0)
         compare(board.fen, afterE5)
+        verify(!previous.enabled && next.enabled)
 
         // Nothing reached the game: no MakeMove, no gate, same game position.
         board.requestMove("g1", "f3", null)
