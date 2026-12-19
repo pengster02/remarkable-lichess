@@ -14773,6 +14773,8 @@ TestCase {
             {tag: "explicit replay matches the terminal Board", mode: "matching"},
             {tag: "explicit replay misses the final move", mode: "short"},
             {tag: "explicit replay conflicts with the frozen start", mode: "split"},
+            {tag: "inferred replay against the frozen start", mode: "split", inferred: true},
+            {tag: "inferred replay against the frozen start, final line unsent", mode: "split", inferred: true, noLine: true},
             {tag: "legacy replay without a game ID releases on entry", mode: "legacy"},
             {tag: "already terminal Board releases on entry", mode: "settled", inferred: true},
             {tag: "initial permanent refusal has no pending frame", mode: "refused", inferred: true}
@@ -14849,9 +14851,17 @@ TestCase {
             var board = screen.item
             verify(board.awaitingFinalPosition && !board.moveInputAvailable)
             compare(attachment(), [resumed])
-            endpoint.reply(Object.assign({}, terminal, {fen: start, position_history: null, move_history: null}))
+            var finalPacket = Object.assign({}, terminal, {fen: start, position_history: null, move_history: null})
+            if (data.noLine) delete finalPacket.terminal_line_hash
+            endpoint.reply(finalPacket)
             verify(board.gameOver)
             compare(board.retainedReviewAvailable, data.inferred === true)
+            if (data.inferred) {
+                // The kept export is checked against the final line: without
+                // one, an export wait holds Review back.
+                endpoint.reply({type: "GameExportCooldown", retry_after_ms: 60000})
+                compare(findChild(board, "reviewFinishedGameButton").enabled, !data.noLine)
+            }
             compare(attachment(), [resumed])
             app.navigateTo("HomeScreen.qml")
         } else if (data.mode === "unavailable" || data.mode === "failed") {
