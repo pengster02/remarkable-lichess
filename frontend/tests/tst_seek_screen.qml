@@ -3537,6 +3537,30 @@ TestCase {
         }
     }
 
+    // A page turned before the refusal's turn runs is the user's choice:
+    // the turn is dropped and the page stays.
+    function test_aPageTurnedFirstKeepsTheRefusalFromTurning() {
+        var pager = findChild(seek, "seekFlickable")
+        var target = findChild(seek, "playerChallengeSection")
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = "a"
+        screenArea.height = 670
+        try {
+            verify(waitForRendering(seek))
+            pager.moveTo(0)
+            verify(!inPage(target))
+            seek.submitChallenge()
+            verify(seek.formError.length > 0)
+            pager.firstPage()
+            wait(50)
+            compare(pager.contentY, 0)
+            verify(!inPage(target))
+            verify(seek.formError.length > 0)
+        } finally {
+            screenArea.height = 1600
+        }
+    }
+
     // A post with no answer stops holding New game back once its lifetime
     // runs out, and its message goes with it without another tap.
     function test_theHoldsMessageGoesWhenThePostRunsOut() {
