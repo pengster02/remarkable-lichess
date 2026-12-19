@@ -169,7 +169,8 @@ TestCase {
         var pager = findChild(screen, "settingsFlickable")
         var viewport = findChild(pager, "pagedViewport")
         var controls = controlsOf(screen)
-        var cards = ["appearanceSection", "displaySection", "gameplaySection", "accountGroup"]
+        var cards = ["appearanceSection", "boardThemeControl", "pieceSetControl", "displaySection",
+                     "gameplaySection", "aboutSection", "accountGroup"]
         var seen = {}
         pager.moveTo(0)
         for (var page = 1; page <= pager.pageCount; ++page) {
@@ -181,16 +182,31 @@ TestCase {
                 var y = contentY(screen, controls[i])
                 var overlap = Math.min(bottom, y + controls[i].height) - Math.max(top, y)
                 if (overlap <= 0.5) continue
+                if (controls[i].height > pager.pageHeight + 0.5) {
+                    // Taller than a page (the board in landscape): it opens
+                    // a page of its own and runs on from there.
+                    if (y < top - 0.5) continue
+                    verify(Math.abs(y - top) <= 0.5, controls[i].objectName + " taller than a page starts inside page " + page)
+                    seen[controls[i].objectName] = true
+                    continue
+                }
                 verify(y >= top - 0.5 && y + controls[i].height <= bottom + 0.5,
                        controls[i].objectName + " is cut on page " + page)
                 seen[controls[i].objectName] = true
             }
             for (var c = 0; c < cards.length; ++c) {
                 var card = findChild(screen, cards[c])
-                if (card.height > pager.pageHeight) continue
-                var cardOverlap = Math.min(bottom, card.y + card.height) - Math.max(top, card.y)
+                var cardY = contentY(screen, card)
+                // The account group pages with room for the Cancel row an
+                // armed sign-out adds; where that does not fit a page it
+                // breaks between the About card and the button.
+                var planned = card.height
+                if (cards[c] === "accountGroup" && !screen.logOutArmed)
+                    planned += theme.touchTarget + theme.spacingXs
+                if (planned > pager.pageHeight + 0.5) continue
+                var cardOverlap = Math.min(bottom, cardY + card.height) - Math.max(top, cardY)
                 if (cardOverlap <= 0.5) continue
-                verify(card.y >= top - 0.5 && card.y + card.height <= bottom + 0.5,
+                verify(cardY >= top - 0.5 && cardY + card.height <= bottom + 0.5,
                        cards[c] + " is cut on page " + page)
             }
             if (page < pager.pageCount) {
@@ -283,6 +299,14 @@ TestCase {
         compare(row.title, data.title)
         // The current choice is the row's second line, where switches explain.
         compare(row.subtitle, data.labels[data.current])
+        for (var named in data.labels) {
+            settings[data.property] = named
+            compare(row.subtitle, data.labels[named], named)
+        }
+        // A value the list does not offer names nothing rather than failing.
+        settings[data.property] = "later"
+        compare(row.subtitle, "")
+        settings[data.property] = data.current
         verify(row.chevron)
         verify(!findChild(row, "listRowTitle").truncated)
         verify(findChild(row, "listRowSubtitle").font.pixelSize >= theme.fontSmall)
@@ -309,7 +333,9 @@ TestCase {
             verify(!findChild(option, "listRowTitle").truncated, id)
             verify(findChild(option, "listRowSubtitle").font.pixelSize >= theme.fontSmall)
             verify(option.subtitle.length > 0, id)
+            verify(!findChild(option, "listRowSubtitle").truncated, id)
             compare(option.checked, id === data.current)
+            compare(option.highlighted, id === data.current)
             count += 1
         }
         compare(findChild(loader.item, data.prefix + "Option-later"), null)
@@ -350,11 +376,21 @@ TestCase {
             compare(tile.selected, option.id === settings.boardTheme)
             verifySelectionMarks(tile)
             var style = createTemporaryObject(styleComponent, testCase, {boardTheme: option.id})
-            var squares = squaresIn(findChild(tile, "settingsChoiceSample"))
+            var sample = findChild(tile, "settingsChoiceSample")
+            var squares = squaresIn(sample)
             compare(squares.length, 4)
             for (var s = 0; s < squares.length; ++s) {
                 compare(squares[s].lightSquareColor, style.lightSquare)
                 compare(squares[s].darkSquareColor, style.darkSquare)
+                // A checker that starts light at the top left, as a8 does
+                // from White's side.
+                var at = squares[s].mapToItem(sample, 0, 0)
+                var column = Math.round(at.x / squares[s].width)
+                var rank = Math.round(at.y / squares[s].height)
+                compare(squares[s].isLight, (column + rank) % 2 === 0, option.id + " square " + s)
+                // Two by two, the squares fill the sample.
+                fuzzyCompare(squares[s].width, sample.width / 2, 0.5)
+                fuzzyCompare(squares[s].height, sample.height / 2, 0.5)
             }
             applied = []
             showControl(settings, tile)
@@ -372,17 +408,92 @@ TestCase {
             verify(!findChild(pieceTile, "settingsChoiceLabel").truncated, pieces.id + " label is truncated")
             compare(pieceTile.selected, pieces.id === settings.pieceSet)
             verifySelectionMarks(pieceTile)
-            var samples = squaresIn(findChild(pieceTile, "settingsChoiceSample"))
+            var pieceSample = findChild(pieceTile, "settingsChoiceSample")
+            var samples = squaresIn(pieceSample)
             verify(samples.length >= 3)
             for (var k = 0; k < samples.length; ++k) {
                 compare(samples[k].pieceSet, pieces.id)
                 verify(samples[k].pieceCode.length > 0)
+                // The pieces stand on alternating squares, light first.
+                var column2 = Math.round(samples[k].mapToItem(pieceSample, 0, 0).x / samples[k].width)
+                compare(samples[k].isLight, column2 % 2 === 0, pieces.id + " sample " + k)
             }
             applied = []
             showControl(settings, pieceTile)
             mouseClick(pieceTile, pieceTile.width / 2, pieceTile.height / 2)
             compare(applied, [["pieceSet", pieces.id]])
         }
+    }
+
+    // Each picker's tiles share its width: the last tile in a row ends at the
+    // picker's right edge, whatever the number of columns.
+    function test_appearanceTilesFillTheirPicker_data() {
+        return [
+            {tag: "Paper Pro Move", width: 960, height: 1696},
+            {tag: "reMarkable 2", width: 1404, height: 1776},
+            {tag: "Paper Pro", width: 1620, height: 2064},
+            {tag: "Move landscape", width: 1696, height: 864}
+        ]
+    }
+
+    function test_appearanceTilesFillTheirPicker(data) {
+        var screen = createTemporaryObject(sizedViewport, testCase, {width: data.width, height: data.height}).children[0]
+        verify(waitForRendering(screen))
+        var pickers = [["boardThemeControl", "boardThemeOption-", optionList.boardOptions],
+                       ["pieceSetControl", "pieceSetOption-", optionList.pieceOptions]]
+        for (var p = 0; p < pickers.length; ++p) {
+            var control = findChild(screen, pickers[p][0])
+            var right = 0
+            for (var i = 0; i < pickers[p][2].length; ++i) {
+                var tile = findChild(screen, pickers[p][1] + pickers[p][2][i].id)
+                verify(tile.x >= -0.5, tile.objectName)
+                right = Math.max(right, tile.x + tile.width)
+            }
+            fuzzyCompare(right, control.width, 0.5, pickers[p][0] + " with " + control.columns + " columns")
+        }
+    }
+
+    // A new screen opens on its rows: no choice list open, no sign-out under way.
+    function test_aNewScreenOpensOnItsRows() {
+        var screen = createTemporaryObject(sizedViewport, testCase, {width: 960, height: 1696}).children[0]
+        verify(waitForRendering(screen))
+        compare(findChild(screen, "autoQueenChoiceLoader").item, null)
+        compare(findChild(screen, "confirmMovesChoiceLoader").item, null)
+        verify(!screen.logOutPending)
+        verify(screen.canNavigateHome)
+        compare(screen.navigationBackLabel, "Home")
+        var primary = findChild(findChild(screen, "settingsLogOutAction"), "confirmActionPrimary")
+        verify(primary.enabled)
+        compare(primary.text, "Sign out")
+    }
+
+    // A failed save brings the restored control back into view, even from
+    // the last page to the first. Dismissing the notice afterwards leaves the
+    // reader where they are.
+    function test_aFailedSaveOnTheFirstPageReturnsThere() {
+        var pager = findChild(settings, "settingsFlickable")
+        var row = findChild(settings, "darkModeSetting")
+        var stops = pager.effectivePageStops
+        verify(stops.length > 2)
+        verify(contentY(settings, row) < stops[1])
+        row.toggled()
+        compare(settings.lastChangedControl, row)
+        pager.moveTo(stops[stops.length - 1])
+        verify(!fullyVisible(settings, row))
+
+        settings.saveError = "failed to save settings: Storage unavailable"
+        tryVerify(function() { return fullyVisible(settings, row) })
+        compare(pager.contentY, 0)
+
+        var account = findChild(settings, "accountGroup")
+        var withNotice = pager.effectivePageStops
+        pager.moveTo(withNotice[withNotice.length - 1])
+        verify(fullyVisible(settings, account))
+        findChild(settings, "dismissSettingsSaveErrorButton").clicked()
+        compare(settings.saveError, "")
+        wait(50)
+        verify(fullyVisible(settings, account))
+        verify(!fullyVisible(settings, row))
     }
 
     function test_saveFailureCanBeDismissed() {
@@ -440,6 +551,39 @@ TestCase {
             compare(pager.contentY, position, first.objectName + " page after dismissing")
         }
         pager.moveTo(0)
+    }
+
+    // On every canvas a notice and its dismissal bring the reader back to
+    // the exact page they had. Meanwhile they see the page that holds the
+    // row at the top of theirs. The notice re-plans the pages in several
+    // passes; anchoring each pass to where the one before left the view
+    // lost the last page on the reMarkable 2 and the first page break in
+    // landscape.
+    function test_dismissingTheNoticeReturnsToThePage_data() {
+        return [[954, 1600], [1404, 1776], [1620, 2064], [1696, 858], [1872, 1308], [2160, 1524], [620, 980]].map(
+            function(c) { return {tag: c[0] + "x" + c[1], width: c[0], height: c[1]} })
+    }
+
+    function test_dismissingTheNoticeReturnsToThePage(data) {
+        var screen = createTemporaryObject(sizedViewport, testCase, {width: data.width, height: data.height}).children[0]
+        verify(waitForRendering(screen))
+        var pager = findChild(screen, "settingsFlickable")
+        var stops = pager.effectivePageStops.slice()
+        verify(stops.length > 1)
+        for (var p = 0; p < stops.length; ++p) {
+            pager.moveTo(stops[p])
+            wait(20)
+            var position = pager.contentY
+            fuzzyCompare(position, stops[p], 0.5)
+            screen.saveError = "failed to save settings: Storage unavailable"
+            wait(50)
+            var during = pager.contentY
+            verify(during <= position + 0.5, "page " + (p + 1) + " moved down to " + during)
+            verify(during + pager.pageHeight > position, "page " + (p + 1) + " lost its top row at " + during)
+            screen.saveError = ""
+            wait(50)
+            fuzzyCompare(pager.contentY, position, 0.5, "page " + (p + 1) + " after dismissing")
+        }
     }
 
     function test_saveFailureShowsTheRestoredSetting() {
@@ -567,6 +711,56 @@ TestCase {
         }
     }
 
+    // On every canvas and in every state no control is cut at a page edge
+    // (one taller than a page opens its own), arming sign-out keeps the page
+    // plan, each picker's tiles stand upright only beside other tiles, and
+    // the board is the live board's size on the Move and its smallest in
+    // landscape on the Move.
+    function test_pagesStayWholeInEveryState_data() {
+        return [
+            {tag: "Paper Pro Move", width: 954, height: 1600, preview: 880},
+            {tag: "reMarkable 2", width: 1404, height: 1776},
+            {tag: "Paper Pro", width: 1620, height: 2064},
+            {tag: "Paper Pro Move landscape", width: 1696, height: 858, preview: "smallest"},
+            {tag: "reMarkable 2 landscape", width: 1872, height: 1308},
+            {tag: "Paper Pro landscape", width: 2160, height: 1524},
+            {tag: "compact", width: 620, height: 980}
+        ]
+    }
+
+    function test_pagesStayWholeInEveryState(data) {
+        var screen = createTemporaryObject(sizedViewport, testCase, {width: data.width, height: data.height}).children[0]
+        var pager = findChild(screen, "settingsFlickable")
+        tryVerify(function() { return pager.pagingNeeded && pager.pageCount > 1 })
+        if (data.preview === "smallest") compare(screen.previewSize, theme.settingsPreviewMinSquare * 8)
+        else if (data.preview) compare(screen.previewSize, data.preview)
+        var pickers = [["boardThemeControl", "boardThemeOption-", optionList.boardOptions],
+                       ["pieceSetControl", "pieceSetOption-", optionList.pieceOptions]]
+        for (var p = 0; p < pickers.length; ++p) {
+            var control = findChild(screen, pickers[p][0])
+            for (var o = 0; o < pickers[p][2].length; ++o)
+                compare(findChild(screen, pickers[p][1] + pickers[p][2][o].id).vertical, control.columns > 1,
+                        pickers[p][0] + " with " + control.columns + " columns")
+        }
+        verifyPagesKeepControlsWhole(screen)
+
+        var plan = pager.effectivePageStops.slice()
+        var action = findChild(screen, "settingsLogOutAction")
+        findChild(action, "confirmActionPrimary").clicked()
+        verify(screen.logOutArmed)
+        wait(20)
+        compare(pager.effectivePageStops.length, plan.length, "arming sign-out changed the page count")
+        for (var s = 0; s < plan.length; ++s)
+            fuzzyCompare(pager.effectivePageStops[s], plan[s], 0.5, "arming sign-out moved page " + (s + 1))
+        verifyPagesKeepControlsWhole(screen)
+        action.reset()
+
+        screen.saveError = "failed to save settings: Storage unavailable"
+        wait(50)
+        verifyPagesKeepControlsWhole(screen)
+        screen.saveError = ""
+    }
+
     Component {
         id: paperProMoveCanvas
         Item {
@@ -670,7 +864,13 @@ TestCase {
         return [
             {tag: "storage full", message: "failed to save settings: No space left on device (os error 28)",
              shown: "The tablet's storage is full."},
+            {tag: "quota", message: "failed to save settings: Disk quota exceeded (os error 122)",
+             shown: "The tablet's storage is full."},
             {tag: "read-only", message: "failed to save settings: Read-only file system (os error 30)",
+             shown: "The tablet would not let the app save its settings."},
+            {tag: "not permitted", message: "failed to save settings: Operation not permitted (os error 1)",
+             shown: "The tablet would not let the app save its settings."},
+            {tag: "permission denied", message: "failed to save settings: Permission denied (os error 13)",
              shown: "The tablet would not let the app save its settings."},
             {tag: "other", message: "failed to save settings: Is a directory (os error 21)",
              shown: "The change could not be saved on the tablet."},
@@ -699,7 +899,10 @@ TestCase {
         var account = findChild(settings, "accountGroup")
         compare(primary.text, "Sign out")
         verify(!cancel.visible)
-        verify(primary.height >= theme.touchTarget)
+        // Every button on this screen is a compact 96 px one, the shared
+        // sign-out action's included.
+        compare(primary.height, theme.touchTarget)
+        verify(!findChild(settings, "settingsLogOutError").visible)
 
         showControl(settings, primary)
         mouseClick(primary, primary.width / 2, primary.height / 2)
@@ -721,6 +924,9 @@ TestCase {
         compare(sentMessages.length, 1)
         compare(sentMessages[0].type, "LogOut")
         verify(settings.logOutPending)
+        // The account is going: the top bar offers no way Home meanwhile.
+        verify(!settings.canNavigateHome)
+        compare(settings.navigationBackLabel, "")
         verify(!primary.enabled)
         compare(primary.text, "Signing out…")
         mouseClick(primary, primary.width / 2, primary.height / 2)
@@ -729,6 +935,8 @@ TestCase {
 
         settings.handleMessage({type: "LogoutFailed", message: "Could not remove the saved sign-in: denied"})
         verify(!settings.logOutPending)
+        verify(settings.canNavigateHome)
+        compare(settings.navigationBackLabel, "Home")
         verify(primary.enabled)
         compare(primary.text, "Sign out")
         var error = findChild(settings, "settingsLogOutError")
@@ -764,6 +972,9 @@ TestCase {
         compare(findChild(rows[1], "aboutValue").text, "1.2.3")
         compare(findChild(rows[2], "aboutLabel").text, "Source code")
         compare(findChild(rows[2], "aboutDetail").text, "github.com/pengster02/remarkable-lichess")
+        // A fact shows only the parts it has.
+        verify(!findChild(rows[0], "aboutDetail").visible && !findChild(rows[1], "aboutDetail").visible)
+        verify(!findChild(rows[2], "aboutValue").visible)
         // The card lays rows out on its next polish.
         tryVerify(function() { return rows[0].y < rows[1].y && rows[1].y < rows[2].y })
         for (var i = 0; i < rows.length; ++i) {

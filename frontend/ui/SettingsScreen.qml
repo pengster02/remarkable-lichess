@@ -179,15 +179,17 @@ Rectangle {
 
     // Page rows in settingsColumn coordinates. Offsets are summed from y
     // reads rather than mapToItem so the pageStops binding tracks every move.
-    // A child that reports expandPageRows contributes its own children, so a
-    // stacked picker can break between options. A keepWithNext caption joins
-    // the row after it instead of ending a page alone.
+    // A child that reports expandPageRows and is taller than a page
+    // contributes its own children, so a stacked picker that cannot fit
+    // breaks between options; one that fits a page stays whole, its choices
+    // shown together. A keepWithNext caption joins the row after it instead
+    // of ending a page alone.
     function leafRows(items, offset, rows) {
         for (var i = 0; i < items.length; ++i) {
             var item = items[i]
             if (!item.visible || item.height <= 0 || item.width <= 0) continue
             var top = offset + item.y
-            if (item.expandPageRows === true) {
+            if (item.expandPageRows === true && item.height > settingsPager.pageHeight + 0.5) {
                 settingsScreen.leafRows(item.children, top, rows)
                 continue
             }
@@ -483,7 +485,8 @@ Rectangle {
                     objectName: "boardThemeControl"
                     readonly property int optionCount: appearanceStyle.boardOptions.length
                     readonly property bool vertical: columns > 1
-                    // Rows of tiles page one at a time, like a list.
+                    // Rows of tiles page one at a time, like a list, where
+                    // the picker is taller than a page (see leafRows).
                     readonly property bool expandPageRows: columns < optionCount
                     readonly property real tileWidth: (width - columnSpacing * (columns - 1)) / columns
                     width: parent.width

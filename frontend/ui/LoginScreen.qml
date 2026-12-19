@@ -217,6 +217,7 @@ Rectangle {
 
                     AppPageHeader {
                         id: header
+                        objectName: "loginPageHeader"
                         width: loginScreen.noticeBesideHeader
                             ? headerRow.width - headerRow.spacing - savedNotice.width : headerRow.width
                         darkMode: loginScreen.darkMode
@@ -375,6 +376,7 @@ Rectangle {
                                 }
 
                                 Text {
+                                    objectName: "qrWaitHint"
                                     visible: loginScreen.signInCoolingDown && loginScreen.phase === "failed"
                                     width: parent.width
                                     horizontalAlignment: Text.AlignHCenter

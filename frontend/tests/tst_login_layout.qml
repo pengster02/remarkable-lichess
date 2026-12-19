@@ -113,22 +113,46 @@ TestCase {
         verifyOnePageWithTouchTargets("code shown")
     }
 
+    // The slot shows the code or the status panel, never both, each centred
+    // in it; an empty heading takes no line.
+    function verifySlotShows(code, state) {
+        var slot = findChild(login, "qrSlot")
+        var plate = findChild(login, "qrPlate")
+        var panel = findChild(login, "qrStatusPanel")
+        compare(plate.visible, code, state + ": code")
+        compare(panel.visible, !code, state + ": status panel")
+        var shown = code ? plate : panel
+        verify(Math.abs(shown.x - (slot.width - shown.width) / 2) <= 1, state + ": centred across")
+        verify(Math.abs(shown.y - (slot.height - shown.height) / 2) <= 1, state + ": centred down")
+        var heading = findChild(login, "qrStatusHeading")
+        compare(heading.visible, !code && login.slotHeading().length > 0, state + ": heading")
+    }
+
     function test_theCodeSlotHoldsItsPlaceAcrossStates() {
         var slotTop = topOf("qrSlot")
         var slotSize = login.qrSlotSize
         var alternativeTop = topOf("manualEntryButton")
         verifyOnePageWithTouchTargets("preparing")
+        verifySlotShows(false, "preparing")
 
         login.handleMessage(challenge(73))
         compare(topOf("qrSlot"), slotTop)
         compare(login.qrSlotSize, slotSize)
         compare(topOf("manualEntryButton"), alternativeTop)
+        verifySlotShows(true, "code shown")
+        // The link opens over the page in place of the code.
+        findChild(login, "showSignInLinkButton").clicked()
+        verify(login.showingLink)
+        verify(!findChild(login, "qrPlate").visible)
+        findChild(login, "signInLinkDialog").dismissed()
+        verifySlotShows(true, "link closed")
 
         login.handleMessage({type: "LoginVerifying", request_id: login.signInRequestId})
         verify(findChild(login, "qrStatusPanel").visible)
         compare(topOf("qrSlot"), slotTop)
         compare(topOf("manualEntryButton"), alternativeTop)
         verifyOnePageWithTouchTargets("verifying")
+        verifySlotShows(false, "verifying")
 
         login.handleMessage({type: "LoginFailed", request_id: login.signInRequestId,
                              reason: "Could not verify your sign-in. Check your connection and try again."})
@@ -136,6 +160,7 @@ TestCase {
         compare(topOf("manualEntryButton"), alternativeTop)
         verify(findChild(login, "retryLoginButton").visible)
         verifyOnePageWithTouchTargets("failed")
+        verifySlotShows(false, "failed")
     }
 
     function test_aRejectedSavedSignInStillFitsAScannableCode() {
@@ -144,6 +169,10 @@ TestCase {
         verify(findChild(login, "savedSignInErrorText").visible)
         verify(findChild(login, "loginQrCode").moduleSize >= 5)
         verifyOnePageWithTouchTargets("saved sign-in rejected")
+        // In portrait the notice sits under the title, which keeps the width.
+        var header = rectOf("loginPageHeader")
+        verify(rectOf("savedSignInErrorText").y >= header.bottom - 0.5)
+        compare(header.width, pager().width)
     }
 
     function test_cooldownExplainsTheWaitInPlace() {
@@ -153,7 +182,12 @@ TestCase {
         verify(findChild(login, "qrStatusPanel").visible)
         compare(findChild(login, "qrStatusText").text, "Lichess is limiting sign-⁠in requests.")
         verify(!findChild(login, "retryLoginButton").enabled)
+        verify(findChild(login, "qrWaitHint").visible)
         verifyOnePageWithTouchTargets("cooldown")
+        // Once the wait is over, Try again works and the hint goes.
+        login.signInCoolingDown = false
+        verify(findChild(login, "retryLoginButton").enabled)
+        verify(!findChild(login, "qrWaitHint").visible)
     }
 
     // The on-screen keyboard rises from the bottom edge. Keep the field, its
@@ -285,6 +319,15 @@ TestCase {
             verify(link.y >= steps.bottom && link.bottom <= manual.y, "code actions under the steps")
         }
         compare(manual.bottom, slot.bottom, "the actions level with the bottom of the code")
+        // A notice sits beside the title; with none, the title keeps the width.
+        var header = rectOf("loginPageHeader")
+        if (data.saved) {
+            var notice = rectOf("savedSignInErrorText")
+            compare(notice.y, header.y)
+            verify(notice.x >= header.right, "notice at " + notice.x + ", title ends at " + header.right)
+        } else {
+            compare(header.width, pager().width)
+        }
         if (!data.verifying && !data.failure)
             verify(findChild(login, "loginQrCode").moduleSize >= 6,
                    "modules " + findChild(login, "loginQrCode").moduleSize)

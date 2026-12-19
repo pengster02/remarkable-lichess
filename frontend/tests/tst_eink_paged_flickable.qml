@@ -511,6 +511,81 @@ TestCase {
         compare(keptPager.contentY, 0)
     }
 
+    // Sections that each open a page when they do not fit below the last,
+    // with Settings' kind of anchor: the section holding the old page top.
+    Component {
+        id: sectionPager
+        EinkPagedFlickable {
+            width: 600
+            height: 600
+            keepRowsTogether: true
+            contentHeight: sections.height
+            pageStops: plan(pageHeight)
+            replanAnchor: function(oldTop) {
+                var kids = sections.children
+                for (var i = 0; i < kids.length; ++i)
+                    if (kids[i].y + kids[i].height > oldTop + positionTolerance)
+                        return Math.max(kids[i].y, oldTop)
+                return oldTop
+            }
+            function plan(limit) {
+                if (limit < 50) return []
+                var stops = []
+                var top = 0
+                var kids = sections.children
+                for (var i = 0; i < kids.length; ++i) {
+                    var section = kids[i]
+                    if (section.y + section.height <= top + limit + 0.5) continue
+                    if (section.y > top + 0.5) {
+                        top = Math.min(section.y, top + limit)
+                        stops.push(top)
+                    }
+                    while (section.y + section.height > top + limit + 0.5) {
+                        top += limit
+                        stops.push(top)
+                    }
+                }
+                return stops
+            }
+            Column {
+                id: sections
+                width: parent.width
+                spacing: 10
+                Repeater {
+                    model: [420, 250, 380, 300, 470, 200, 350, 430]
+                    Rectangle { required property var modelData; width: sections.width; height: modelData }
+                }
+            }
+        }
+    }
+
+    function test_aShorterPageAndBackKeepsTheReadersPage_data() {
+        return [{tag: "60 px", cut: 60}, {tag: "120 px", cut: 120}, {tag: "180 px", cut: 180}]
+    }
+
+    // A save notice shortens the page and its dismissal restores it; the plan
+    // settles over several passes each time. The reader stays on the section
+    // their page began with while the page is short, and gets that exact page
+    // back. Each pass anchored to wherever the one before left the view, so
+    // the view drifted up a page and dismissing missed the reader's page.
+    function test_aShorterPageAndBackKeepsTheReadersPage(data) {
+        var pager = createTemporaryObject(sectionPager, testCase)
+        waitForRendering(pager)
+        var stops = pager.effectivePageStops.slice()
+        verify(stops.length >= 6)
+        for (var page = 1; page <= stops.length; ++page) {
+            pager.moveTo(stops[page - 1])
+            var top = pager.contentY
+            pager.height = 600 - data.cut
+            var shown = pager.contentY
+            verify(shown <= top + 0.5, "page " + page + " at " + top + " moved down to " + shown)
+            verify(shown + pager.pageHeight >= top + 0.5, "page " + page + " at " + top + " left for " + shown)
+            pager.height = 600
+            compare(pager.effectivePageStops, stops)
+            compare(pager.contentY, top, "page " + page + " came back at " + pager.contentY)
+        }
+    }
+
     function test_autoPageBreaksCanBeDisabled() {
         blockPager.autoPageBreaks = false
         compare(blockPager.pageBoundaries.indexOf(false) > 0, true)

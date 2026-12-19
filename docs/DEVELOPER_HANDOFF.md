@@ -976,6 +976,78 @@ are:
 - 1 ms in the post hold's and settling timers, 1 px offsets and sizes,
   stepper maxima past lila's last value, and bold and line-count looks.
 
+Settings left 127 of 213 changes to SettingsScreen against
+tst_settings_screen.qml. Tests added from reading them caught 44; the tests
+of other screens that open Settings (Home layout, top bar, the live board's
+confirm and Explore tests, 38 routing tests, touch bounds) caught 5, all
+among those. Reading them found two paging defects, both fixed:
+- dismissing a save notice left the reader on another page on 5 of the 7
+  canvases (on the reMarkable 2, 2857 came back as 1608; in Paper Pro
+  landscape, 1212 as 0; on the Move turned, page 870 dropped to 180 while
+  the notice still showed). A notice settles the page plan over several
+  passes, and each pass anchored to wherever the one before had left the
+  view, so the view drifted up a page at a time. `EinkPagedFlickable` now
+  anchors every pass to the page top the reader last chose
+  (`replanOrigin`). Its row-mode `maximumContentY` also reads the inputs of
+  `viewport.contentHeight` instead of that property, which could still
+  hold the old page height mid-pass (2857 clamped to 2652): the two agree
+  once settled, and with the anchor fix no test can tell them apart, so
+  that part only removes the stale read;
+- on the compact canvas with a notice, the piece-set picker broke between
+  its options although it fits a page; a picker now breaks between options
+  only when it is taller than a page, as a section does. No supported
+  canvas has one that tall (the shortest page, 497 px, against a 316 px
+  picker), so that branch is a safety net.
+The new tests pin, on all seven canvases, that a reader gets their page back
+after a notice and keeps the section their page began with while it shows,
+that pages stay whole with and without the notice and an armed sign-out
+(arming moves no page; the account group pages with room for its Cancel
+row, so a short page breaks it between the About card and the button), and
+that each picker's tiles reach its edge and stand upright only in columns.
+They also pin save failures read from system errors (a full disk, a refused
+permission), each choice row naming every choice and nothing for a value
+the list does not offer, the samples' checker and pieces, a new screen's
+first state, the sign-out button's size and its pending state holding Home
+back, and which About rows show values. That leaves 83, none of which
+changes what Settings shows or saves on a supported canvas. They are:
+- defaults that main.qml writes before anything reads them, and the guard
+  that a let-go screen's reveal only moves a pager no one sees;
+- `> 1` on texts that are never one character, and loop bounds that only
+  read one past the end into nothing a check skips;
+- exact-fit and tolerance edges in the page plan, re-plan anchor, column
+  count and reveal, starting flags the first section never consults, and
+  plan inputs (hidden items, captions, the first row) that are the same on
+  every canvas and state the fingerprint probe covers;
+- the board picker's upright tiles in one column, which it never has;
+- 1 px offsets and sizes, dividers, flat and compact looks, padding,
+  spacing, bold, line counts and z order.
+
+Sign-in left 102 of 222 changes to LoginScreen against tst_login_screen.qml
+and tst_login_layout.qml. Tests added from reading them caught 48, and the
+top bar, touch-bounds and 24 routing tests that sign in caught 7 more. They
+pin the code's lifetime as Lichess words it (about a minute, 2 minutes,
+10 minutes); the steps in order; the code slot showing the code or a status
+panel, never both, centred, with a heading only when it has one, through
+preparing, ready, verifying and failed, and hidden under the link dialog;
+a wait's hint, and Try again after it; a new code during a wait keeping what
+shows; a failure keeping its reason when a wait begins; a wait with no words
+saying Lichess is limiting sign-ins; a committing sign-in not started over;
+switching to a token cancelling only a live code, the app's first request
+included, and a late answer to it leaving the token page alone; an empty
+token asking for one; a first code arriving with its link closed; a code
+without its parts offering none of them; a reply to an earlier code
+ignored; and a sign-in begun with request 1 being the one main.qml takes
+the account from (a `> 1` there would have left it waiting). The notice
+sits under the header in portrait and beside it turned, where the header
+spans the width when there is none. That leaves 47, none of which changes
+what sign-in shows or sends for what the backend sends: defaults written
+before they are read; `> 1` on texts and lifetimes that are never 1; layout
+constants, text metrics and the keyboard gap; a `&&` for `||` in guards
+whose other half always holds then (the backend sends one challenge per
+code, before it verifies); Try again and the other sign-in's spacer inside
+a panel hidden whenever a code shows; 1 px and centring within 2 px; and
+focus, columns, highlight and bold looks.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps

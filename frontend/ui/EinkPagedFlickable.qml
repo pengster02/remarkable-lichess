@@ -60,8 +60,11 @@ Item {
     // through viewport.contentHeight - height briefly mixed an old content
     // height with a new viewport height while the pager resized, and the
     // clamp below then pulled the reader off their page.
+    // Row mode reads the same inputs as viewport.contentHeight, not that
+    // property: when the page height changed, it could still hold the old
+    // height's value, and a page move clamped against it lost the last page.
     readonly property real maximumContentY: keepRowsTogether
-        ? Math.max(0, viewport.contentHeight - pageHeight)
+        ? Math.max(0, contentHost.height - pageHeight, pagingNeeded ? requestedLastStop : 0)
         : (pagingNeeded ? lastPageOrigin : Math.max(0, contentHost.height - viewport.height))
     readonly property real scrollProgress: maximumContentY > 0
         ? contentY / maximumContentY
@@ -94,13 +97,25 @@ Item {
     property var pageTarget: null
     property bool turningToTarget: false
 
+    // With replanAnchor: the page top the reader last chose (a page turn, a
+    // reveal, any move outside a new plan). A save notice settles the plan in
+    // several passes; anchoring each pass to wherever the one before left the
+    // view drifted up a page, and dismissing the notice then missed the page
+    // the reader had.
+    property real replanOrigin: 0
+    property bool replanning: false
+
     onMaximumContentYChanged: {
         if (!keepRowsTogether && pager.pageTarget !== null) turnToTarget()
         else if (!keepRowsTogether && contentY > maximumContentY) moveTo(maximumContentY)
     }
     onEffectivePageStopsChanged: {
         if (keepRowsTogether && viewport) {
-            if (pager.replanAnchor) moveTo(pager.replanAnchor(viewport.contentY))
+            if (pager.replanAnchor) {
+                pager.replanning = true
+                moveTo(pager.replanAnchor(pager.replanOrigin))
+                pager.replanning = false
+            }
             // The new plan's own length: pageCount can still hold the old
             // count here, and a plan that lost the page being shown would
             // index past its end and fall back to the first page.
@@ -597,6 +612,7 @@ Item {
                 id: viewport
                 objectName: "pagedViewport"
                 property real contentY: 0
+                onContentYChanged: if (!pager.replanning) pager.replanOrigin = contentY
                 readonly property real contentWidth: width
                 readonly property real contentHeight: pager.keepRowsTogether
                     ? Math.max(contentHost.height, pager.pagingNeeded

@@ -329,8 +329,250 @@ TestCase {
         login.handleMessage(challenge(21))
         compare(login.codeLifetimeSecs, 300)
         compare(login.codeLifetimeText(), "The code works for 5 minutes.")
+        // Whole minutes, rounded; under a minute and a half reads as one.
+        var lifetimes = [[60, "The code works for about a minute."], [89, "The code works for about a minute."],
+                         [90, "The code works for 2 minutes."], [120, "The code works for 2 minutes."],
+                         [600, "The code works for 10 minutes."]]
+        for (var i = 0; i < lifetimes.length; ++i) {
+            login.codeLifetimeSecs = lifetimes[i][0]
+            compare(login.codeLifetimeText(), lifetimes[i][1], lifetimes[i][0] + " s")
+        }
         login.startLogin()
         compare(login.codeLifetimeSecs, 0)
+    }
+
+    function stepsIn(name) {
+        var container = findChild(login, name)
+        var found = []
+        for (var i = 0; i < container.children.length; ++i) {
+            if (container.children[i].badgeSize !== undefined) found.push(container.children[i])
+        }
+        return found
+    }
+
+    // Each page's steps read 1, 2, 3, each under its own title.
+    function test_stepsReadInOrder() {
+        var scan = stepsIn("qrSteps")
+        compare(scan.map(function(step) { return step.number }), [1, 2, 3])
+        compare(scan.map(function(step) { return step.title }),
+                ["Put your phone on the same Wi-Fi", "Scan this code with your phone", "Approve on lichess.org"])
+        login.showManualEntry()
+        var token = stepsIn("tokenSteps")
+        compare(token.map(function(step) { return step.number }), [1, 2, 3])
+        compare(token.map(function(step) { return step.title }),
+                ["Scan with your phone", "Create the token", "Type it below"])
+    }
+
+    // The code's slot says where sign-in stands. Try again is offered only
+    // once a code sign-in failed; token entry has its own Sign in.
+    function test_theCodeSlotSaysWhereSignInStands() {
+        compare(login.phase, "starting")
+        compare(login.slotHeading(), "")
+        compare(login.slotBody(), "Preparing a sign-in code…")
+        verify(!login.showingRetry)
+
+        login.handleMessage(challenge(21))
+        var request = login.signInRequestId
+        login.handleMessage({type: "LoginVerifying", request_id: request})
+        compare(login.slotHeading(), "Signing you in…")
+        compare(login.slotBody(), "Lichess approved this tablet. This takes a moment.")
+        verify(!login.showingRetry)
+        login.handleMessage({type: "SignInReady", request_id: request})
+        compare(login.phase, "committing")
+        compare(login.slotHeading(), "Signing you in…")
+        verify(!login.showingRetry)
+
+        login.handleMessage({type: "LoginFailed", reason: "Could not save", request_id: request})
+        compare(login.slotHeading(), "Sign-in didn't finish")
+        verify(login.slotBody().indexOf("Could not save") === 0)
+        verify(login.showingRetry)
+        login.signInCoolingDown = true
+        compare(login.slotHeading(), "Lichess asked to wait")
+        login.signInCoolingDown = false
+
+        login.showManualEntry()
+        verify(!login.showingRetry)
+        findChild(login, "tokenField").text = "fixture"
+        login.saveToken()
+        verify(!login.showingRetry)
+        login.handleMessage({type: "LoginFailed", reason: "Unauthorized", request_id: login.signInRequestId})
+        compare(login.phase, "failed")
+        verify(!login.showingRetry)
+    }
+
+    // A new code asked for while Lichess asks to wait leaves a shown code up;
+    // one still being prepared turns into the wait.
+    function test_aNewCodeDuringAWaitKeepsWhatIsShown() {
+        login.handleMessage(challenge(21))
+        login.signInCoolingDown = true
+        login.startLogin()
+        compare(sent, [])
+        compare(login.phase, "ready")
+        verify(login.showingQr)
+
+        login.signInCoolingDown = false
+        login.startLogin()
+        compare(login.phase, "starting")
+        sent = []
+        login.signInCoolingDown = true
+        login.startLogin()
+        compare(sent, [])
+        compare(login.phase, "failed")
+        compare(login.slotHeading(), "Lichess asked to wait")
+    }
+
+    // A reason that came with the failure outlasts the wait starting; the
+    // wait's end clears it. A typing mistake on the token page is no wait's.
+    function test_aFailureKeepsItsReasonWhenTheWaitBegins() {
+        login.handleMessage({type: "LoginFailed", reason: "Lichess asked to wait a minute",
+                             request_id: login.signInRequestId})
+        login.signInCoolingDown = true
+        compare(login.errorMessage, "Lichess asked to wait a minute")
+        compare(login.statusText(), "Lichess asked to wait a minute")
+        login.signInCoolingDown = false
+        compare(login.errorMessage, "")
+
+        login.showManualEntry()
+        findChild(login, "tokenField").text = ""
+        login.saveToken()
+        compare(login.errorMessage, "Enter a personal access token.")
+        login.signInCoolingDown = true
+        login.signInCoolingDown = false
+        compare(login.errorMessage, "Enter a personal access token.")
+    }
+
+    // Lichess named no wait: the screen says it is limiting sign-in.
+    function test_aWaitWithoutWordsSaysLichessIsLimiting() {
+        login.signInCooldownMessage = ""
+        compare(login.waitMessage, "Lichess is limiting sign-in requests.")
+        login.signInCooldownMessage = "Lichess asked to wait 2 minutes."
+        compare(login.waitMessage, "Lichess asked to wait 2 minutes.")
+        login.signInCooldownMessage = ""
+    }
+
+    // While Lichess finishes a sign-in, neither a new code nor token entry
+    // starts over it.
+    function test_aCommittingSignInIsNotStartedOver() {
+        login.handleMessage(challenge(21))
+        var request = login.signInRequestId
+        login.handleMessage({type: "LoginVerifying", request_id: request})
+        login.handleMessage({type: "SignInReady", request_id: request})
+        compare(login.phase, "committing")
+        sent = []
+        login.startLogin()
+        login.showManualEntry()
+        compare(sent, [])
+        compare(login.phase, "committing")
+        compare(login.signInRequestId, request)
+        verify(!login.manualEntry)
+    }
+
+    // The app's first request is number 1, and a sign-in begun with it is
+    // the one main.qml takes the account from once Lichess has answered.
+    function test_theAppsFirstCodeSignsIn() {
+        var fresh = []
+        var count = 0
+        var screen = createTemporaryObject(freshLogin, login)
+        screen.backendSender = function(msg) { fresh.push(msg) }
+        screen.nextRequestId = function() { return ++count }
+        compare(fresh, [{type: "StartLogin", request_id: 1}])
+        verify(!screen.acceptsCommittedSignIn({type: "TokenVerified", request_id: 1}))
+        var first = challenge(21)
+        first.request_id = 1
+        screen.handleMessage(first)
+        screen.handleMessage({type: "LoginVerifying", request_id: 1})
+        verify(!screen.acceptsCommittedSignIn({type: "TokenVerified", request_id: 1}))
+        screen.handleMessage({type: "SignInReady", request_id: 1})
+        compare(fresh[fresh.length - 1], {type: "CompleteSignIn", request_id: 1})
+        verify(screen.acceptsCommittedSignIn({type: "TokenVerified", request_id: 1}))
+        verify(!screen.acceptsCommittedSignIn({type: "TokenVerified", request_id: 2}))
+        verify(!screen.acceptsCommittedSignIn({type: "TokenVerified"}))
+    }
+
+    // main.qml hands over the sender, then the request numbers. The screen
+    // asks for one code; switching to a token cancels it, the app's very
+    // first request included.
+    function test_switchingToATokenCancelsOnlyALiveCode() {
+        var fresh = []
+        var count = 0
+        var screen = createTemporaryObject(freshLogin, login)
+        screen.backendSender = function(msg) { fresh.push(msg) }
+        compare(fresh, [])
+        screen.nextRequestId = function() { return ++count }
+        compare(fresh, [{type: "StartLogin", request_id: 1}])
+        // Handing either over again does not start over.
+        screen.backendSender = function(msg) { fresh.push(msg) }
+        screen.nextRequestId = function() { return ++count }
+        compare(fresh.length, 1)
+        var first = challenge(21)
+        first.request_id = 1
+        screen.handleMessage(first)
+        compare(screen.phase, "ready")
+        screen.showManualEntry()
+        compare(fresh, [{type: "StartLogin", request_id: 1}, {type: "CancelLogin", request_id: 1}])
+        // A late reply to the cancelled code leaves the token page alone.
+        screen.handleMessage({type: "LoginFailed", reason: "Sign-in was cancelled", request_id: 1})
+        compare(screen.phase, "idle")
+        compare(screen.errorMessage, "")
+
+        // A failed sign-in has nothing left to cancel.
+        login.handleMessage({type: "LoginFailed", reason: "Timed out", request_id: login.signInRequestId})
+        login.showManualEntry()
+        compare(sent, [])
+        verify(login.manualEntry)
+    }
+
+    // An empty token asks for one and sends nothing.
+    function test_anEmptyTokenAsksForOne() {
+        login.showManualEntry()
+        sent = []
+        findChild(login, "tokenField").text = "   "
+        login.saveToken()
+        compare(sent, [])
+        compare(login.errorMessage, "Enter a personal access token.")
+        compare(login.phase, "idle")
+    }
+
+    // The first code arrives with its link closed, as every later one does.
+    function test_theFirstCodeArrivesWithItsLinkClosed() {
+        var fresh = []
+        var screen = createTemporaryObject(freshLogin, login)
+        screen.backendSender = function(msg) { fresh.push(msg) }
+        screen.nextRequestId = function() { return ++sequence }
+        var code = challenge(21)
+        code.request_id = screen.signInRequestId
+        screen.handleMessage(code)
+        verify(screen.showingUrl)
+        verify(!screen.showingLink)
+    }
+
+    // A challenge that lacks a part offers none of it.
+    function test_aChallengeWithoutItsPartsOffersNoneOfThem() {
+        login.handleMessage({type: "LoginChallenge", request_id: login.signInRequestId})
+        compare(login.phase, "ready")
+        verify(!login.showingQr)
+        verify(!login.showingUrl)
+        compare(login.codeLifetimeText(), "The code appears below in a moment.")
+
+        login.startLogin()
+        var noLink = challenge(21)
+        delete noLink.authorize_url
+        login.handleMessage(noLink)
+        verify(login.showingQr)
+        verify(!login.showingUrl)
+    }
+
+    // A reply to a code the screen has moved on from is left alone.
+    function test_aReplyToAnEarlierCodeIsIgnored() {
+        var earlier = login.signInRequestId
+        login.startLogin()
+        verify(login.signInRequestId !== earlier)
+        var stale = challenge(21)
+        stale.request_id = earlier
+        login.handleMessage(stale)
+        compare(login.phase, "starting")
+        login.handleMessage({type: "LoginFailed", reason: "Timed out", request_id: earlier})
+        compare(login.phase, "starting")
     }
 
     function test_failureReadsAsASentenceThatKeepsWordsWhole() {
