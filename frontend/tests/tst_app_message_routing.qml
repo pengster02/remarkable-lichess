@@ -2257,23 +2257,49 @@ TestCase {
         compare(app.reviewGame, review.game)
     }
 
-    // A draft reopened with nothing known of its game, and an export with
-    // only moves, shows no result or side it never learned.
-    function test_aBareDraftReviewInventsNoResultOrSide() {
+    // A draft reopened with nothing known of its game shows only what the
+    // export brings: with only moves, no result or side it never learned.
+    function test_aBareDraftReviewInventsNoResultOrSide_data() {
+        return [{tag: "moves only"}, {tag: "with the export's outcome", outcome: true}]
+    }
+
+    function test_aBareDraftReviewInventsNoResultOrSide(data) {
         app.reviewVariationDrafts = {"bare0001:1": {gameId: "bare0001", revision: 1, requestId: null, error: "",
             variations: {positions: [{fen: startFen, nodes: []}]}, game: null}}
         findChild(app, "variationRecoveryButton").clicked()
         var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
         compare(request.game_id, "bare0001")
-        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "bare0001",
-                        moves: ["e4"], fens: [startFen, startFen]})
+        var replay = {type: "GameMoves", request_id: request.request_id, game_id: "bare0001",
+                      moves: ["e4"], fens: [startFen, startFen]}
+        if (data.outcome) replay.archive_outcome = {result: "draw", termination: "Stalemate"}
+        endpoint.reply(replay)
         var review = screen.item
         compare(review.pgnGameId, "bare0001")
-        compare(review.game, null)
         var result = findChild(review, "reviewResult")
+        if (data.outcome) {
+            compare(review.game, {game_id: "bare0001", result: "draw", termination: "Stalemate"})
+            verify(result.visible)
+            return
+        }
+        compare(review.game, null)
         verify(!result || !result.visible)
         var side = findChild(review, "reviewOpponentName")
         verify(!side || !side.visible)
+    }
+
+    // An export that confirms the game rated, without a rating change of its
+    // own, keeps the one History showed.
+    function test_aRatedExportKeepsHistorysRatingChange() {
+        screen.item.selectGameForReview({game_id: "rated002", opponent_name: "Kite", your_color: "white",
+                                         result: "win", termination: "Resignation", rated: true, rating_diff: 8})
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "rated002",
+                        moves: ["e4"], fens: [startFen, startFen], archive_rated: true})
+        var review = screen.item
+        compare(review.pgnGameId, "rated002")
+        compare(review.game.rated, true)
+        compare(review.game.rating_diff, 8)
+        verify(findChild(review, "reviewRatingChange").visible)
     }
 
     function test_finishModeUpdateRefreshesRatingsWithoutReschedulingGames() {
