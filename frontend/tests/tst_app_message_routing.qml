@@ -14982,16 +14982,20 @@ TestCase {
     }
 
     // A rejecting packet that brings no start of its own leaves the board
-    // the start it had when Review opened, and the game stays rated.
-    function test_aRestoredBoardKeepsWhatItKnewOfTheGame() {
+    // the start it had when Review opened, and the game stays rated or casual.
+    function test_aRestoredBoardKeepsWhatItKnewOfTheGame_data() {
+        return [{tag: "rated", rated: true}, {tag: "casual", rated: false}]
+    }
+
+    function test_aRestoredBoardKeepsWhatItKnewOfTheGame(data) {
         var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
         app.openGame("finished")
-        var snapshot = Object.assign(boardState("finished"), {position_id: 5, fen: afterE4, rated: true,
+        var snapshot = Object.assign(boardState("finished"), {position_id: 5, fen: afterE4, rated: data.rated,
             position_history: [startFen, afterE4], move_history: ["e4"], outcome: {result: "white", reason: "Resignation"}})
         endpoint.reply(snapshot)
         var board = screen.item
         compare(board.reviewInitialFen, startFen)
-        compare(board.resultRated, true)
+        compare(board.resultRated, data.rated)
         findChild(board, "reviewFinishedGameButton").clicked()
         var request = gameMoveRequests().slice(-1)[0]
         endpoint.reply({type: "GameMoves", game_id: "finished", request_id: request.request_id,
@@ -15002,7 +15006,7 @@ TestCase {
         board = screen.item
         verify(String(screen.source).endsWith("BoardScreen.qml"))
         compare(board.reviewInitialFen, startFen)
-        compare(board.resultRated, true)
+        compare(board.resultRated, data.rated)
     }
 
     function test_lateFinalBoardKeepsThePendingFinishedGameReview_data() {
@@ -15052,6 +15056,11 @@ TestCase {
         compare(screen.item.game.termination, data.archiveResult ? "Time expired" : "Resignation")
         compare(screen.item.game.your_color, data.fallback ? null : "white")
         compare(screen.item.game.rating_diff, 0)
+        // A repeat of the final packet once Review has settled changes nothing.
+        var settled = screen.item.game
+        endpoint.reply(snapshot)
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.game, settled)
     }
 
     function test_finishedBoardReviewUsesVerifiedPerspective_data() {
