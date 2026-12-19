@@ -7870,6 +7870,43 @@ TestCase {
         compare(actions.highlighted, data.highlighted)
     }
 
+    // Berserk is in Actions only where Lichess says it can be had
+    // (can_berserk: an arena game before your first move), and goes once
+    // it is had.
+    function test_berserkIsOfferedOnlyWhereLichessAllowsIt_data() {
+        return [{tag: "allowed", canBerserk: true}, {tag: "not said", canBerserk: undefined},
+                {tag: "refused", canBerserk: false}]
+    }
+
+    function test_berserkIsOfferedOnlyWhereLichessAllowsIt(data) {
+        app.openGame("arena")
+        var snapshot = boardState("arena")
+        snapshot.game_stream_connected = true
+        if (data.canBerserk !== undefined) snapshot.can_berserk = data.canBerserk
+        endpoint.reply(snapshot)
+        var board = screen.item
+        board.showGameActions = true
+        function berserkAction(item) {
+            if (item.actionText === "Berserk (halve clock)") return item
+            for (var i = 0; i < item.children.length; i++) {
+                var found = berserkAction(item.children[i])
+                if (found) return found
+            }
+            return null
+        }
+        var berserk = berserkAction(findChild(board, "gameActionsLoader").item)
+        verify(berserk !== null)
+        compare(berserk.visible, data.canBerserk === true)
+        compare(board.canBerserk, data.canBerserk === true)
+        if (!data.canBerserk) return
+        board.requestGameAction({type: "Berserk"}, "Berserk")
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "Berserk")
+        endpoint.reply({type: "GameActionCompleted", game_id: "arena", action: "Berserk",
+                        request_id: request.request_id})
+        verify(!berserk.visible)
+    }
+
     function test_timeGiftConfirmationSurvivesClockAndOfferUpdates() {
         app.openGame("active")
         var snapshot = boardState("active")
@@ -15331,6 +15368,7 @@ TestCase {
             endpoint.reply(missed)
             compare(snapshots().length, snapshotCount)
             endpoint.reply(Object.assign({}, repaired, {terminal_line_hash: "other"}))
+            compare(board.reviewTerminalLineHash, "terminal")
             endpoint.reply(Object.assign({}, repaired, {outcome: {result: "black", reason: "Checkmate"}}))
             verify(board.moveHistoryIncomplete && !board.showGameOverDialog)
             compare(board.reviewTerminalLineHash, "terminal")
@@ -15348,6 +15386,45 @@ TestCase {
             compare(dialogChanges, 0)
             compare(snapshots().length, snapshotCount)
         }
+    }
+
+    // A finish whose moves had a gap and whose final position Lichess could
+    // not give still takes the finished board that comes later: only a
+    // finish whose position is shown keeps it.
+    function test_anUnavailableFinishAfterAGapTakesTheLateFinalBoard() {
+        var gameId = "linked01"
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var d5 = "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var capture = "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2"
+        var knight = "rnbqkb1r/ppp1pppp/5n2/3P4/8/8/PPPP1PPP/RNBQKBNR w KQkq - 1 3"
+        app.openGame(gameId)
+        var board = screen.item
+        var initial = Object.assign(boardState(gameId), {
+            position_id: 10, fen: e4, position_history: [startFen, e4], move_history: ["e4"], capture_history: []
+        })
+        endpoint.reply(initial)
+        endpoint.reply(Object.assign({}, initial, {
+            position_id: 12, previous_position_id: 11, fen: capture, turn: "black",
+            position_history: null, move_history: null, capture_history: null, appended_move: "exd5"
+        }))
+        verify(board.moveHistoryIncomplete)
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: gameId, your_color: "white",
+                        outcome: {result: "white", reason: "Resignation"}})
+        verify(board.gameOver && board.finalPositionUnavailable && board.moveHistoryIncomplete)
+
+        var positions = [startFen, e4, d5, capture, knight]
+        var moves = ["e4", "d5", "exd5", "Nf6"]
+        endpoint.reply(Object.assign({}, initial, {
+            position_id: 13, fen: knight, turn: "white", legal_moves: [],
+            position_history: positions, move_history: moves, capture_history: [{ply: 3, piece: "bP"}],
+            outcome: {result: "white", reason: "Resignation"}, terminal_line_hash: "terminal"
+        }))
+        verify(board.gameOver && !board.finalPositionUnavailable && !board.moveHistoryIncomplete)
+        compare(board.liveFen, knight)
+        compare(board.moveHistory, moves)
+        compare(board.positionHistory, positions)
+        compare(board.reviewTerminalLineHash, "terminal")
+        compare(board.gameResult, "win")
     }
 
     function test_rejectedReviewRestoresAuthoritativeBoardHistory_data() {
