@@ -991,6 +991,103 @@ TestCase {
         compare(endpoint.sentMessages.length, requests)
     }
 
+    // With move marks off, a step through the history refreshes only the
+    // squares whose pieces change, the edge files' as any other.
+    function test_aHistoryStepRefreshesTheEdgeFilesItChanges() {
+        var fens = [
+            startFen,
+            "rnbqkbnr/pppppppp/8/8/P7/8/1PPPPPPP/RNBQKBNR b KQkq - 0 1",
+            "rnbqkbnr/ppppppp1/8/7p/P7/8/1PPPPPPP/RNBQKBNR w KQkq - 0 2"
+        ]
+        endpoint.reply({type: "SettingsState", highlight_last_move: false})
+        app.openGame("edge-files")
+        var snapshot = boardState("edge-files")
+        snapshot.fen = fens[2]
+        snapshot.turn = "white"
+        snapshot.position_history = fens
+        snapshot.move_history = ["a4", "h5"]
+        snapshot.last_move = ["h7", "h5"]
+        endpoint.reply(snapshot)
+        var board = screen.item
+        compare(board.flashSquares, [])
+
+        board.showHistoryPosition(1)
+        compare(board.flashSquares.slice().sort(), ["h5", "h7"])
+        tryVerify(function() { return board.flashSquares.length === 0 })
+        board.showHistoryPosition(0)
+        compare(board.flashSquares.slice().sort(), ["a2", "a4"])
+    }
+
+    // Showing the position the board already shows, as a tap on the last
+    // move does, leaves what waits on it alone: a move on its way keeps its
+    // preview, and a queued premove stays queued. Going back drops both.
+    function test_showingTheLivePositionKeepsAMovesPreview() {
+        app.openGame("active")
+        var snapshot = boardState("active")
+        snapshot.position_id = 40
+        endpoint.reply(snapshot)
+        var board = screen.item
+        var preview = showPendingMovePreview()
+        compare(board.previewFen, preview.fen)
+        board.showHistoryPosition(board.positionHistory.length - 1)
+        compare(board.previewFen, preview.fen)
+        compare(board.fen, preview.fen)
+        board.returnToLive()
+        compare(board.previewFen, preview.fen)
+        compare(board.fen, preview.fen)
+    }
+
+    function test_showingTheLivePositionKeepsAQueuedPremove() {
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        app.openGame("active")
+        var snapshot = boardState("active")
+        snapshot.fen = e4
+        snapshot.turn = "black"
+        snapshot.position_history = [startFen, e4]
+        snapshot.move_history = ["e4"]
+        endpoint.reply(snapshot)
+        var board = screen.item
+        board.premovesEnabled = true
+        board.onBoardGesture("g1", "f3")
+        compare(board.pendingPremove.to, "f3")
+        board.showHistoryPosition(1)
+        compare(board.pendingPremove.to, "f3")
+        board.returnToLive()
+        compare(board.pendingPremove.to, "f3")
+        board.showHistoryPosition(0)
+        compare(board.pendingPremove, null)
+    }
+
+    // A game that ends where it started still leaves the board as any other
+    // end does: arrows drawn on it go with the game.
+    function test_aGameEndedAtItsStartClearsTheDrawnArrows() {
+        app.openGame("unplayed")
+        var snapshot = boardState("unplayed")
+        snapshot.legal_moves = [{from: "e2", to: "e4", uci: "e2e4", san: "e4"}]
+        endpoint.reply(snapshot)
+        var board = screen.item
+        board.setAnnotationMode(true)
+        board.toggleAnnotation("e2", "e4")
+        compare(board.boardAnnotations.length, 1)
+        endpoint.reply(Object.assign(boardState("unplayed"), {outcome: {result: "aborted", reason: "Aborted"}}))
+        verify(board.gameOver)
+        compare(board.positionHistory.length, 1)
+        compare(board.boardAnnotations.length, 0)
+    }
+
+    // While the board waits for the final position, its Review game button
+    // takes the compact size the result card's buttons take.
+    function test_theWaitingReviewButtonIsCompact() {
+        app.openGame("selected")
+        var board = screen.item
+        endpoint.reply(boardState("selected"))
+        endpoint.reply({type: "GameFinished", game_id: "selected"})
+        verify(board.awaitingFinalPosition)
+        var review = findChild(board, "reviewWaitingGameButton")
+        verify(review && review.visible)
+        verify(review.compact)
+    }
+
     function test_liveHistoryClearUsesTheVisiblePiecesAndMoveMarks_data() {
         return [
             {tag: "marks on", showMarks: true, expected: ["b8", "c6", "f3", "g1"]},

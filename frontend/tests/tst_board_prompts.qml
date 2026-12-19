@@ -327,6 +327,45 @@ TestCase {
         verify(!response.visible)
     }
 
+    // Game actions lists the takeback entries the offers out call for: an
+    // answer to the opponent's, a withdrawal of yours, an offer where one is
+    // allowed, and none while the game's stream is reconnecting.
+    function test_takebackEntriesFollowTheOffersOut_data() {
+        return [
+            {tag: "none out", can: true, offer: true},
+            {tag: "none out, none allowed"},
+            {tag: "the opponent's", theirs: true, can: true, accept: true, decline: true},
+            {tag: "yours", yours: true, cancel: true},
+            {tag: "both", theirs: true, yours: true, accept: true, cancel: true},
+            {tag: "none out, reconnecting", can: true, reconnecting: true},
+            {tag: "the opponent's, reconnecting", theirs: true, can: true, reconnecting: true},
+            {tag: "yours, reconnecting", yours: true, reconnecting: true}
+        ]
+    }
+
+    function test_takebackEntriesFollowTheOffersOut(data) {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.position_id = 42
+        snapshot.can_offer_takeback = data.can === true
+        snapshot.takeback_offered_by_opponent = data.theirs === true
+        snapshot.takeback_offered_by_you = data.yours === true
+        endpoint.reply(snapshot)
+        if (data.reconnecting) {
+            endpoint.reply({type: "GameStreamReconnecting", game_id: "selected"})
+            verify(board.streamReconnecting)
+        }
+        board.showGameActions = true
+        verify(findChild(board, "gameActionsLoader").active)
+        var expected = {acceptTakebackButton: data.accept === true, declineTakebackButton: data.decline === true,
+                        offerTakebackButton: data.offer === true, cancelTakebackButton: data.cancel === true}
+        for (var name in expected) compare(findChild(board, name).visible, expected[name], name)
+        // Accepting is the answer the entries lead with.
+        if (data.accept) {
+            verify(findChild(board, "acceptTakebackButton").highlighted)
+            verify(!findChild(board, "declineTakebackButton").highlighted)
+        }
+    }
+
     function test_actionsDialogKeepsItsOfferEntries() {
         var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         snapshot.draw_offered_by_opponent = true
@@ -694,6 +733,11 @@ TestCase {
         endpoint.reply(snapshot)
         board.showGameActions = true
         compare(findChild(board, "offerTakebackButton").text, "Offer takeback")
+
+        // Lichess's weakest computer is level 1: it takes the move back too.
+        snapshot.opponent_player = {name: "Stockfish level 1", ai_level: 1}
+        endpoint.reply(snapshot)
+        compare(findChild(board, "offerTakebackButton").text, "Take back move")
     }
 
     function test_reconnectDisarmsAnOldDrawConfirmation() {
@@ -852,6 +896,9 @@ TestCase {
     // decline then.
     function test_aDeclinedTakebackIsSaidOnTheStatusLine_data() {
         return [{tag: "declined", said: true},
+                // A proposal made elsewhere (lichess.org, another device)
+                // after this board showed none is ours all the same.
+                {tag: "declined, proposed elsewhere after a board without it", said: true, before: true},
                 {tag: "declined, seen with the opponent's next move on a reconnect", said: true, moved: true},
                 {tag: "accepted", accepted: true},
                 {tag: "still standing", standing: true},
@@ -875,6 +922,10 @@ TestCase {
             ? state([start, afterE4, afterE5, afterNf3], ["e4", "e5", "Nf3"], "black")
             : state([start, afterE4, afterE5], ["e4", "e5"], "white")
         proposing.position_id = 5
+        if (row.before) {
+            endpoint.reply(Object.assign({}, proposing, {position_id: 4}))
+            verify(!board.takebackOfferedByYou)
+        }
         proposing.takeback_offered_by_you = true
         endpoint.reply(proposing)
         verify(board.takebackOfferedByYou)

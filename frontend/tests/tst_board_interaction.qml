@@ -175,6 +175,33 @@ TestCase {
         compare(board.selectedSquare, "")
     }
 
+    // Playing Black, a tap takes Black's pieces and leaves White's alone, on
+    // your turn and, with premoves on, on the opponent's.
+    function test_blackSelectsOnlyBlacksPieces() {
+        var yours = state([start, afterE4], ["e4"], "black")
+        yours.your_color = "black"
+        yours.legal_moves = [{from: "e7", to: "e5", promotion: null}]
+        endpoint.reply(yours)
+        board.onSquareTapped("d2")
+        compare(board.selectedSquare, "")
+        board.onSquareTapped("e7")
+        compare(board.selectedSquare, "e7")
+        board.onSquareTapped("e4")
+        compare(board.selectedSquare, "")
+        board.onSquareTapped("g8")
+        compare(board.selectedSquare, "g8")
+
+        var theirs = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        theirs.your_color = "black"
+        endpoint.reply(theirs)
+        board.premovesEnabled = true
+        board.selectedSquare = ""
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "")
+        board.onSquareTapped("g8")
+        compare(board.selectedSquare, "g8")
+    }
+
     function test_capturedSelectionClears() {
         var before = "4k3/8/5n2/8/4P3/8/8/4K3 b - - 0 1"
         var after = "4k3/8/8/8/4n3/8/8/4K3 w - - 0 2"
