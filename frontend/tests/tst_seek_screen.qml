@@ -56,6 +56,12 @@ TestCase {
         seek.computerLevel = 3
         seek.ratingRangeDelta = 0
         seek.variant = "standard"
+        seek.startFen = ""
+        seek.matchCreationCoolingDown = false
+        seek.matchCreationUnavailable = false
+        seek.seeksAndComputerCoolingDown = false
+        seek.challengesAndLinksCoolingDown = false
+        seek.challengeCreationCoolingDown = false
         findChild(seek, "minutesField").text = "10"
         findChild(seek, "incrementField").text = "0"
         findChild(seek, "daysField").text = "3"
@@ -1436,12 +1442,16 @@ TestCase {
         }
     }
 
+    // Screens a test let go that are gone.
+    property int closedScreens: 0
+
     Component {
         id: nextVisit
         SeekScreen {
             backendSender: function(message) { testCase.sentMessages.push(message) }
             nextRequestId: function() { return ++testCase.requestSequence }
             navigateTo: function() {}
+            Component.onDestruction: ++testCase.closedScreens
         }
     }
 
@@ -2950,5 +2960,870 @@ TestCase {
         compare(SeekMemory.postingHoldRemainingMs(10000), 45000)
         verify(!SeekMemory.hasPostingSeek(9999))
         SeekMemory.reset()
+    }
+
+    // --- Pinned after a mutation sweep of SeekScreen.qml ---
+
+    // The steppers stop where Lichess's own custom-game sliders do (lila
+    // setup/timeControl.ts: sliderTimes, incrementVToIncrement and
+    // daysVToDays), one stop a tap, both ways, and no further.
+    function test_steppersStopWhereLichessSlidersDo_data() {
+        return [
+            {tag: "minutes", field: "minutesField",
+             stops: ["0", "¼", "½", "¾", "1", "1.5", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13",
+                     "14", "15", "16", "17", "18", "19", "20", "25", "30", "35", "40", "45", "60", "75", "90", "105",
+                     "120", "135", "150", "165", "180"]},
+            {tag: "increment", field: "incrementField",
+             stops: ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17",
+                     "18", "19", "20", "25", "30", "35", "40", "45", "60", "90", "120", "150", "180"]},
+            {tag: "days", field: "daysField", days: true, stops: ["1", "2", "3", "5", "7", "10", "14"]}
+        ]
+    }
+
+    function test_steppersStopWhereLichessSlidersDo(data) {
+        if (data.days) chooseDays()
+        else findChild(seek, "timeControlCustom").clicked()
+        var field = findChild(seek, data.field)
+        var more = findChild(seek, data.field + "Increase")
+        var fewer = findChild(seek, data.field + "Decrease")
+        field.text = data.stops[0]
+        verify(!fewer.enabled)
+        var up = [field.text]
+        while (more.enabled && up.length <= data.stops.length) {
+            more.clicked()
+            up.push(field.text)
+        }
+        compare(up, data.stops)
+        var down = [field.text]
+        while (fewer.enabled && down.length <= data.stops.length) {
+            fewer.clicked()
+            down.push(field.text)
+        }
+        compare(down, data.stops.slice().reverse())
+    }
+
+    // Each of Lichess's waits holds back only the routes it covers and says
+    // so on their tabs, leaving the others free: one on every route (or
+    // creation being down), seeks with computer games but not a
+    // correspondence seek, challenges with open links, and challenges from
+    // this account.
+    function test_eachWaitHoldsBackOnlyItsRoutes_data() {
+        var every = "Lichess is limiting game creation. Try again shortly."
+        var down = "Lichess game creation is temporarily unavailable. Try again shortly."
+        var seeks = "Lichess is limiting seeks and computer games. Try again shortly."
+        var links = "Lichess is limiting challenges and open links. Try again shortly."
+        var account = "Lichess is limiting challenges from this account. Try again shortly."
+        function everywhere(text) { return {seek: text, days: text, challenge: text, open: text, computer: text} }
+        return [
+            {tag: "no wait", waits: {}, notices: everywhere("")},
+            {tag: "every route", waits: {matchCreationCoolingDown: true}, notices: everywhere(every)},
+            {tag: "creation down", waits: {matchCreationCoolingDown: true, matchCreationUnavailable: true},
+             notices: everywhere(down)},
+            {tag: "down without a wait", waits: {matchCreationUnavailable: true}, notices: everywhere("")},
+            {tag: "seeks and computer games", waits: {seeksAndComputerCoolingDown: true},
+             notices: {seek: seeks, days: "", challenge: "", open: "", computer: seeks}},
+            {tag: "challenges and links", waits: {challengesAndLinksCoolingDown: true},
+             notices: {seek: "", days: "", challenge: links, open: links, computer: ""}},
+            {tag: "challenges from this account", waits: {challengeCreationCoolingDown: true},
+             notices: {seek: "", days: "", challenge: account, open: "", computer: ""}},
+            {tag: "links and this account", waits: {challengesAndLinksCoolingDown: true, challengeCreationCoolingDown: true},
+             notices: {seek: "", days: "", challenge: links, open: links, computer: ""}},
+            {tag: "seeks and links", waits: {seeksAndComputerCoolingDown: true, challengesAndLinksCoolingDown: true},
+             notices: {seek: seeks, days: "", challenge: links, open: links, computer: seeks}}
+        ]
+    }
+
+    function test_eachWaitHoldsBackOnlyItsRoutes(data) {
+        Object.keys(data.waits).forEach(function(name) { seek[name] = data.waits[name] })
+        ;["seek", "days", "challenge", "open", "computer"].forEach(function(tab) {
+            var mode = tab === "days" ? "seek" : tab
+            seek.selectMode(mode)
+            seek.correspondence = tab === "days"
+            var free = data.notices[tab].length === 0
+            compare(seek.setupNotice, data.notices[tab], tab)
+            compare(findChild(seek, "seekErrorText").visible, !free, tab)
+            compare(seek.canSubmitKind(mode), free, tab)
+            compare(primaryButton(mode).enabled, free, tab)
+        })
+    }
+
+    // Wait until a screen let go is gone, as main.qml's Loader does.
+    function closeScreen(screen) {
+        var closed = closedScreens
+        screen.destroy()
+        tryCompare(testCase, "closedScreens", closed + 1)
+    }
+
+    // A new screen has nothing to cancel: it finds an opponent, shows no
+    // Cancel, and neither Back nor closing it sends anything. Its first
+    // request, number 1, is cancelled like any other when it closes, and
+    // a pairing that follows still opens (SeekMemory.closedSeek).
+    function test_aNewScreenCancelsOnlyWhatItSent() {
+        var screen = openAgain()
+        compare(findChild(screen, "findOpponentButton").text, "Find an opponent")
+        verify(!findChild(screen, "cancelMatchButton").visible)
+        verify(!screen.cancelWaiting())
+        closeScreen(screen)
+        compare(sentMessages, [])
+
+        screen = openAgain()
+        var cancel = findChild(screen, "cancelMatchButton")
+        ;["cancel", "close"].forEach(function(how) {
+            requestSequence = 0
+            tap(findChild(screen, "findOpponentButton"))
+            compare(lastSent().request_id, 1, how)
+            verify(cancel.visible, how)
+            if (how === "cancel") cancel.clicked()
+            else closeScreen(screen)
+            compare(lastSent(), {type: "CancelMatch", request_id: 1}, how)
+            verify(SeekMemory.takeClosedSeekMatch({rated: false, speed: "rapid"}), how)
+        })
+    }
+
+    // A new screen reads a wait on every route as Lichess limiting creation
+    // until told it is down, and offers Home for a challenge left open
+    // until told the account's challenges cannot be read there.
+    function test_aNewScreenAssumesTheUsualCase() {
+        var screen = openAgain()
+        screen.matchCreationCoolingDown = true
+        compare(screen.setupNotice, "Lichess is limiting game creation. Try again shortly.")
+        screen.matchCreationCoolingDown = false
+        screen.selectMode("challenge")
+        chooseDays(screen)
+        findChild(screen, "usernameField").text = "Rival"
+        screen.submitChallenge()
+        screen.handleMessage({type: "ChallengeCreated", request_id: screen.matchRequestId, game_id: "chal0005"})
+        compare(findChild(screen, "stopWaitingHint").text, "If you stop waiting, the challenge stays on Home, where you can withdraw it.")
+    }
+
+    // Cancel withdraws a real-time seek and still opens a pairing Lichess
+    // made just before the cancel landed.
+    function test_cancellingASeekKeepsItsPairingWindowOpen() {
+        seek.submitSeek()
+        var id = lastSent().request_id
+        seek.handleMessage({type: "SeekCreated", request_id: id})
+        findChild(seek, "cancelMatchButton").clicked()
+        compare(lastSent(), {type: "CancelMatch", request_id: id})
+        verify(SeekMemory.takeClosedSeekMatch({rated: false, speed: "rapid"}))
+    }
+
+    // A correspondence post is left to finish however few its days: neither
+    // Back nor the screen closing cancels it.
+    function test_aOneDayPostIsLeftToFinish() {
+        chooseDays()
+        findChild(seek, "daysField").text = "1"
+        seek.submitSeek()
+        compare(lastSent().days, 1)
+        verify(!seek.cancelWaiting())
+        compare(sentMessages.length, 1)
+
+        SeekMemory.reset()
+        var screen = openAgain()
+        chooseDays(screen)
+        findChild(screen, "daysField").text = "1"
+        screen.submitSeek()
+        compare(sentMessages.length, 2)
+        compare(screen.postingSeekDays, 1)
+        closeScreen(screen)
+        compare(sentMessages.length, 2)
+    }
+
+    // Lichess's speed bands by estimated length (minutes × 60 + 40 ×
+    // increment): under 30 s UltraBullet, under 180 s Bullet, under 480 s
+    // Blitz, under 1500 s Rapid, otherwise Classical; no time at all has
+    // no speed.
+    function test_speedNamesFollowLichessBands_data() {
+        return [
+            {tag: "0+0", clock: [0, 0], name: ""},
+            {tag: "¼+0", clock: [0.25, 0], name: "UltraBullet"},
+            {tag: "½+0, 30 s", clock: [0.5, 0], name: "Bullet"},
+            {tag: "1+0", clock: [1, 0], name: "Bullet"},
+            {tag: "10+22, 1480 s", clock: [10, 22], name: "Rapid"},
+            {tag: "25+0, 1500 s", clock: [25, 0], name: "Classical"},
+            {tag: "half-typed", clock: [NaN, 0], name: ""}
+        ]
+    }
+
+    function test_speedNamesFollowLichessBands(data) {
+        compare(seek.speedName(data.clock[0], data.clock[1]), data.name)
+    }
+
+    // A seek keeps its speed for the pairing it waits for: Rapid below an
+    // estimated 1500 s, Classical from there; a lobby start at another
+    // speed is someone else's.
+    function test_aSeekWaitsForAStartAtItsOwnSpeed_data() {
+        return [
+            {tag: "10+22 is Rapid", clock: [10, 22], speed: "rapid", other: "classical"},
+            {tag: "25+0 is Classical", clock: [25, 0], speed: "classical", other: "rapid"}
+        ]
+    }
+
+    function test_aSeekWaitsForAStartAtItsOwnSpeed(data) {
+        var opened = []
+        var openGame = seek.openGame
+        seek.openGame = function(gameId) { opened.push(gameId) }
+        try {
+            chooseClock(data.clock[0], data.clock[1])
+            seek.submitSeek()
+            seek.handleMessage({type: "SeekCreated", request_id: lastSent().request_id})
+            seek.handleMessage({type: "GameStarted", game_id: "other001", from_realtime_lobby: true,
+                                rated: false, speed: data.other})
+            compare(opened, [])
+            seek.handleMessage({type: "GameStarted", game_id: "ours0001", from_realtime_lobby: true,
+                                rated: false, speed: data.speed})
+            compare(opened, ["ours0001"])
+        } finally {
+            seek.openGame = openGame
+        }
+    }
+
+    // A range reaching exactly 2900 is open above (lila RatingRange.max),
+    // and a rating at Lichess's 4000 ceiling still centres one.
+    function test_aRangeAtLichessEdgesIsOffered() {
+        seek.speedRatings = [{speed: "rapid", rating: 2700}]
+        chooseRange(200)
+        seek.submitSeek()
+        compare(lastSent().rating_range, {min: 2500, max: 2900})
+        compare(findChild(findChild(seek, "matchStatusPanel"), "matchSummary").text,
+                "10+0 Rapid · Casual · Random color · Opponents\u00a02500+")
+        seek.cancelWaiting()
+        seek.speedRatings = [{speed: "rapid", rating: 4000}]
+        verify(seek.ratingRangeAvailable)
+        verify(findChild(seek, "ratingRangeControl").visible)
+        seek.submitSeek()
+        compare(lastSent().rating_range, {min: 3800, max: 4000})
+        seek.cancelWaiting()
+    }
+
+    // A Rematch's start applies to a challenge, and to a computer game
+    // unless it is Chess960 (Lichess deals that start itself); a seek or a
+    // link never takes one. Where it applies a note replaces the variant
+    // choice, and a challenge names a position it starts from.
+    function test_aStartPositionAppliesOnlyWhereLichessTakesIt_data() {
+        return [
+            {tag: "seek", mode: "seek", variant: "standard", applies: false},
+            {tag: "link", mode: "open", variant: "standard", applies: false},
+            {tag: "challenge", mode: "challenge", variant: "standard", applies: true,
+             summary: "Rival · 10+0 Rapid · Casual · Random color · From Position"},
+            {tag: "Chess960 challenge", mode: "challenge", variant: "chess960", applies: true,
+             summary: "Rival · 10+0 Rapid · Casual · Chess960 · Random color"},
+            {tag: "computer", mode: "computer", variant: "standard", applies: true},
+            {tag: "Chess960 computer", mode: "computer", variant: "chess960", applies: false}
+        ]
+    }
+
+    function test_aStartPositionAppliesOnlyWhereLichessTakesIt(data) {
+        var fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        try {
+            seek.variant = data.variant
+            seek.startFen = fen
+            seek.mode = data.mode
+            compare(seek.startFenApplies, data.applies)
+            compare(findChild(seek, "seekStartPositionNote").visible, data.applies)
+            compare(findChild(seek, "variantControl").visible, !data.applies)
+            if (data.summary) {
+                findChild(seek, "usernameField").text = "Rival"
+                seek.submitChallenge()
+                compare(lastSent().fen, fen)
+                compare(findChild(findChild(seek, "matchStatusPanel"), "matchSummary").text, data.summary)
+                seek.cancelWaiting()
+            }
+        } finally {
+            seek.startFen = ""
+        }
+    }
+
+    // Rated drops a position Lichess plays casual only, but not a Chess960
+    // start, which Lichess rates.
+    function test_ratedDropsOnlyAStartLichessWillNotRate_data() {
+        return [
+            {tag: "From Position", variant: "standard", kept: false},
+            {tag: "Chess960 start", variant: "chess960", kept: true}
+        ]
+    }
+
+    function test_ratedDropsOnlyAStartLichessWillNotRate(data) {
+        var fen = "bbqnnrkr/pppppppp/8/8/8/8/PPPPPPPP/BBQNNRKR w HFhf - 0 1"
+        try {
+            seek.mode = "challenge"
+            seek.variant = data.variant
+            seek.startFen = fen
+            verify(seek.startFenApplies)
+            seek.rated = true
+            compare(seek.startFen, data.kept ? fen : "")
+            compare(findChild(seek, "seekStartPositionNote").visible, data.kept)
+        } finally {
+            seek.startFen = ""
+        }
+    }
+
+    // Going casual settles the Chess960 refusal only: another mistake, such
+    // as a missing opponent, still shows.
+    function test_casualClearsOnlyTheChess960Refusal() {
+        seek.selectMode("challenge")
+        seek.variant = "chess960"
+        seek.rated = true
+        chooseDays()
+        verify(seek.chess960RatedWithoutClock)
+        seek.submitChallenge()
+        compare(seek.formError, "Enter the Lichess username you want to challenge.")
+        seek.rated = false
+        compare(seek.formError, "Enter the Lichess username you want to challenge.")
+
+        findChild(seek, "usernameField").text = "Rival"
+        seek.rated = true
+        seek.submitChallenge()
+        compare(seek.formError, seek.chess960RatedMessage)
+        seek.rated = false
+        compare(seek.formError, "")
+        compare(sentMessages, [])
+    }
+
+    // A remembered setup is checked against Lichess's limits on the way
+    // back: a 180-minute start and a 180 s increment come back, anything
+    // past them keeps the default clock, and so does a level outside 1–8.
+    function test_aRememberedSetupStopsAtLichessLimits_data() {
+        return [
+            {tag: "longest clock", saved: {minutes: 180, increment: 180}, clock: ["180", "180"], level: 3},
+            {tag: "past the longest start", saved: {minutes: 181, increment: 0}, clock: ["10", "0"], level: 3},
+            {tag: "past the longest increment", saved: {minutes: 5, increment: 181}, clock: ["10", "0"], level: 3},
+            {tag: "no increment", saved: {minutes: 5, increment: 0}, clock: ["5", "0"], level: 3},
+            {tag: "no start", saved: {minutes: 0, increment: 5}, clock: ["0", "5"], level: 3},
+            {tag: "level 1", saved: {computerLevel: 1}, clock: ["10", "0"], level: 1},
+            {tag: "level 8", saved: {computerLevel: 8}, clock: ["10", "0"], level: 8},
+            {tag: "level 0", saved: {computerLevel: 0}, clock: ["10", "0"], level: 3},
+            {tag: "level 9", saved: {computerLevel: 9}, clock: ["10", "0"], level: 3}
+        ]
+    }
+
+    function test_aRememberedSetupStopsAtLichessLimits(data) {
+        SeekMemory.remember(data.saved)
+        var screen = openAgain()
+        compare([findChild(screen, "minutesField").text, findChild(screen, "incrementField").text], data.clock)
+        compare(screen.computerLevel, data.level)
+    }
+
+    // One day per move is remembered like any other choice.
+    function test_oneDayPerMoveIsRemembered() {
+        chooseDays()
+        var days = findChild(seek, "daysField")
+        days.text = "2"
+        compare(SeekMemory.recall().days, 2)
+        days.text = "1"
+        compare(SeekMemory.recall().days, 1)
+        compare(findChild(openAgain(), "daysField").text, "1")
+    }
+
+    // A search Lichess closes waits a moment for a game event that may
+    // follow, then says it ended and keeps the window open for a late
+    // pairing. An end for another search, or before Lichess took this one,
+    // changes nothing.
+    function test_aClosedSearchEndsAfterItsSettlingWait() {
+        seek.submitSeek()
+        var id = lastSent().request_id
+        var status = findChild(seek, "matchStatusText")
+        var settle = findChild(seek, "matchSettlement")
+        seek.handleMessage({type: "SeekEnded", request_id: id})
+        compare(status.text, "Connecting to matchmaking…")
+        verify(!settle.running)
+        seek.handleMessage({type: "SeekCreated", request_id: id})
+        seek.handleMessage({type: "SeekEnded", request_id: id + 1})
+        compare(status.text, "Waiting for an opponent…")
+        verify(!settle.running)
+        seek.handleMessage({type: "SeekEnded", request_id: id})
+        compare(status.text, "Checking for a match…")
+        verify(settle.running)
+        settle.stop()
+        settle.triggered()
+        verify(seek.seekEnded)
+        compare(status.text, "Search ended")
+        compare(findChild(seek, "findOpponentButton").text, "Search again")
+        verify(!findChild(seek, "cancelMatchButton").visible)
+        verify(SeekMemory.takeClosedSeekMatch({rated: false, speed: "rapid"}))
+    }
+
+    // Typed clocks are held to Lichess's limits with a reason: up to 180
+    // minutes, some time or an increment, and the action's own speed floor.
+    function test_aTypedClockSaysWhatIsWrong_data() {
+        return [
+            {tag: "180+0", clock: [180, 0], error: ""},
+            {tag: "181+0", clock: [181, 0], error: "Minutes must be between 0 and 180."},
+            {tag: "0+0", clock: [0, 0], error: "Choose some starting time or an increment."},
+            {tag: "0+1", clock: [0, 1], error: "Choose Blitz or slower for tablet play, such as 3+0 or 1+3."},
+            {tag: "1+0", clock: [1, 0], error: "Choose Blitz or slower for tablet play, such as 3+0 or 1+3."}
+        ]
+    }
+
+    function test_aTypedClockSaysWhatIsWrong(data) {
+        seek.selectMode("computer")
+        chooseClock(data.clock[0], data.clock[1])
+        seek.submitComputerGame()
+        compare(seek.formError, data.error)
+        compare(sentMessages.length, data.error ? 0 : 1)
+        if (!data.error) compare(lastSent().minutes, data.clock[0])
+    }
+
+    // Lichess usernames run from 2 to 30 characters.
+    function test_usernameLengthMatchesLichess_data() {
+        return [
+            {tag: "two", name: "ab", sent: true},
+            {tag: "thirty", name: "abcdefghijabcdefghijabcdefghij", sent: true},
+            {tag: "one", name: "a", sent: false},
+            {tag: "thirty-one", name: "abcdefghijabcdefghijabcdefghijk", sent: false}
+        ]
+    }
+
+    function test_usernameLengthMatchesLichess(data) {
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = data.name
+        seek.submitChallenge()
+        compare(sentMessages.length, data.sent ? 1 : 0)
+        compare(seek.formError, data.sent ? ""
+                : "Enter a Lichess username with 2–30 letters, digits, underscores, or hyphens.")
+        if (data.sent) {
+            compare(lastSent().username, data.name)
+            seek.cancelWaiting()
+        }
+    }
+
+    // The computer's weakest and strongest levels are sent as chosen.
+    function test_everyComputerLevelIsSent_data() {
+        return [{tag: "1", level: 1}, {tag: "8", level: 8}]
+    }
+
+    function test_everyComputerLevelIsSent(data) {
+        seek.selectMode("computer")
+        seek.computerLevel = data.level
+        seek.submitComputerGame()
+        compare(lastSent().type, "ChallengeAi")
+        compare(lastSent().level, data.level)
+    }
+
+    // Nothing is sent from behind a status or a link: an ended search's
+    // panel hides the setup, and a link already made is the one to share.
+    function test_nothingIsSentFromBehindAStatusOrALink() {
+        findChild(seek, "usernameField").text = "Rival"
+        seek.seekEnded = true
+        verify(!seek.showingSetup)
+        seek.submitChallenge()
+        seek.submitOpenChallenge()
+        seek.submitComputerGame()
+        compare(sentMessages, [])
+        seek.seekEnded = false
+        seek.selectMode("open")
+        seek.openChallengeUrls = {game_id: "link0001", url: "https://lichess.org/link0001",
+                                  url_white: "https://lichess.org/link0001?color=white",
+                                  url_black: "https://lichess.org/link0001?color=black"}
+        verify(seek.showingSetup && seek.canSubmitOpen)
+        seek.submitOpenChallenge()
+        compare(sentMessages, [])
+    }
+
+    // Back opens a game already known to be ours instead of going Home: a
+    // pairing announced before Lichess acknowledged the seek, or a friend's
+    // accept announced before the challenge stream said so.
+    function test_backOpensAGameAlreadyKnownToBeOurs_data() {
+        return [{tag: "early pairing", mode: "seek"}, {tag: "early accept", mode: "challenge"}]
+    }
+
+    function test_backOpensAGameAlreadyKnownToBeOurs(data) {
+        var opened = []
+        var navigated = []
+        var openGame = seek.openGame
+        seek.openGame = function(gameId) { opened.push(gameId) }
+        seek.navigateTo = function(screen) { navigated.push(screen) }
+        try {
+            if (data.mode === "seek") {
+                seek.submitSeek()
+                seek.handleMessage({type: "GameStarted", game_id: "early001", from_realtime_lobby: true,
+                                    rated: false, speed: "rapid"})
+                compare(opened, [])
+            } else {
+                seek.selectMode("challenge")
+                findChild(seek, "usernameField").text = "Rival"
+                seek.submitChallenge()
+                seek.handleMessage({type: "ChallengeCreated", request_id: lastSent().request_id, game_id: "early001"})
+                seek.handleMessage({type: "GameStarted", game_id: "early001"})
+                compare(opened, [])
+            }
+            seek.navigateBack()
+            compare(opened, ["early001"])
+            compare(navigated, [])
+        } finally {
+            seek.openGame = openGame
+            seek.navigateTo = function() {}
+        }
+    }
+
+    // Two columns need a canvas wider than tall with room for sixteen touch
+    // targets across (the Paper Pro Move's 1696 px turned is the narrowest
+    // reMarkable that turns); a square canvas keeps one.
+    function test_twoColumnsOnlyWhenWideEnough_data() {
+        return [
+            {tag: "square", w: 1600, h: 1600, side: false},
+            {tag: "sixteen targets", w: 96 * 16, h: 1000, side: true},
+            {tag: "a pixel short", w: 96 * 16 - 1, h: 1000, side: false}
+        ]
+    }
+
+    function test_twoColumnsOnlyWhenWideEnough(data) {
+        try {
+            screenArea.width = data.w
+            screenArea.height = data.h
+            compare(seek.sideBySide, data.side)
+            compare(findChild(seek, "seekFormColumns").visible, data.side)
+            compare(findChild(seek, "timeControlSection").parent === findChild(seek, "seekFormLeft"), data.side)
+        } finally {
+            screenArea.width = 960
+            screenArea.height = 1600
+        }
+    }
+
+    // On a canvas that pages, each refusal turns to what it is about, as a
+    // form mistake does; one that carries only a wait leaves the page, as
+    // the notice above the action explains it.
+    function test_aRefusalTurnsToWhatItIsAbout_data() {
+        return [
+            {tag: "a username Lichess cannot hold", name: "a", target: "playerChallengeSection"},
+            {tag: "rated Chess960 by days", name: "Rival", chess960Days: true, target: "gamePreferences"},
+            {tag: "a post still being sent", name: "Rival", posting: true, target: "playerChallengeSection"},
+            {tag: "challenge refused", name: "Rival", target: "playerChallengeSection",
+             reply: {type: "ChallengeCreateFailed", message: "Rival does not accept challenges."}},
+            {tag: "challenge declined", name: "Rival", created: true, target: "playerChallengeSection",
+             reply: {type: "ChallengeResolved", error: "Rival declined the challenge."}},
+            {tag: "refused with only a wait", name: "Rival", target: "playerChallengeSection", stays: true,
+             reply: {type: "ChallengeCreateFailed", retry_after_ms: 5000, message: "Too many challenges."}}
+        ]
+    }
+
+    function test_aRefusalTurnsToWhatItIsAbout(data) {
+        var pager = findChild(seek, "seekFlickable")
+        var target = findChild(seek, data.target)
+        var send = findChild(seek, "challengePlayerButton")
+        seek.selectMode("challenge")
+        findChild(seek, "usernameField").text = data.name
+        if (data.chess960Days) {
+            seek.variant = "chess960"
+            seek.rated = true
+            chooseDays()
+        }
+        if (data.posting) SeekMemory.rememberPostingSeek(9100, 3)
+        screenArea.height = 670
+        try {
+            verify(waitForRendering(seek))
+            pager.moveTo(0)
+            verify(pager.pageCount > 1)
+            verify(!inPage(target), "starts on another page")
+            mouseClick(send, send.width / 2, send.height / 2)
+            if (data.reply) {
+                var id = lastSent().request_id
+                if (data.created) seek.handleMessage({type: "ChallengeCreated", request_id: id, game_id: "chal0001"})
+                seek.handleMessage(Object.assign({request_id: id, game_id: "chal0001"}, data.reply))
+                verify(seek.showingSetup)
+            } else {
+                compare(sentMessages.length, 0)
+            }
+            if (data.stays) {
+                compare(seek.formError, "")
+                wait(50)
+                verify(!inPage(target))
+            } else {
+                verify(seek.formError.length > 0)
+                tryVerify(function() { return inPage(target) })
+            }
+            verify(docked(send))
+        } finally {
+            screenArea.height = 1600
+        }
+    }
+
+    // A post with no answer stops holding New game back once its lifetime
+    // runs out, and its message goes with it without another tap.
+    function test_theHoldsMessageGoesWhenThePostRunsOut() {
+        var check = findChild(seek, "postHoldCheck")
+        SeekMemory.rememberPostingSeek(9101, 3, Date.now() - SeekMemory.postingLifetimeMs + 300)
+        seek.submitSeek()
+        compare(seek.formError, seek.postHoldMessage)
+        compare(sentMessages, [])
+        verify(check.running)
+        tryCompare(seek, "formError", "", 3000)
+        verify(!check.running)
+        seek.submitSeek()
+        compare(lastSent().type, "CreateSeek")
+    }
+
+    function submitKind(kind) {
+        if (kind === "seek") {
+            seek.submitSeek()
+            return
+        }
+        seek.selectMode(kind)
+        if (kind === "challenge") {
+            findChild(seek, "usernameField").text = "Rival"
+            seek.submitChallenge()
+        } else if (kind === "open") {
+            seek.submitOpenChallenge()
+        } else {
+            seek.submitComputerGame()
+        }
+    }
+
+    // A reply changes the screen only when it answers the request it names
+    // and the kind of game pending: a late or stray one is someone else's.
+    function test_aReplyAnswersOnlyItsOwnRequest_data() {
+        return [
+            {tag: "seek taken", pending: "seek", reply: {type: "SeekCreated"}},
+            {tag: "seek refused", pending: "seek", reply: {type: "SeekFailed", message: "No seek."}},
+            {tag: "challenge sent", pending: "challenge", reply: {type: "ChallengeCreated", game_id: "chal0002"}},
+            {tag: "challenge refused", pending: "challenge",
+             reply: {type: "ChallengeCreateFailed", message: "No challenge."}},
+            {tag: "challenge answered", pending: "challenge", created: true,
+             reply: {type: "ChallengeResolved", game_id: "chal0002", error: "Rival declined the challenge."},
+             stray: [{game_id: "chal0003"}]},
+            {tag: "computer game", pending: "computer", reply: {type: "ComputerGameCreated", game_id: "ai000002"}},
+            {tag: "link", pending: "open",
+             reply: {type: "OpenChallengeCreated", game_id: "link0002", url: "https://lichess.org/link0002",
+                     url_white: "https://lichess.org/link0002?color=white",
+                     url_black: "https://lichess.org/link0002?color=black"}},
+            {tag: "computer game refused", pending: "computer", reply: {type: "MatchCreationFailed", message: "No game."}},
+            {tag: "link refused", pending: "open", reply: {type: "MatchCreationFailed", message: "No link."}}
+        ]
+    }
+
+    function test_aReplyAnswersOnlyItsOwnRequest(data) {
+        var opened = []
+        var openGame = seek.openGame
+        seek.openGame = function(gameId) { opened.push(gameId) }
+        function state() {
+            return JSON.stringify([seek.pendingAction, seek.waiting, seek.formError, seek.waitingLabel, seek.mode,
+                                   seek.openChallengeUrls !== null, opened])
+        }
+        function reply(id, extra) {
+            seek.handleMessage(Object.assign({}, data.reply, {request_id: id}, extra || {}))
+        }
+        try {
+            // Another kind pending under the same number.
+            submitKind(data.pending === "seek" ? "challenge" : "seek")
+            var before = state()
+            reply(seek.matchRequestId)
+            compare(state(), before, "another kind")
+            seek.cancelWaiting()
+
+            submitKind(data.pending)
+            var id = seek.matchRequestId
+            if (data.created) seek.handleMessage({type: "ChallengeCreated", request_id: id, game_id: "chal0002"})
+            before = state()
+            reply(id + 100)
+            compare(state(), before, "another request")
+            ;(data.stray || []).forEach(function(extra) {
+                reply(id, extra)
+                compare(state(), before, JSON.stringify(extra))
+            })
+            reply(id)
+            verify(state() !== before, "its own answer")
+        } finally {
+            seek.openGame = openGame
+        }
+    }
+
+    // Lichess's own error, unasked, shows only while nothing is pending,
+    // with a reason when it gives none; any other message leaves the form.
+    function test_anErrorShowsOnlyWhenNothingIsPending() {
+        seek.handleMessage({type: "SomethingElse", message: "Not for this screen."})
+        compare(seek.formError, "")
+        seek.handleMessage({type: "ErrorMsg", message: "Not signed in."})
+        compare(seek.formError, "Not signed in.")
+        seek.handleMessage({type: "ErrorMsg"})
+        compare(seek.formError, "Lichess could not create that game.")
+        seek.formError = ""
+        requestSequence = 0
+        seek.submitSeek()
+        compare(seek.matchRequestId, 1)
+        seek.handleMessage({type: "ErrorMsg", message: "Not signed in."})
+        compare(seek.formError, "")
+    }
+
+    // A game that starts opens here only when this screen awaits it: a
+    // lobby pairing that fits the seek (once Lichess took the seek, if it
+    // came first), the link's game, or the challenged friend's game the
+    // tablet can play. Anything else is left to Home.
+    function test_aGameStartOpensOnlyWhatThisScreenAwaits() {
+        var opened = []
+        var openGame = seek.openGame
+        seek.openGame = function(gameId) { opened.push(gameId) }
+        function start(id, fields) {
+            seek.handleMessage(Object.assign({type: "GameStarted", game_id: id}, fields || {}))
+        }
+        var lobby = {from_realtime_lobby: true, rated: false, speed: "rapid"}
+        try {
+            // Idle, with or without a link, other games are not ours.
+            start("else0001", lobby)
+            seek.selectMode("open")
+            seek.openChallengeUrls = {game_id: "link0003", url: "https://lichess.org/link0003",
+                                      url_white: "https://lichess.org/link0003?color=white",
+                                      url_black: "https://lichess.org/link0003?color=black"}
+            start("else0002", lobby)
+            compare(opened, [])
+            seek.openChallengeUrls = null
+            seek.selectMode("seek")
+
+            seek.submitSeek()
+            start("early002", lobby)
+            compare(opened, [], "before Lichess took the seek")
+            seek.handleMessage({type: "SeekCreated", request_id: seek.matchRequestId})
+            compare(opened, ["early002"])
+
+            seek.submitSeek()
+            seek.handleMessage({type: "SeekCreated", request_id: seek.matchRequestId})
+            start("nolobby1", {from_realtime_lobby: false, rated: false, speed: "rapid"})
+            start("unfit001", {from_realtime_lobby: true, rated: true, speed: "rapid"})
+            start("unplay01", Object.assign({board_supported: false}, lobby))
+            compare(opened, ["early002"])
+            start("fits0001", Object.assign({board_supported: true}, lobby))
+            compare(opened, ["early002", "fits0001"])
+
+            seek.selectMode("challenge")
+            findChild(seek, "usernameField").text = "Rival"
+            seek.submitChallenge()
+            seek.handleMessage({type: "ChallengeCreated", request_id: seek.matchRequestId, game_id: "chal0004"})
+            start("chal0004", {board_supported: false})
+            verify(!seek.cancelWaiting(), "an unplayable game is not opened on leaving")
+            compare(opened, ["early002", "fits0001"])
+        } finally {
+            seek.openGame = openGame
+        }
+    }
+
+    // A link made while another tab was looked at brings its own tab back,
+    // on the page that shows it.
+    function test_aLinkMadeWhileAnotherTabIsOpenTurnsToIt() {
+        var pager = findChild(seek, "seekFlickable")
+        var share = findChild(seek, "openChallengeShare")
+        seek.selectMode("open")
+        seek.submitOpenChallenge()
+        var id = seek.matchRequestId
+        screenArea.height = 670
+        try {
+            seek.selectMode("computer")
+            verify(waitForRendering(seek))
+            verify(pager.pageCount > 1)
+            pager.lastPage()
+            verify(pager.contentY > 0)
+            seek.handleMessage({type: "OpenChallengeCreated", request_id: id, game_id: "link0004",
+                                url: "https://lichess.org/link0004", url_white: "https://lichess.org/link0004?color=white",
+                                url_black: "https://lichess.org/link0004?color=black"})
+            compare(seek.mode, "open")
+            verify(share.visible)
+            tryVerify(function() {
+                var top = share.mapToItem(findChild(seek, "seekModePicker").parent, 0, 0).y
+                return pager.contentY === pager.effectivePageStops[pager.pageIndexFor(top)]
+            })
+        } finally {
+            screenArea.height = 1600
+        }
+    }
+
+    // The docked action names itself and, while a link or a computer game
+    // is on its way, what it waits for; a one-day post reads as posting.
+    function test_theDockedActionSaysWhatItIsDoing() {
+        compare(findChild(seek, "findOpponentButton").text, "Find an opponent")
+        seek.selectMode("challenge")
+        compare(findChild(seek, "challengePlayerButton").text, "Send challenge")
+        seek.selectMode("open")
+        var link = findChild(seek, "openChallengeButton")
+        compare(link.text, "Create link and QR code")
+        seek.submitOpenChallenge()
+        verify(link.visible)
+        compare(link.text, "Creating link…")
+        seek.cancelWaiting()
+        seek.selectMode("computer")
+        var computer = findChild(seek, "computerGameButton")
+        compare(computer.text, "Start casual computer game")
+        seek.submitComputerGame()
+        verify(computer.visible)
+        compare(computer.text, "Starting game…")
+        seek.cancelWaiting()
+        seek.selectMode("seek")
+        chooseDays()
+        findChild(seek, "daysField").text = "1"
+        seek.submitSeek()
+        compare(findChild(seek, "findOpponentButton").text, "Posting seek…")
+    }
+
+    // Lichess's eight computer levels, one tap each.
+    function test_theComputerOffersLichessEightLevels() {
+        var control = findChild(seek, "computerLevelControl")
+        var levels = ["1", "2", "3", "4", "5", "6", "7", "8"]
+        compare(control.options.map(function(option) { return option.id }), levels)
+        compare(control.options.map(function(option) { return option.label }), levels)
+    }
+
+    // Custom stays open while its increment is stepped onto a preset's
+    // values, as it does for its minutes.
+    function test_steppingTheIncrementOntoAPresetKeepsCustomOpen() {
+        seek.selectMode("challenge")
+        findChild(seek, "timeControlCustom").clicked()
+        findChild(seek, "minutesField").text = "5"
+        findChild(seek, "incrementField").text = "2"
+        findChild(seek, "incrementFieldIncrease").clicked()
+        compare([seek.clockMinutes, seek.clockIncrement], [5, 3])
+        verify(seek.customClock)
+        verify(findChild(seek, "customClockEditor").visible)
+    }
+
+    // While a request waits, its status replaces the whole form.
+    function test_aStatusReplacesTheWholeForm() {
+        seek.submitSeek()
+        verify(findChild(seek, "matchStatusPanel").visible)
+        ;["seekModePicker", "timeControlSection", "seekRatingRange", "variantControl", "gamePreferences"]
+            .forEach(function(name) { verify(!findChild(seek, name).visible, name) })
+    }
+
+    // Portrait lays the four ways to start a game out two by two.
+    function test_portraitOffersTheFourWaysTwoByTwo() {
+        var picker = findChild(seek, "seekModePicker")
+        verify(waitForRendering(seek))
+        var at = ["seek", "challenge", "open", "computer"].map(function(id) {
+            return findChild(picker, "seekMode_" + id).mapToItem(picker, 0, 0)
+        })
+        compare([at[1].y, at[2].x, at[3].x, at[3].y], [at[0].y, at[0].x, at[1].x, at[2].y])
+        verify(at[1].x > at[0].x && at[2].y > at[0].y)
+    }
+
+    // An error spans the page between its margins in portrait; turned, it
+    // sits beside the action it is about, centred on it.
+    function test_theErrorSpansThePageOrSitsBesideItsAction() {
+        var error = findChild(seek, "seekErrorText")
+        var dock = findChild(seek, "seekActionDock")
+        seek.formError = "Choose a clock again."
+        verify(error.visible)
+        compare(error.width, seek.width - theme.pageSideMargin * 2)
+        try {
+            screenArea.width = 1696
+            screenArea.height = 858
+            verify(seek.errorBesideAction)
+            verify(error.height < dock.height)
+            verify(Math.abs(error.y + error.height / 2 - (dock.y + dock.height / 2)) < 0.5,
+                   "error " + error.y + "+" + error.height + ", action " + dock.y + "+" + dock.height)
+        } finally {
+            screenArea.width = 960
+            screenArea.height = 1600
+        }
+    }
+
+    // The clock's two steppers share their row evenly, and the days stepper
+    // keeps a clock stepper's width; a note holding a control's place fills
+    // that control's column.
+    function test_stepperAndNoteWidthsMatchTheirColumns() {
+        var colorWidth = findChild(seek, "colorControl").width
+        compare(findChild(seek, "seekRatingRangeNote").width, colorWidth)
+        findChild(seek, "timeControlCustom").clicked()
+        var editor = findChild(seek, "customClockEditor")
+        var half = (editor.width - editor.spacing) / 2
+        compare(findChild(seek, "minutesField").parent.parent.width, half)
+        compare(findChild(seek, "incrementField").parent.parent.width, half)
+        chooseDays()
+        compare(findChild(seek, "daysField").parent.parent.width, half)
+        compare(findChild(seek, "seekColorNote").width, colorWidth)
     }
 }
