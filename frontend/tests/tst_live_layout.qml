@@ -811,6 +811,12 @@ TestCase {
             {tag: "5 minute start, 38s left", ms: 38000, total: 300000, low: false},
             {tag: "1 hour start, 59s left", ms: 59000, total: 3600000, low: true},
             {tag: "1 hour start, 61s left", ms: 61000, total: 3600000, low: false},
+            // Low means under the threshold: on it is not yet low.
+            {tag: "1 hour start, exactly 60s left", ms: 60000, total: 3600000, low: false},
+            {tag: "5 minute start, exactly 37.5s left", ms: 37500, total: 300000, low: false},
+            {tag: "15s start, exactly 3s left", ms: 3000, total: 15000, low: false},
+            {tag: "5s start, exactly 2s left", ms: 2000, total: 5000, low: false},
+            {tag: "1 minute start, exactly 10s left", ms: 10000, total: 60000, low: false},
             {tag: "no clock", ms: 1000, total: null, low: false}
         ]
     }
@@ -1078,6 +1084,13 @@ TestCase {
         var top = findChild(board, "topPlayerBar")
         compare(findChild(top, "playerStatusText").text, "Opponent left · claim in ~12s")
         verify(top.presenceAlert)
+        // The alert is on the opponent's bar alone, whichever way up.
+        var bottom = findChild(board, "bottomPlayerBar")
+        verify(!bottom.presenceAlert)
+        board.manualFlip = true
+        verify(bottom.presenceAlert && !top.presenceAlert)
+        board.manualFlip = false
+        verify(top.presenceAlert && !bottom.presenceAlert)
         var profile = findChild(top, "playerProfileText")
         compare(profile.text, "Disconnected")
         verify(profile.font.bold)
