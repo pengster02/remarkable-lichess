@@ -1074,6 +1074,16 @@ TestCase {
         compare(show.width, home.width)
         verify(show.width > findChild(result.item, "rematchButton").width)
         for (var button of [show, home]) verify(!button.contentItem.truncated, button.text)
+        // The top row is three-up: its labels take the smallest text size and
+        // the narrow padding, Review game as Rematch beside it.
+        var review = findChild(result.item, "reviewFinishedGameButton")
+        var rematch = findChild(result.item, "rematchButton")
+        compare(review.width, rematch.width)
+        for (var button of [review, rematch]) {
+            compare(button.font.pixelSize, theme.fontSmall, button.text)
+            compare(button.leftPadding, theme.spacingXs, button.text)
+        }
+        verify(!review.contentItem.truncated, review.text)
         verify(findChild(result.item, "dialogPager").pageCount <= 1)
     }
 
