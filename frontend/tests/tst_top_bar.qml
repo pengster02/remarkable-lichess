@@ -186,6 +186,43 @@ TestCase {
         verify(rightOf(label) <= actionX)
     }
 
+    Component {
+        id: bareBarComponent
+        TopBar { width: 954; title: "Home" }
+    }
+
+    // Until connectivity is known the bar is connecting, not offline.
+    function test_aBareBarIsConnectingNotOffline() {
+        var bar = createTemporaryObject(bareBarComponent, testCase)
+        verify(waitForRendering(bar))
+        verify(!bar.offline)
+        verify(findChild(bar, "topBarTitle").visible)
+        var dot = findChild(bar, "topBarStatusDot")
+        compare(dot.color.a, 0)
+        compare(dot.border.color, theme.textMuted)
+    }
+
+    function test_backAndDotLook() {
+        var bar = createBar()
+        // Back is a quiet, compact button as tall as the bar, inset a little
+        // so its pressed inversion does not touch the rule.
+        var back = findChild(bar, "topBarBackButton")
+        verify(back.compact && back.quiet)
+        compare(back.height, theme.topBarHeight)
+        compare(back.background.border.width, 0)
+        compare(back.background.color, Qt.rgba(0, 0, 0, 0))
+        compare(back.background.height, back.height - theme.spacingXs)
+        compare(back.background.y, theme.spacingXs / 2)
+        // A round dot, filled without a ring while online.
+        var dot = findChild(bar, "topBarStatusDot")
+        verify(dot.width > 0)
+        compare(dot.height, dot.width)
+        compare(dot.radius, dot.width / 2)
+        compare(dot.border.width, 0)
+        bar.online = false
+        compare(dot.border.width, theme.controlBorderWidth)
+    }
+
     function test_eachScreenNamesItselfAndItsWayBack_data() {
         return [
             {tag: "home", screen: "HomeScreen.qml", title: "Lichess", back: ""},

@@ -236,6 +236,19 @@ TestCase {
         // Options A|B*|C|D: only the divider between C and D remains.
         fuzzyCompare(visible[0], control.width * 3 / 4, 1)
         compare(control.selectedIndex, 1)
+        function shownAt() {
+            visible = []
+            collect(control)
+            return visible.map(function(x) { return Math.round(x * 4 / control.width) }).sort()
+        }
+        // The first option and the last chosen, and none.
+        var cases = [{value: "a", index: 0, quarters: [2, 3]}, {value: "d", index: 3, quarters: [1, 2]},
+                     {value: "", index: -1, quarters: [1, 2, 3]}]
+        for (var i = 0; i < cases.length; i++) {
+            control.value = cases[i].value
+            compare(control.selectedIndex, cases[i].index, cases[i].value)
+            compare(shownAt(), cases[i].quarters, cases[i].value)
+        }
     }
 
     // The card's side rail is gone: content sits at one equal inset on both

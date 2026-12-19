@@ -175,6 +175,63 @@ TestCase {
         compare(startup.statusMessage, "Lichess could not be reached.")
     }
 
+    Component {
+        id: freshHostComponent
+        Item {
+            width: 960
+            height: 1696
+            property alias screen: freshScreen
+            StartupScreen {
+                id: freshScreen
+                backendSender: function(msg) { sent.push(msg) }
+                showSignIn: function() {}
+            }
+        }
+    }
+
+    // A screen nobody has told of a wait lets Try again work at once.
+    function test_aNewScreenStartsWithoutAWait() {
+        var fresh = createTemporaryObject(freshHostComponent, testCase).screen
+        fresh.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess could not be reached."})
+        var retry = findChild(fresh, "retryAuthenticationButton")
+        verify(retry.visible && retry.enabled)
+        verify(!findChild(fresh, "startupWaitHint").visible)
+        retry.clicked()
+        compare(sent.length, 1)
+    }
+
+    function test_identityAndActionsLook() {
+        var column = findChild(startup, "startupColumn")
+        compare(column.width, startup.width - theme.pageSideMargin * 2)
+        verify(findChild(startup, "startupMark").smooth)
+        verify(findChild(startup, "startupTitle").font.bold)
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess could not be reached."})
+        waitForItemPolished(column)
+        var status = findChild(startup, "startupStatus")
+        var retry = findChild(startup, "retryAuthenticationButton")
+        verify(retry.highlighted && !findChild(startup, "differentSignInButton").highlighted)
+        // A spacer's worth more than the column's own gap above the buttons.
+        compare(retry.y, status.y + status.height + theme.spacingSmall * 3)
+    }
+
+    // Only a failure that named a wait is spent when the wait ends.
+    function test_onlyANamedWaitIsSpent_data() {
+        return [
+            {tag: "no wait named", retry: 0, spent: false},
+            {tag: "a millisecond", retry: 1, spent: true},
+        ]
+    }
+
+    function test_onlyANamedWaitIsSpent(data) {
+        startup.signInCoolingDown = true
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess limited sign-in requests.",
+                               retry_after_ms: data.retry})
+        startup.signInCoolingDown = false
+        compare(startup.statusMessage, data.spent
+                ? "The wait is over. Try again to check your saved sign-in."
+                : "Lichess limited sign-in requests.")
+    }
+
     Theme {
         id: theme
     }

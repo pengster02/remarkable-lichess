@@ -1084,6 +1084,54 @@ row instead of flush with the end; a Withdraw button 3 touch targets wide
 instead of 2; coverage and size edges no dialog sits on; 1 px offsets,
 rails, radii, rotation, bold and line counts.
 
+The remaining components were swept whole the same way: ConfirmAction,
+AppButton, SegmentedControl, AppTextField, TopBar, StartupScreen, QrCode,
+MoveListRow, MoveListCell, VariationDialog, ChatPresetGrid, PromotionDialog,
+CardAction, OpeningMoveRow, OpeningExplorerDialog, SeekModePicker,
+OpenChallengeShare, SettingsToggle and SettingsChoiceTile. Of 480 changes
+their own tests caught 153. PromotionDialog, OpeningMoveRow, the opening
+explorer's counts and splits, QrCode's painting and the settings and New
+game controls had no tests of their own, so tst_promotion_dialog.qml,
+tst_opening_explorer.qml, tst_qr_code.qml and tst_small_controls.qml are
+new. Those, cases added to the existing files, and the sign-in and New game
+tests that use the text field and the code caught 277 more.
+One defect turned up: the explorer's White / Draw / Black percentages sort
+their remainders with the engine's sort, which need not keep equal items in
+order, so a 42/42/41 split showed 33/34/33 on Qt 6.4. Equal remainders now
+go White, Draw, Black. The pinned behaviour includes:
+- a QR canvas painting every module and the quiet zone, module for module,
+  with runs stopping at the edge of a row longer than the size, and nothing
+  drawn (and nothing thrown) for a size that came without rows;
+- each page of the line and explorer dialogs starting on a row;
+- the move list's current-move outline and muting of later moves only;
+- each judgment's ink and the clock beside or under the move;
+- a promotion tile per piece, its image drawn without resampling, and a
+  scrim tap that does not close the dialog;
+- the confirm button arming, confirming on the second tap and disarming
+  when hidden;
+- a button's weight, outline, icon placement and label lines per variant;
+- the sign-in hint showing only over an empty field, and Enter putting the
+  keyboard away.
+MoveListRow and VariationDialog gained objectNames (`moveRowRule`,
+`variationStorageError`) for this. The 50 left (AppButton 2, AppTextField 3,
+TopBar 6, StartupScreen 5, QrCode 7, MoveListRow 5, MoveListCell 4,
+VariationDialog 3, ChatPresetGrid 1, PromotionDialog 2, CardAction 1,
+OpeningMoveRow 3, OpeningExplorerDialog 4, and one each in SeekModePicker,
+OpenChallengeShare, SettingsToggle and SettingsChoiceTile) change nothing
+the app reaches:
+- `> 1` on titles, labels, icon names, markers and summaries that are never
+  one character;
+- defaults every caller binds (the card index, colour modes, column count);
+- 1 px floors and `Math.max` guards only a zero size or column count
+  reaches;
+- QR sizes of 1 module, which no symbol has;
+- a 0-module size dividing to Infinity, which the int property reads as 0
+  all the same;
+- the first module of a run counted twice by a loop that starts at 0;
+- clock-length checks on clocks that are always longer;
+- AppDialog's row list for the two dialogs, which repeats the pager's own
+  block plan (a probe showed the same page stops with it on and off).
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps

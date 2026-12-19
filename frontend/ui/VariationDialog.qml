@@ -30,6 +30,7 @@ AppDialog {
     Theme { id: theme; darkMode: dialog.darkMode }
 
     Text {
+        objectName: "variationStorageError"
         width: parent.width
         text: dialog.storageError
         visible: text.length > 0

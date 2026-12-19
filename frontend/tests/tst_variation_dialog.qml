@@ -25,6 +25,84 @@ TestCase {
         dialog.showRetryLoad = false
         dialog.lines = []
         dialog.otherLines = []
+        dialog.currentNode = null
+        dialog.loadingSaved = false
+    }
+
+    Component {
+        id: freshDialogComponent
+        VariationDialog { anchors.fill: parent; visible: true }
+    }
+
+    // Nothing set: the game position alone, current, and no notices.
+    function test_aNewDialogShowsOnlyTheStartRow() {
+        var fresh = createTemporaryObject(freshDialogComponent, dialog.parent)
+        var start = findChild(fresh, "variationStartRow")
+        verify(start.visible && start.highlighted)
+        for (var name of ["variationStorageError", "retryLoadingVariationsButton",
+                          "retrySavingVariationsButton", "deleteVariationAction",
+                          "otherVariationsHeading"])
+            verify(!findChild(fresh, name).visible, name)
+        compare(findChild(fresh, "deleteVariationAction").confirmText, "Delete 0 moves")
+        // Shown, Retry loading is ready for a tap.
+        fresh.showRetryLoad = true
+        var retry = findChild(fresh, "retryLoadingVariationsButton")
+        verify(retry.visible && retry.enabled)
+        compare(retry.text, "Retry loading")
+    }
+
+    function test_rowsMarkTheCurrentLineAndActionsSayWhatTheyDo() {
+        dialog.lines = [{nodeIndex: 4, label: "7. c3"}, {nodeIndex: 9, label: "7. d4"}]
+        dialog.currentNode = 9
+        wait(0)
+        verify(!findChild(dialog, "variationStartRow").highlighted)
+        verify(!findChild(dialog, "variationLine-4").highlighted)
+        verify(findChild(dialog, "variationLine-9").highlighted)
+        dialog.deleteLabel = "Delete from 7. d4"
+        var action = findChild(dialog, "deleteVariationAction")
+        verify(action.visible && action.critical)
+        dialog.deleteCount = 1
+        compare(action.confirmText, "Delete 1 move")
+        dialog.deleteCount = 3
+        compare(action.confirmText, "Delete 3 moves")
+        dialog.showRetryLoad = true
+        dialog.loadingSaved = true
+        var retry = findChild(dialog, "retryLoadingVariationsButton")
+        verify(retry.visible && !retry.enabled)
+        compare(retry.text, "Loading…")
+        dialog.storageError = "Saved variations could not be loaded."
+        verify(findChild(dialog, "variationStorageError").visible)
+        // One line elsewhere is enough for its heading.
+        dialog.otherLines = [{ply: 30, nodeIndex: 99, label: "15… O-O"}]
+        var heading = findChild(dialog, "otherVariationsHeading")
+        verify(heading.visible && heading.font.bold)
+    }
+
+    // Paged by row, the last page starts on a row like the others rather
+    // than ending flush with the last line.
+    function test_everyPageStartsOnARow() {
+        width = 954
+        height = 1600
+        // Twenty lines and two elsewhere: a count whose last page, aligned
+        // to the content's end instead, would start inside a row.
+        var lines = []
+        for (var i = 0; i < 20; ++i)
+            lines.push({nodeIndex: i, label: (i + 7) + ". c3 Nf6 " + (i + 8) + ". d4"})
+        dialog.lines = lines
+        dialog.otherLines = [{ply: 30, nodeIndex: 99, label: "15… O-O 16. Re1"},
+                             {ply: 40, nodeIndex: 98, label: "20. h4"}]
+        wait(30)
+        var pager = findChild(dialog, "dialogPager")
+        verify(pager.pageCount > 2)
+        var rows = [findChild(dialog, "variationStartRow")]
+        for (i = 0; i < 20; ++i) rows.push(findChild(dialog, "variationLine-" + i))
+        rows.push(findChild(dialog, "otherVariationsHeading"))
+        rows.push(findChild(dialog, "savedLine-30-99"))
+        rows.push(findChild(dialog, "savedLine-40-98"))
+        var stops = pager.effectivePageStops
+        for (var p = 0; p < stops.length; ++p)
+            verify(rows.some(function(row) { return Math.abs(row.y - stops[p]) < 0.5 }),
+                   "page " + (p + 1) + " starts on a row")
     }
 
     function test_theHeadingPagesWithItsFirstLine_data() {

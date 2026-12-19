@@ -345,6 +345,93 @@ TestCase {
         compare(glyph.color, theme.text)
     }
 
+    Component {
+        id: variantButtonsComponent
+        Column {
+            width: 800
+            spacing: 12
+            AppButton { objectName: "vPlain"; text: "Go" }
+            AppButton { objectName: "vHighlighted"; text: "Go"; highlighted: true }
+            AppButton { objectName: "vCritical"; text: "Go"; critical: true }
+            AppButton { objectName: "vHighlightedQuiet"; text: "Go"; highlighted: true; quiet: true }
+            AppButton { objectName: "vCriticalQuiet"; text: "Go"; critical: true; quiet: true }
+            AppButton { objectName: "vIconOnlyNoIcon"; text: "Go"; iconOnly: true }
+            AppButton { objectName: "vIconOnly"; width: 300; text: "Go"; icon.name: "next"; iconOnly: true }
+            AppButton { objectName: "vWideIcon"; width: 600; text: "Go"; icon.name: "flip" }
+            AppButton { objectName: "vColoured"; text: "Go"; icon.name: "flip"; icon.color: "red" }
+            AppButton { objectName: "vLong"; width: 300; text: "A label far too long to fit on one line here" }
+            AppButton { objectName: "vTwoLines"; width: 300; maximumLabelLines: 2; text: "A label far too long to fit on one line here" }
+        }
+    }
+
+    function test_buttonWeightOutlineAndSizeFollowTheVariant() {
+        var column = createTemporaryObject(variantButtonsComponent, testCase)
+        verify(waitForRendering(column))
+        // Bold marks the filled actions; a quiet one stays regular.
+        var bold = {vPlain: false, vHighlighted: true, vCritical: true,
+                    vHighlightedQuiet: false, vCriticalQuiet: false}
+        for (var name in bold)
+            compare(findChild(column, name).font.bold, bold[name], name)
+        // A fill needs no outline; the plain button keeps it.
+        var plain = findChild(column, "vPlain")
+        compare(plain.background.border.width, theme.controlBorderWidth)
+        compare(findChild(column, "vHighlighted").background.border.width, 0)
+        compare(findChild(column, "vCritical").background.border.width, 0)
+        // Nothing dense around it: full size, and a short label still gets
+        // a two-target-wide button.
+        verify(!plain.compact)
+        compare(plain.font.pixelSize, theme.fontButton)
+        verify(plain.naturalWidth < theme.touchTarget * 2)
+        compare(plain.width, theme.touchTarget * 2)
+    }
+
+    function test_buttonIconPlacementAndLabelLines() {
+        var column = createTemporaryObject(variantButtonsComponent, testCase)
+        verify(waitForRendering(column))
+        // iconOnly without an icon still shows the words.
+        var noIcon = findChild(column, "vIconOnlyNoIcon")
+        verify(noIcon.showsLabel)
+        compare(noIcon.contentItem.text, "Go")
+        // An AppButton's icon alone: no gap reserved, centred both ways.
+        var iconOnly = findChild(column, "vIconOnly")
+        verify(!iconOnly.showsLabel)
+        compare(iconOnly.contentItem.text, "")
+        compare(iconOnly.iconSpace, theme.iconSize)
+        var label = iconOnly.contentItem
+        var loader = findChild(iconOnly, "buttonIcon")
+        compare(loader.x, Math.round((label.width - loader.width) / 2))
+        compare(loader.y, Math.round((label.height - loader.height) / 2))
+        fuzzyCompare(loader.mapToItem(iconOnly, 0, 0).y + loader.height / 2, iconOnly.height / 2, 1)
+        // In a wide centred button the icon and the words centre together;
+        // the label's end keeps no padding.
+        var wide = findChild(column, "vWideIcon")
+        var wideLabel = wide.contentItem
+        compare(wideLabel.rightPadding, 0)
+        var wideIcon = findChild(wide, "buttonIcon")
+        var iconLeft = wideIcon.mapToItem(wide, 0, 0).x
+        var textEnd = wideLabel.mapToItem(wide, 0, 0).x + wideLabel.leftPadding +
+            (wideLabel.width - wideLabel.leftPadding - wideLabel.contentWidth) / 2 + wideLabel.contentWidth
+        verify(iconLeft - wide.leftPadding > 100)
+        fuzzyCompare(iconLeft - wide.leftPadding, wide.width - wide.rightPadding - textEnd, 2)
+        // An icon colour holds at rest and gives way to the inversion.
+        var coloured = findChild(column, "vColoured")
+        var glyph = findChild(coloured, "buttonIcon").item
+        compare(glyph.color, Qt.color("red"))
+        mousePress(coloured, coloured.width / 2, coloured.height / 2)
+        compare(glyph.color, theme.background)
+        mouseRelease(coloured, coloured.width / 2, coloured.height / 2)
+        compare(glyph.color, Qt.color("red"))
+        // One line by default, elided; two lines when asked.
+        var longLabel = findChild(column, "vLong").contentItem
+        compare(longLabel.wrapMode, Text.NoWrap)
+        compare(longLabel.maximumLineCount, 1)
+        compare(longLabel.lineCount, 1)
+        verify(longLabel.truncated)
+        var two = findChild(column, "vTwoLines").contentItem
+        compare(two.wrapMode, Text.WordWrap)
+        compare(two.lineCount, 2)
+    }
+
     function test_toolButtonsCanShowTheIconAlone() {
         var column = createTemporaryObject(buttonsComponent, testCase)
         var nav = findChild(column, "navNext")

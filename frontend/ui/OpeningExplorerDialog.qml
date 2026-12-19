@@ -50,10 +50,12 @@ AppDialog {
         if (total === 0) return [0, 0, 0]
         // Assign leftover percentage points by remainder. Independent rounding
         // can miss 100, and giving every leftover point to draws distorts the split.
+        // Equal remainders go White, Draw, Black: the engine's sort need not
+        // keep their order, and the split should not vary with the Qt version.
         var shares = [move.white, move.draws, move.black].map(function(count) { return count / total * 100 })
         var percent = shares.map(Math.floor)
         var remainderOrder = [0, 1, 2].sort(function(a, b) {
-            return (shares[b] - percent[b]) - (shares[a] - percent[a])
+            return (shares[b] - percent[b]) - (shares[a] - percent[a]) || a - b
         })
         var leftover = 100 - percent[0] - percent[1] - percent[2]
         for (var index = 0; index < leftover; index++) percent[remainderOrder[index]]++

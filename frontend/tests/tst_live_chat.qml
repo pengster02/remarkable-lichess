@@ -531,6 +531,14 @@ TestCase {
         verify(!preset("Good game"))
         verify(!findChild(board, "resultChatPresets").visible)
         verify(waitForRendering(findChild(board, "gameActionsLoader").item))
+        // Two to a row, edge to edge across the section.
+        var grid = findChild(board, "actionsChatPresets")
+        for (var i = 0; i < texts.length; ++i) {
+            var cell = preset(texts[i])
+            var left = cell.mapToItem(grid, 0, 0)
+            fuzzyCompare(left.x, i % 2 === 0 ? 0 : grid.width - cell.width, 0.5)
+            fuzzyCompare(left.y, Math.floor(i / 2) * (cell.height + grid.spacing), 0.5)
+        }
         var hello = preset("Hello")
         mouseClick(hello, hello.width / 2, hello.height / 2)
         compare(sentChat(), [{type: "SendChat", game_id: "chat", text: "Hello"}])
