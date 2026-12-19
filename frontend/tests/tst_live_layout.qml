@@ -934,6 +934,12 @@ TestCase {
         compare(rectIn(review, board).y, rectIn(next, board).y)
         compare(rectIn(show, board).y, rectIn(home, board).y)
         verify(rectIn(show, board).y > rectIn(review, board).y)
+        // Two to a row with no Rematch or New opponent: each row spans the
+        // card, and its columns line up with the other's.
+        compare(rectIn(review, board).x, rectIn(show, board).x)
+        fuzzyCompare(review.width, show.width, 0.5)
+        fuzzyCompare(rectIn(next, board).x + next.width, rectIn(home, board).x + home.width, 0.5)
+        fuzzyCompare(next.width, home.width, 0.5)
         for (var button of [review, next, show, home]) {
             verify(button.height >= theme.touchTarget)
             verify(!button.contentItem.truncated, button.text)
