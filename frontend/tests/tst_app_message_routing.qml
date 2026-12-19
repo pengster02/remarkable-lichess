@@ -5783,6 +5783,11 @@ TestCase {
         compare(app.connectivityLabel(false), "Connecting…")
         endpoint.reply(snapshot)
         compare(app.connectivityLabel(false), "Online")
+        // A wait of 0 ms is no wait.
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "active", retry_after_ms: 0})
+        compare(app.connectivityLabel(false), "Connecting…")
+        endpoint.reply(snapshot)
+        compare(app.connectivityLabel(false), "Online")
     }
 
     // The bar draws the same "connecting" ring the board's "Reconnecting…"
@@ -11197,6 +11202,9 @@ TestCase {
         compare(screen.item.pendingChallengeId, "")
         compare(screen.item.pendingChallenges.length, 1)
         compare(screen.item.pendingChallenges[0].id, "other")
+        // Other replies in between leave the answered invitation answered.
+        endpoint.reply({type: "GameHistory", request_id: 999999, games: []})
+        compare(app.resolvedChallengeIds, ["target"])
 
         app.navigateTo("GameHistoryScreen.qml")
         app.navigateTo("HomeScreen.qml")
