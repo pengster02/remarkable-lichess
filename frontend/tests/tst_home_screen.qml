@@ -131,6 +131,57 @@ TestCase {
         verify(!status.visible)
     }
 
+    function resumeButtonFor(item, gameId) {
+        for (var i = 0; i < item.children.length; ++i) {
+            var child = item.children[i]
+            if (child.objectName === "homeResumeButton" && child.parent.cardId === gameId) return child
+            var found = resumeButtonFor(child, gameId)
+            if (found) return found
+        }
+        return null
+    }
+
+    // A game row keeps its delegate when the list reorders. One pressed on a
+    // game and moved by a list change before the release opens nothing; a
+    // press that stays put opens its own game.
+    function test_aGameRowMovedMidPressOpensNothing() {
+        var opened = []
+        home.openGame = function(gameId) { opened.push(gameId) }
+        home.loadedOnce = true
+        home.online = true
+        var first = {game_id: "first001", opponent_name: "First Owl", is_my_turn: true}
+        var second = {game_id: "second01", opponent_name: "Second Owl", is_my_turn: true}
+        home.ongoingGames = [first, second]
+        verify(waitForRendering(home))
+        var button = resumeButtonFor(home, "second01")
+        verify(button !== null)
+        mousePress(button, button.width / 2, button.height / 2)
+        verify(button.pressed)
+        home.ongoingGames = [second, first]
+        compare(resumeButtonFor(home, "second01"), button)
+        mouseRelease(button, button.width / 2, button.height / 2)
+        compare(opened, [])
+
+        mouseClick(button, button.width / 2, button.height / 2)
+        compare(opened, ["second01"])
+        home.openGame = function() {}
+
+        // A playable game is outlined, heavier on your move, and its text
+        // block sits level with the middle of the row.
+        home.ongoingGames = [first, {game_id: "waiting1", opponent_name: "Waiting Owl", is_my_turn: false}]
+        verify(waitForRendering(home))
+        var yours = resumeButtonFor(home, "first001").parent
+        var theirs = resumeButtonFor(home, "waiting1").parent
+        compare(yours.border.width, 2)
+        compare(theirs.border.width, 1)
+        var rows = [yours, theirs]
+        for (var r = 0; r < rows.length; ++r) {
+            var copy = findChild(rows[r], "homeGameOpponent").parent.parent
+            verify(Math.abs(copy.y + rows[r].textHeight / 2 - rows[r].height / 2) <= 1,
+                   "text block at " + copy.y + " in a " + rows[r].height + " px row")
+        }
+    }
+
     // A board's snapshot settles a listed game's turn in the list saved for
     // a wait. The row's time and whether you had moved describe the turn
     // before, so they go with it: back on your turn after moving, the game

@@ -27,6 +27,11 @@ TestCase {
         inkColor: style.ink
     }
 
+    Component {
+        id: freshSquareComponent
+        BoardSquare { width: 60; height: 60 }
+    }
+
     function init() {
         style.darkMode = false
         style.boardTheme = "brown"
@@ -131,6 +136,8 @@ TestCase {
         var dot = mark("moveDot")
         // A third of the square, not a fill: far less e-ink damage per target.
         verify(dot.width <= square.width * 0.4)
+        compare(dot.height, dot.width)
+        compare(dot.radius, dot.width / 2)
         verify(Qt.colorEqual(dot.color, square.inkColor))
         verify(Qt.colorEqual(dot.border.color, square.haloColor))
         verify(Qt.colorEqual(square.color, style.lightSquare))
@@ -145,6 +152,7 @@ TestCase {
         var corners = mark("captureMark").item
         verify(corners.clip)
         var wedges = 0
+        var cornersMarked = {}
         for (var i = 0; i < corners.children.length; i++) {
             var wedge = corners.children[i]
             if (!(wedge instanceof Rectangle)) continue
@@ -153,10 +161,13 @@ TestCase {
             var cy = wedge.y + wedge.height / 2
             verify(cx === 0 || cx === square.width, "wedge centered on a corner")
             verify(cy === 0 || cy === square.height, "wedge centered on a corner")
+            cornersMarked[cx + "," + cy] = true
             // The visible triangle leg stays well clear of the piece.
             verify(wedge.width / Math.SQRT2 <= square.width * 0.3)
         }
         compare(wedges, 4)
+        // One in each corner, none doubled up.
+        compare(Object.keys(cornersMarked).sort(), ["0,0", "0,100", "100,0", "100,100"])
     }
 
     function test_minimalHighlightsDrawNoTargets() {
@@ -224,6 +235,8 @@ TestCase {
         verify(disc.visible)
         verify(Qt.colorEqual(disc.color, style.checkSquare))
         verify(disc.width >= square.width * 0.85)
+        compare(disc.height, disc.width)
+        compare(disc.radius, disc.width / 2)
         verify(childIndex(mark("lastMoveMark")) < childIndex(disc))
         // The red can match a dark-mode dark shade in lightness; the paper
         // ring keeps the disc's edge visible there.
@@ -251,6 +264,60 @@ TestCase {
         square.isPremoveDestination = true
         verify(shown("premoveMark"))
         verify(!shown("selectionMark"))
+    }
+
+    // The premove frame: three ink dashes along each edge, inset from it, the
+    // run on each edge starting and ending one inset from the corners; each
+    // ink dash sits on a paper dash one halo wider all round, all the paper
+    // drawn first.
+    function test_premoveFrameIsThreeDashesAlongEachEdge() {
+        square.isPremoveSource = true
+        var frame = mark("premoveMark").item
+        var inset = Math.round(square.unit * 0.07)
+        var halos = []
+        var inks = []
+        for (var i = 0; i < frame.children.length; i++) {
+            var dash = frame.children[i]
+            if (!(dash instanceof Rectangle)) continue
+            if (Qt.colorEqual(dash.color, square.inkColor)) {
+                verify(halos.length === 12, "paper dashes come first")
+                inks.push(dash)
+            } else {
+                verify(Qt.colorEqual(dash.color, square.haloColor))
+                halos.push(dash)
+            }
+        }
+        compare(halos.length, 12)
+        compare(inks.length, 12)
+        var edges = {top: [], bottom: [], left: [], right: []}
+        var w = square.premoveWidth
+        for (i = 0; i < inks.length; i++) {
+            var ink = inks[i]
+            var side = ink.height === w && ink.width > w
+                ? (ink.y === inset ? "top" : ink.y === square.unit - inset - w ? "bottom" : "")
+                : ink.width === w && ink.height > w
+                ? (ink.x === inset ? "left" : ink.x === square.unit - inset - w ? "right" : "")
+                : ""
+            verify(side !== "", "dash " + i + " lies along an edge")
+            edges[side].push(ink)
+            var halo = halos[i]
+            compare(halo.x, ink.x - square.haloWidth)
+            compare(halo.y, ink.y - square.haloWidth)
+            compare(halo.width, ink.width + square.haloWidth * 2)
+            compare(halo.height, ink.height + square.haloWidth * 2)
+        }
+        for (var name in edges) {
+            var run = edges[name]
+            compare(run.length, 3, name)
+            var horizontal = name === "top" || name === "bottom"
+            var starts = run.map(function(d) { return horizontal ? d.x : d.y }).sort(function(a, b) { return a - b })
+            var length = horizontal ? run[0].width : run[0].height
+            fuzzyCompare(starts[0], inset, 0.01)
+            fuzzyCompare(starts[2] + length, square.unit - inset, 0.01)
+            // Evenly spaced, with gaps between them.
+            fuzzyCompare(starts[1] - starts[0], starts[2] - starts[1], 0.01)
+            verify(starts[1] - starts[0] > length)
+        }
     }
 
     function test_marksKeepContrastInDarkMode() {
@@ -372,6 +439,7 @@ TestCase {
         verify(file.x + file.width <= square.width && file.y + file.height <= square.height)
         verify(rank.font.pixelSize >= 22 && rank.font.bold)
         compare(file.font.pixelSize, rank.font.pixelSize)
+        verify(file.font.bold)
         // At rest they hug the corners, as far from the piece art as possible.
         verify(rank.x <= square.haloWidth + 3)
         verify(file.x + file.width >= square.width - square.haloWidth - 3)
@@ -390,11 +458,31 @@ TestCase {
         verify(childIndex(mark("lastMoveMark")) < childIndex(rank))
     }
 
+    // A square made with nothing set, as Settings' samples and the board
+    // previews leave most states: a light square with no mark, a 22 px floor
+    // under its coordinates, and the paper palette's flash.
+    function test_aNewSquareStartsAtRest() {
+        var fresh = createTemporaryObject(freshSquareComponent, square.parent)
+        verify(fresh.isLight)
+        verify(Qt.colorEqual(fresh.color, fresh.lightSquareColor))
+        var names = ["selectionMark", "moveDot", "captureMark", "checkMark", "premoveMark", "lastMoveMark",
+                     "refreshFlash"]
+        for (var i = 0; i < names.length; i++) {
+            var item = findChild(fresh, names[i])
+            verify(item, names[i])
+            verify(item.hasOwnProperty("active") ? !item.active : !item.visible, names[i])
+        }
+        verify(!fresh.fastRefresh)
+        verify(Qt.colorEqual(fresh.refreshFlashColor, "#111111"))
+        fresh.rankLabel = "1"
+        compare(findChild(fresh, "rankLabel").font.pixelSize, 22)
+    }
+
     function test_coordinatesStayLegibleOnSmallSquares() {
         square.width = 60
         square.height = 60
         square.rankLabel = "1"
-        verify(mark("rankLabel").font.pixelSize >= 22)
+        compare(mark("rankLabel").font.pixelSize, 22)
     }
 
     function test_liveSquareCoordinatesMeetTheSmallTextFloor() {
@@ -439,5 +527,9 @@ TestCase {
         compare(image.sourceSize.height, image.height)
         compare(image.x, Math.round(image.x))
         verify(image.width >= square.width * 0.85)
+        // Centred to the pixel, and drawn 1:1 without resampling.
+        verify(Math.abs(image.x + image.width / 2 - square.width / 2) <= 0.5)
+        verify(Math.abs(image.y + image.height / 2 - square.height / 2) <= 0.5)
+        verify(!image.smooth)
     }
 }

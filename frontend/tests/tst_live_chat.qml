@@ -123,6 +123,13 @@ TestCase {
         compare(rectIn(area, board), shown)
     }
 
+    // A line of one character ("?", "k") is a line like any other.
+    function test_aOneCharacterLineShows() {
+        open()
+        chatLine("?")
+        compare(findChild(board, "chatLineText").text, "Rival: ?")
+    }
+
     // Untrusted text stays text: markup is not rendered, and a long line
     // elides on one line instead of growing or pushing the status aside.
     function test_untrustedLineIsPlainAndElided() {
@@ -171,6 +178,10 @@ TestCase {
         open()
         var line = findChild(board, "chatLineText")
         chatLine("wrong board", {game_id: "other"})
+        compare(line.text, "")
+        // The board drops it too, not only the app's router: a board can
+        // still be on its game while the app has moved on to the next.
+        board.handleMessage({type: "ChatLine", game_id: "other", username: "Rival", text: "wrong board"})
         compare(line.text, "")
         chatLine("Hello")
         compare(line.text, "Rival: Hello")

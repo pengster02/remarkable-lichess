@@ -66,7 +66,13 @@ TestCase {
                 onClicked: parent.clicks++
             }
             ListRow { objectName: "currentRow"; title: "7… Bb7"; highlighted: true }
-            ListRow { objectName: "disabledRow"; title: "Unavailable"; enabled: false; onClicked: parent.clicks++ }
+            ListRow {
+                objectName: "disabledRow"
+                title: "Unavailable"
+                subtitle: "Sign in first"
+                enabled: false
+                onClicked: parent.clicks++
+            }
             ListRow { objectName: "flatRow"; title: "Inside a card"; flat: true }
             MenuRow {
                 objectName: "menuRow"
@@ -85,16 +91,35 @@ TestCase {
         verify(row.height >= theme.touchTarget)
         compare(row.width, column.width)
         compare(row.text, "Board")
+        // A plain row has nothing at its end, and its title runs to the
+        // padding there; only a row that asks for one shows a chevron.
+        verify(!findChild(row, "listRowChevron").visible)
+        verify(!findChild(row, "listRowValue").visible)
+        var plainTitle = findChild(row, "listRowTitle")
+        fuzzyCompare(plainTitle.mapToItem(row, 0, 0).x + plainTitle.width, row.width - row.rightPadding, 0.5)
+        fuzzyCompare(row.contentItem.implicitWidth, plainTitle.implicitWidth, 0.5)
         // Whole-row tap: both ends of the row count.
         mouseClick(row, 4, row.height / 2)
         mouseClick(row, row.width - 4, row.height - 4)
         compare(column.clicks, 2)
+        // A value of one character, a count say, shows like any other.
+        row.value = "3"
+        verify(findChild(row, "listRowValue").visible)
+        row.value = ""
         // A subtitle adds a second line; the row grows rather than clips.
         var subtitled = findChild(column, "subtitleRow")
         verify(subtitled.height >= theme.listRowMinHeight)
         var subtitle = findChild(subtitled, "listRowSubtitle")
         verify(subtitle.visible)
         verify(subtitle.mapToItem(subtitled, 0, 0).y + subtitle.height <= subtitled.height - theme.listRowPaddingV + 1)
+        // Half a small gap under the title.
+        var subtitledTitle = findChild(subtitled, "listRowTitle")
+        fuzzyCompare(subtitle.mapToItem(subtitled, 0, 0).y,
+                     subtitledTitle.mapToItem(subtitled, 0, subtitledTitle.height).y + theme.spacingXs / 2, 0.5)
+        // One line unless the row asks to wrap, in the muted ink.
+        compare(subtitle.wrapMode, Text.NoWrap)
+        compare(subtitle.elide, Text.ElideRight)
+        compare(subtitle.color, theme.textMuted)
     }
 
     function test_listRowTrailingValueCheckAndChevron() {
@@ -117,6 +142,11 @@ TestCase {
         // A bound check mark survives a tap: the row is not checkable.
         var choice = findChild(column, "choiceRow")
         verify(findChild(choice, "listRowCheck").visible)
+        // With no value, the title stops one gap short of the check mark.
+        var check = findChild(choice, "listRowCheck")
+        var choiceTitle = findChild(choice, "listRowTitle")
+        fuzzyCompare(choiceTitle.mapToItem(choice, 0, 0).x + choiceTitle.width,
+                     check.mapToItem(choice, 0, 0).x - theme.spacingXs, 0.5)
         mouseClick(choice, choice.width / 2, choice.height / 2)
         verify(choice.checked)
         column.currentChoice = "a"
@@ -131,6 +161,7 @@ TestCase {
         var disabled = findChild(column, "disabledRow")
         var flat = findChild(column, "flatRow")
         compare(plain.background.border.width, theme.controlBorderWidth)
+        compare(plain.background.border.color, theme.buttonBorder)
         compare(plain.background.color, theme.buttonBackground)
         verify(!findChild(plain, "listRowTitle").font.bold)
 
@@ -144,6 +175,7 @@ TestCase {
         compare(disabled.background.color, Qt.rgba(0, 0, 0, 0))
         compare(disabled.background.border.color, theme.disabledBorder)
         compare(findChild(disabled, "listRowTitle").color, theme.disabledText)
+        compare(findChild(disabled, "listRowSubtitle").color, theme.disabledText)
         mouseClick(disabled, disabled.width / 2, disabled.height / 2)
         compare(column.clicks, 0)
 
@@ -380,9 +412,13 @@ TestCase {
         // One-shot: it goes away by itself, leaving the controls' own areas.
         tryVerify(function() { return flashesIn(host).length === 0 }, 2000, "flash area removed")
 
-        // Re-laying out an open dialog is not another flash.
+        // Re-laying out an open dialog is not another flash, whichever way
+        // it changes (a turn of the screen changes both).
         host.height = 1600
         compare(dialog.overlayRefreshCount, 1)
+        host.width = 900
+        compare(dialog.overlayRefreshCount, 1)
+        verify(dialog.overlayState.shown)
 
         dialog.visible = false
         compare(dialog.overlayRefreshCount, 2)
@@ -416,6 +452,66 @@ TestCase {
         dialog.visible = false
         compare(dialog.overlayRefreshCount, 0)
         compare(flashesIn(host).length, 0)
+    }
+
+    Component {
+        id: rowPagedDialogComponent
+        Item {
+            width: 954
+            height: 900
+            property alias dialog: rowDialog
+            AppDialog {
+                id: rowDialog
+                anchors.fill: parent
+                visible: false
+                title: "Moves"
+                pageByRow: true
+                Repeater {
+                    model: 40
+                    Rectangle {
+                        required property int index
+                        // Every fifth row a heading, kept with the row after it.
+                        readonly property bool keepWithNext: index % 5 === 0
+                        objectName: "pagedRow-" + index
+                        width: parent.width
+                        height: keepWithNext ? 48 : 90 + (index % 3) * 30
+                        color: "transparent"
+                    }
+                }
+            }
+        }
+    }
+
+    // A dialog that pages by row (Moves, a line's variations) starts every
+    // page on a row, the last page too, keeps each row whole on its page,
+    // and never leaves a heading last on one.
+    function test_aRowPagedDialogBreaksOnlyBetweenRows() {
+        var host = createTemporaryObject(rowPagedDialogComponent, testCase)
+        host.dialog.visible = true
+        var pager = findChild(host.dialog, "dialogPager")
+        tryVerify(function() { return pager.pageCount > 2 })
+        var rows = []
+        for (var i = 0; i < 40; i++) rows.push(findChild(host.dialog, "pagedRow-" + i))
+        var stops = pager.effectivePageStops
+        var headingsBeforeABreak = 0
+        for (var p = 0; p < stops.length; p++) {
+            var startsOnRow = rows.some(function(row) { return Math.abs(row.y - stops[p]) < 0.5 })
+            verify(startsOnRow, "page " + (p + 1) + " starts on a row")
+            var end = stops[p] + pager.pageHeight
+            var next = p + 1 < stops.length ? stops[p + 1] : Infinity
+            for (var r = 0; r < rows.length; r++) {
+                var row = rows[r]
+                if (row.y < stops[p] - 0.5 || row.y >= next - 0.5) continue
+                verify(row.y + row.height <= end + 0.5, "row " + r + " is whole on page " + (p + 1))
+                if (row.keepWithNext && r + 1 < rows.length) {
+                    verify(rows[r + 1].y < next - 0.5, "heading " + r + " ends page " + (p + 1))
+                    // A heading whose row is the last that fits: the case
+                    // the rule is for.
+                    if (rows[r + 1].y + rows[r + 1].height > end - 150) headingsBeforeABreak++
+                }
+            }
+        }
+        verify(headingsBeforeABreak > 0, "a heading sat near a page's end")
     }
 
     Component {
@@ -614,6 +710,13 @@ TestCase {
         compare(host.optionClicks, 1)
         compare(dialogPager.currentPage, 1)
         compare(under.currentPage, 1)
+        // Closed on a later page, it opens again on its first.
+        swipe(700, y, 300, y)
+        compare(dialogPager.currentPage, 2)
+        host.pagedDialog.visible = false
+        host.pagedDialog.visible = true
+        compare(dialogPager.currentPage, 1)
+        compare(dialogPager.contentY, 0)
     }
 
     function test_swipesOnADialogLeaveThePagerBelow_data() {

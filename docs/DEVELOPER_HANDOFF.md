@@ -1048,6 +1048,42 @@ code, before it verifies); Try again and the other sign-in's spacer inside
 a panel hidden whenever a code shows; 1 px and centring within 2 px; and
 focus, columns, highlight and bold looks.
 
+The shared pieces were swept whole, layout numbers included (the two Home
+rows had been swept on their logic lines before), against their own tests,
+then the survivors against the other files that use them: 368 changes, 178
+caught at first.
+Tests added from reading the rest caught 74 more and found no defect:
+- AppDialog (91, 41 left): a dialog closed on a later page opens on its
+  first; a resize while open, as a turn of the screen makes, is no flash
+  and keeps the close flash; a dialog that pages by row (Moves, a line's
+  variations) starts its last page on a row. The other files that open
+  dialogs caught the rest of the 14. The row list the dialog hands the
+  pager otherwise repeats the pager's own block plan, which already keeps
+  a heading with its row and each row whole, so changes to that list alone
+  leave the pages as they were;
+- ListRow (31, 5 left): a plain row's title reaching its padding, the
+  subtitle's gap, ink and elision, a value of one character;
+- HomeGameRow and HomeChallengeRow (43 and 70, 12 and 18 left): a game row
+  moved under a press opens nothing, then opens on a fresh tap; outlines;
+  a challenger with an empty name, title or a zero rating; the gaps between
+  name, terms and a note; a long name eliding at the card's padding;
+  Withdraw level with the text's middle;
+- BoardSquare (77, 17 left): a new square at rest, as Settings' samples and
+  previews leave most states; capture wedges in all four corners; the
+  premove frame's three dashes per edge on their paper backing; discs that
+  are round; a piece centred and drawn without resampling;
+- GameChat (56, 23 left): a one-character line shows, and the board drops
+  another game's line itself, not only the app's router.
+The 116 left change nothing the app can reach, or only a look: defaults
+every user binds; return values no caller reads (all of GameChat's
+`handleMessage`); `> 1` on names, titles, ids, ratings and icon names that
+are never one character or 1; floors that only very small squares reach;
+capture wedges and premove dashes swapped to the same four corners and
+edges; a long dialog that does not page by row starting its last page on a
+row instead of flush with the end; a Withdraw button 3 touch targets wide
+instead of 2; coverage and size edges no dialog sits on; 1 px offsets,
+rails, radii, rotation, bold and line counts.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps

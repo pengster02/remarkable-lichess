@@ -649,6 +649,99 @@ TestCase {
         if (data.details) compare(findChild(sentRows()[0], "homeChallengeDetails").text, data.details)
     }
 
+    // Lichess names every challenger and sends a title or a rating only
+    // when there is one; a field that comes empty still leaves a plain row:
+    // no stray space before the name, no "0" for a rating.
+    function test_aChallengeWithEmptyFieldsStillReads_data() {
+        return [
+            {tag: "an empty name", fields: {challenger: ""}, name: "Opponent", rating: ""},
+            {tag: "an empty title", fields: {challenger: "Owl", challenger_title: "", challenger_rating: 1500},
+             name: "Owl", rating: "1500"},
+            {tag: "a zero rating", fields: {challenger: "Owl", challenger_rating: 0}, name: "Owl", rating: ""},
+            {tag: "a sent challenge's empty name", sent: true, fields: {opponent: "", opponent_title: "",
+             opponent_rating: 0}, name: "Opponent", rating: ""}
+        ]
+    }
+
+    function test_aChallengeWithEmptyFieldsStillReads(data) {
+        var challenge = Object.assign({id: "c1", time_control: "unlimited"}, data.fields)
+        home.handleMessage({type: "PendingChallenges", challenges: data.sent ? [] : [challenge],
+                            outgoing: data.sent ? [challenge] : []})
+        verify(waitForRendering(home))
+        var row = data.sent ? sentRows()[0] : findChild(home, "homeDeclineChallenge").parent.parent
+        verify(row && row.visible)
+        compare(findChild(row, "homeChallengeName").text, data.name)
+        var rating = findChild(row, "homeChallengeRating")
+        compare(rating.text, data.rating)
+        compare(rating.visible, data.rating.length > 0)
+    }
+
+    // The card's outline and its gaps: the name, a short gap, the terms, a
+    // wider gap before a note that it cannot be played. The text runs to the
+    // card's padding, and a name too long for the line elides there. The
+    // actions use the cards' smaller type.
+    function test_aChallengeCardsOutlineAndGaps() {
+        var longName = "AnExtraordinarilyLongUsernameThatRunsPastTheCardsEdge"
+        home.handleMessage({type: "PendingChallenges", challenges: [
+            {id: "c1", challenger: longName, time_control: "unlimited", variant: "crazyhouse",
+             board_supported: false, board_unavailable_reason: "Crazyhouse cannot be played on the tablet."}
+        ], outgoing: [{id: "s1", opponent: "Owl", time_control: "unlimited"}]})
+        verify(waitForRendering(home))
+        var incoming = findChild(home, "homeDeclineChallenge").parent.parent
+        var sent = sentRows()[0]
+        var rows = [incoming, sent]
+        for (var i = 0; i < rows.length; ++i) {
+            compare(rows[i].border.width, 1)
+            compare(rows[i].border.color, theme.cardBorder)
+            var name = findChild(rows[i], "homeChallengeName")
+            var details = findChild(rows[i], "homeChallengeDetails")
+            fuzzyCompare(details.mapToItem(rows[i], 0, 0).y,
+                         name.mapToItem(rows[i], 0, name.height).y + theme.spacingXs / 3, 0.5)
+        }
+        var name = findChild(incoming, "homeChallengeName")
+        var details = findChild(incoming, "homeChallengeDetails")
+        var reason = findChild(incoming, "homeUnsupportedChallenge")
+        verify(reason.visible)
+        fuzzyCompare(reason.mapToItem(incoming, 0, 0).y,
+                     details.mapToItem(incoming, 0, details.height).y + theme.spacingXs, 0.5)
+        fuzzyCompare(details.mapToItem(incoming, details.width, 0).x, incoming.width - theme.spacingSmall, 0.5)
+        verify(name.truncated)
+        fuzzyCompare(name.mapToItem(incoming, name.width, 0).x, incoming.width - theme.spacingSmall, 0.5)
+        var actions = [findChild(incoming, "homeAcceptChallenge"), findChild(incoming, "homeDeclineChallenge"),
+                       findChild(sent, "homeWithdrawChallenge")]
+        for (i = 0; i < actions.length; ++i) {
+            verify(actions[i].compact)
+            compare(actions[i].font.pixelSize, theme.fontLabel)
+        }
+    }
+
+    // A sent challenge's Withdraw sits level with the middle of the text
+    // beside it, however many lines the terms take.
+    function test_withdrawSitsBesideTheText_data() {
+        return [
+            {tag: "one line of terms", opponent: "Owl", variant: "standard"},
+            {tag: "terms that wrap", opponent: "IM Owl", variant: "chess960", rules: ["noAbort", "noRematch",
+             "noGiveTime", "noClaimWin", "noEarlyDraw"]}
+        ]
+    }
+
+    function test_withdrawSitsBesideTheText(data) {
+        home.handleMessage({type: "PendingChallenges", challenges: [], outgoing: [
+            {id: "s1", opponent: data.opponent, time_control: "clock", limit_seconds: 600, increment_seconds: 5,
+             variant: data.variant, rated: true, your_color: "white", rules: data.rules || []}
+        ]})
+        verify(waitForRendering(home))
+        var row = sentRows()[0]
+        var withdraw = findChild(row, "homeWithdrawChallenge")
+        var name = findChild(row, "homeChallengeName")
+        var details = findChild(row, "homeChallengeDetails")
+        var textTop = name.mapToItem(row, 0, 0).y
+        var textBottom = details.mapToItem(row, 0, details.height).y
+        // A name line and a line of terms already stand taller than it.
+        verify(textBottom - textTop > withdraw.height)
+        fuzzyCompare(withdraw.y + withdraw.height / 2, (textTop + textBottom) / 2, 0.5)
+    }
+
     // Lichess no longer has it: it goes from either list, and a wait on
     // challenge actions shows by the sent list when no invitation does.
     function test_aGoneSentChallengeGoesAndAWaitIsNamed() {
