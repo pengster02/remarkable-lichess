@@ -2287,6 +2287,59 @@ TestCase {
         verify(!side || !side.visible)
     }
 
+    // A draft whose game History does not list reopens with what the draft
+    // knew of it, and waits for no board's finish.
+    function test_aReopenedDraftKeepsWhatItKnewOfItsGame() {
+        var game = {game_id: "kept0001", opponent_name: "Kite", your_color: "black", result: "win",
+                    termination: "Resignation"}
+        app.reviewVariationDrafts = {"kept0001:1": {gameId: "kept0001", revision: 1, requestId: null, error: "",
+            variations: {positions: [{fen: startFen, nodes: []}]}, game: game}}
+        findChild(app, "variationRecoveryButton").clicked()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.game_id, "kept0001")
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "kept0001",
+                        moves: ["e4"], fens: [startFen, startFen]})
+        var review = screen.item
+        compare(review.pgnGameId, "kept0001")
+        compare(review.game.opponent_name, "Kite")
+        compare(review.game.your_color, "black")
+        compare(review.game.result, "win")
+        compare(review.pendingBoardOutcome, null)
+    }
+
+    // A finished board opens its own game's draft in place; another game's
+    // draft opens through History.
+    function test_aFinishedBoardLeavesAnotherGamesDraftToHistory() {
+        app.openGame("board001")
+        var snapshot = boardState("board001")
+        snapshot.outcome = {result: "white", reason: "Resignation"}
+        endpoint.reply(snapshot)
+        verify(screen.item.gameOver)
+        app.reviewVariationDrafts = {"draft001:1": {gameId: "draft001", revision: 1, requestId: null, error: "",
+            variations: {positions: [{fen: startFen, nodes: []}]}, game: {game_id: "draft001"}}}
+        app.reopenVariationDraft("draft001")
+        verify(String(screen.source).endsWith("GameHistoryScreen.qml"))
+        compare(gameMoveRequests().slice(-1)[0].game_id, "draft001")
+    }
+
+    // The export's stand-in name (the account ID) names an opponent the
+    // summary left unnamed, and never replaces a name it has.
+    function test_anExportsFallbackNameFillsOnlyAMissingName_data() {
+        return [{tag: "no name known"}, {tag: "a blank name", prior: "  "}, {tag: "a name known", prior: "Kite", kept: true}]
+    }
+
+    function test_anExportsFallbackNameFillsOnlyAMissingName(data) {
+        var game = {game_id: "fallback1", your_color: "white"}
+        if (data.prior !== undefined) game.opponent_name = data.prior
+        screen.item.selectGameForReview(game)
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.game_id, "fallback1")
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "fallback1", moves: [],
+                        fens: [startFen], your_color: "white", archive_opponent: {name: "owl", name_is_fallback: true}})
+        compare(screen.item.pgnGameId, "fallback1")
+        compare(screen.item.game.opponent_name, data.kept ? "Kite" : "owl")
+    }
+
     // An export that confirms the game rated, without a rating change of its
     // own, keeps the one History showed.
     function test_aRatedExportKeepsHistorysRatingChange() {
@@ -2300,6 +2353,51 @@ TestCase {
         compare(review.game.rated, true)
         compare(review.game.rating_diff, 8)
         verify(findChild(review, "reviewRatingChange").visible)
+    }
+
+    // The sign-in Home read is the app's first request: its ratings are kept
+    // once Home is gone, and a cache replay after the fresh answer gives way.
+    function test_theFirstRequestsRatingsAreKept() {
+        var first = endpoint.sentMessages.filter(function(message) {
+            return message.type === "RequestHome" && !message.games_only
+        })[0]
+        compare(first.request_id, 1, "the app's first request")
+        endpoint.reply({type: "HomeRatings", request_id: 1, ratings: [{speed: "rapid", rating: 1500}]})
+        compare(app.speedRatings, [{speed: "rapid", rating: 1500}])
+        endpoint.reply({type: "HomeRatingsCached", request_id: 1, ratings: [{speed: "rapid", rating: 1400}]})
+        compare(app.speedRatings, [{speed: "rapid", rating: 1500}])
+    }
+
+    // An aborted game changes no rating, whatever it says of rated.
+    function test_anAbortedFinishReadsNoRatings() {
+        var before = ratingsReads().length
+        endpoint.reply({type: "GameFinished", game_id: "abort001", rated: true, aborted: true})
+        compare(ratingsReads().length, before)
+        endpoint.reply({type: "GameFinished", game_id: "rated001", rated: true, aborted: false})
+        compare(ratingsReads().length, before + 1)
+    }
+
+    // A rating change that lands while a finished board's Review is on its
+    // way reaches it, for a game known rated or not said either way.
+    function test_aRatingChangeReachesAnAlreadyPendingReview_data() {
+        return [{tag: "rated", rated: true}, {tag: "not said"}]
+    }
+
+    function test_aRatingChangeReachesAnAlreadyPendingReview(data) {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("rated003")
+        var snapshot = boardState("rated003")
+        snapshot.outcome = {result: "white", reason: "Resignation"}
+        if (data.rated !== undefined) snapshot.rated = data.rated
+        endpoint.reply(snapshot)
+        findChild(screen.item, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, "rated003")
+        endpoint.reply({type: "RatingDiff", game_id: "rated003", rating_diff: 15})
+        endpoint.reply({type: "GameMoves", game_id: "rated003", request_id: request.request_id,
+                        moves: [], fens: [startFen]})
+        compare(screen.item.pgnGameId, "rated003")
+        compare(screen.item.game.rating_diff, 15)
     }
 
     function test_finishModeUpdateRefreshesRatingsWithoutReschedulingGames() {
@@ -4635,6 +4733,13 @@ TestCase {
              priorOpponentAnalysis: {accuracy: 70}, expectedOpponentAnalysis: null,
              expectedAnalysis: {acpl: 0}, reviewAnalysis: "Average centipawn loss 0", historyAnalysis: "",
              outcome: {result: "loss", termination: "Resignation"}, rating: 0, result: "Loss", reason: "Resignation", change: "±0"},
+            {tag: "corrected side takes only the export's opponent analysis", exact: true, side: "white", archiveSide: "black",
+             expectedOpponent: null, priorOpponentAnalysis: {accuracy: 70, mistakes: 1}, archiveOpponentAnalysis: {blunders: 2},
+             expectedOpponentAnalysis: {blunders: 2},
+             outcome: {result: "loss", termination: "Resignation"}, rating: 0, result: "Loss", reason: "Resignation", change: "±0"},
+            {tag: "corrected side keeps a draw", exact: true, side: "white", archiveSide: "black",
+             priorResult: "draw", priorReason: "Stalemate", expectedOpponent: null,
+             rating: 0, result: "Draw", reason: "Stalemate", change: "±0"},
             {tag: "sparse same-seat export retains prior analysis", exact: true, side: "black", archiveSide: "black",
              priorAnalysis: {accuracy: 87}, expectedAnalysis: {accuracy: 87},
              reviewAnalysis: "Your accuracy: 87%", historyAnalysis: "Accuracy 87%",
@@ -10733,7 +10838,13 @@ TestCase {
         seek = screen.item
         verify(waitForRendering(seek))
         seek.chooseCorrespondence()
+        // A one-day seek's failure is New game's to show too.
+        findChild(seek, "daysField").text = "1"
         seek.submitSeek()
+        compare(SeekMemory.lastFailedPost(), null)
+        compare(seek.postingSeekDays, 1)
+        endpoint.reply({type: "SeekFailed", request_id: seek.matchRequestId, message: "Too many seeks."})
+        compare(seek.formError, "Too many seeks.")
         compare(SeekMemory.lastFailedPost(), null)
     }
 
@@ -11643,6 +11754,11 @@ TestCase {
         spacing.stop()
         spacing.triggered()
         compare(gamesOnlyReads().length, before + 2, "the last move in the minute is read when it ends")
+        // That read spent the queue: the next minute's end reads nothing.
+        verify(spacing.running)
+        spacing.stop()
+        spacing.triggered()
+        compare(gamesOnlyReads().length, before + 2, "a minute with no move reads nothing")
     }
 
     // One move's read is all the minute owes: with no second move, its end
@@ -11666,6 +11782,113 @@ TestCase {
         spacing.stop()
         spacing.triggered()
         compare(gamesOnlyReads().length, before + 1)
+    }
+
+    // The minute's last move is read when it ends only while a board still
+    // shows the list: History shows none, and Home reads on its own.
+    function test_aQueuedGamesReadIsLeftWhenNoBoardShowsTheList() {
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var nf3 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        app.openGame("corrA")
+        endpoint.reply(correspondenceState("corrA", {}))
+        var board = screen.item
+        function move(from, to, positions, history) {
+            board.onBoardGesture(from, to)
+            if (board.pendingMoveConfirmation) board.confirmPendingMove()
+            var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+            compare(request.type, "MakeMove")
+            endpoint.reply(correspondenceState("corrA", {
+                fen: positions[positions.length - 1], turn: "black", legal_moves: [], last_move: [from, to],
+                position_history: positions, move_history: history, resolved_move_request_id: request.request_id}))
+            endpoint.reply({type: "MoveSubmitted", game_id: "corrA", request_id: request.request_id})
+        }
+        var before = gamesOnlyReads().length
+        move("e2", "e4", [startFen, e4], ["e4"])
+        compare(gamesOnlyReads().length, before + 1)
+        endpoint.reply({type: "HomeState", request_id: gamesOnlyReads().pop().request_id,
+                        ongoing_games: [{game_id: "corrA", is_my_turn: false, speed: "correspondence"}]})
+        endpoint.reply(correspondenceState("corrA", {fen: e5, last_move: ["e7", "e5"],
+            legal_moves: [{from: "g1", to: "f3", promotion: null, san: "Nf3"}],
+            position_history: [startFen, e4, e5], move_history: ["e4", "e5"]}))
+        move("g1", "f3", [startFen, e4, e5, nf3], ["e4", "e5", "Nf3"])
+        compare(gamesOnlyReads().length, before + 1, "the second move's read waits for the minute")
+        app.navigateTo("GameHistoryScreen.qml")
+        var spacing = findChild(app, "accountRereadSpacing")
+        var reads = gamesOnlyReads().length
+        spacing.stop()
+        spacing.triggered()
+        compare(gamesOnlyReads().length, reads, "History shows no list to read for")
+    }
+
+    // Lichess can list a finished game for a while: Next game keeps it out
+    // through every read that still lists it.
+    function test_aFinishStaysOutOfNextGameWhileLichessListsIt() {
+        var listed = [{game_id: "corrA", is_my_turn: true, speed: "correspondence"},
+                      {game_id: "corrB", is_my_turn: true, speed: "correspondence"}]
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true, ongoing_games: listed})
+        app.openGame("corrA")
+        endpoint.reply(boardState("corrA"))
+        var board = screen.item
+        compare(board.nextGameIds, ["corrB"])
+        endpoint.reply({type: "GameFinished", game_id: "corrB"})
+        compare(board.nextGameIds, [])
+        for (var read = 1; read <= 2; ++read) {
+            var before = gamesOnlyReads().length
+            endpoint.reply({type: "AccountEventsResumed"})
+            compare(gamesOnlyReads().length, before + 1)
+            endpoint.reply({type: "HomeState", request_id: gamesOnlyReads().pop().request_id, wifi_connected: true,
+                            ongoing_games: listed})
+            compare(board.nextGameIds, [], "read " + read + " still lists the finished game")
+        }
+    }
+
+    // A cached list is the backend's last games read: a turn a board showed
+    // once that read was answered outranks it in Next game.
+    function test_aCachedListGivesWayToATurnSeenSinceItsRead() {
+        var listed = [{game_id: "corrA", is_my_turn: true, speed: "correspondence"},
+                      {game_id: "corrB", is_my_turn: true, speed: "correspondence"}]
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), wifi_connected: true, ongoing_games: listed})
+        app.openGame("corrB")
+        var theirs = boardState("corrB")
+        theirs.turn = "black"
+        endpoint.reply(theirs)
+        app.openGame("corrA")
+        endpoint.reply(boardState("corrA"))
+        var board = screen.item
+        compare(board.nextGameIds, [])
+        var before = gamesOnlyReads().length
+        endpoint.reply({type: "AccountEventsResumed"})
+        compare(gamesOnlyReads().length, before + 1)
+        endpoint.reply({type: "HomeGamesCached", request_id: gamesOnlyReads().pop().request_id,
+                        cached_games: {games: listed, age_ms: 1000}})
+        compare(board.nextGameIds, [], "corrB's turn passed after the read the cache holds")
+    }
+
+    // Another account's invitations are read afresh: the old account's
+    // read under way, or its retry, is not this one's.
+    function test_anotherAccountStartsWithNoChallengeReadUnderWay() {
+        endpoint.reply({type: "ChallengesLoading", loading: true})
+        endpoint.reply({type: "ChallengeRetryPending", pending: true})
+        verify(app.challengesLoading && app.challengeRetryPending)
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(!app.challengesLoading)
+        verify(!app.challengeRetryPending)
+    }
+
+    // A sign-in check's failure that lands once an account is signed in
+    // answers nothing open: no sign-in wait starts.
+    function test_aLateSignInCheckFailureLeavesTheSignedInAppAlone() {
+        var timer = findChild(app, "signInCooldown")
+        verify(!timer.running)
+        var history = screen.item
+        endpoint.reply({type: "AuthenticationCheckFailed", message: "Lichess limited sign-in checks.",
+                        retry_after_ms: 60000})
+        verify(!timer.running)
+        compare(screen.item, history)
+        verify(app.hasToken)
     }
 
     // A correspondence move rereads the games list at most once a minute;
@@ -13164,10 +13387,62 @@ TestCase {
         compare(screen.item.pieceSet, "chessnut")
     }
 
+    // An older backend's failed save stays said once its readback shows
+    // what was kept.
+    function test_aFailedLegacySaveIsStillSaidAfterItsReadback() {
+        endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "cburnett"})
+        app.navigateTo("SettingsScreen.qml")
+        app.setPieceSet("merida")
+        endpoint.reply({type: "ErrorMsg", message: "failed to save settings: storage unavailable"})
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "RequestSettings")
+        endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "cburnett"})
+        compare(screen.item.pieceSet, "cburnett", "the readback shows what was kept")
+        compare(screen.item.saveError, "failed to save settings: storage unavailable")
+    }
+
+    // An untagged reply nothing asked for (a startup snapshot that lands
+    // after the sign-in read went) leaves the count of replies owed whole,
+    // so a later stale readback is still not taken as an edit's.
+    function test_anUnaskedSettingsReplyLeavesTheRepliesOwedWhole() {
+        endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "cburnett"})
+        endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "cburnett"})
+        app.navigateTo("SettingsScreen.qml")
+        app.setPieceSet("merida")
+        endpoint.reply({type: "ErrorMsg", message: "failed to save settings: storage unavailable"})
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "RequestSettings")
+        app.setShowCoordinates(false)
+        endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "cburnett"})
+        compare(screen.item.pieceSet, "merida", "the readback is older than the edit")
+        verify(!screen.item.showCoordinates)
+    }
+
+    // A reply without a setting (an older backend's) takes that setting's
+    // default, not the value it had.
+    function test_aSettingAReplyLeavesOutTakesItsDefault() {
+        endpoint.reply({type: "SettingsState", minimal_highlights: true, live_clock_enabled: false,
+                        show_coordinates: false, show_captured_pieces: false, highlight_last_move: false})
+        verify(app.minimalHighlights)
+        verify(!app.liveClockEnabled)
+        verify(!app.showCoordinates)
+        verify(!app.showCapturedPieces)
+        verify(!app.highlightLastMove)
+        endpoint.reply({type: "SettingsState", board_theme: "brown"})
+        verify(!app.minimalHighlights)
+        verify(app.liveClockEnabled)
+        verify(app.showCoordinates)
+        verify(app.showCapturedPieces)
+        verify(app.highlightLastMove)
+    }
+
     function test_legacySettingsReadbackYieldsToANewerEdit() {
         endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "cburnett"})
         app.navigateTo("SettingsScreen.qml")
         app.setPieceSet("merida")
+        // Another backend error is not the save's.
+        var sent = endpoint.sentMessages.length
+        endpoint.reply({type: "ErrorMsg", message: "Lichess closed the game stream."})
+        compare(endpoint.sentMessages.length, sent)
+        compare(screen.item.saveError, "")
         endpoint.reply({type: "ErrorMsg", message: "failed to save settings: storage unavailable"})
         compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "RequestSettings")
         compare(screen.item.saveError, "failed to save settings: storage unavailable")
@@ -14402,6 +14677,8 @@ TestCase {
             {tag: "unavailable position before replay", loaded: false, type: "FinalPositionUnavailable", inferred: true},
             {tag: "unavailable position after replay", loaded: true, type: "FinalPositionUnavailable", inferred: true},
             {tag: "snapshot without a result after replay", loaded: true, type: "BoardState", inferred: true, noOutcome: true},
+            {tag: "snapshot without a result from an unverified side", loaded: true, type: "BoardState", inferred: true,
+                noOutcome: true, unverified: true},
             {tag: "explicit start after late custom proof", loaded: false, type: "BoardState", inferred: false},
             {tag: "explicit start before late custom proof", loaded: true, type: "BoardState", inferred: false},
             {tag: "explicit start with unavailable Board position", loaded: true, type: "FinalPositionUnavailable", inferred: false},
@@ -14434,6 +14711,7 @@ TestCase {
         snapshot.rated = false
         if (!data.noOutcome) snapshot.outcome = {result: "black", reason: "Resignation"}
         if (data.digest) snapshot.terminal_line_hash = "terminal"
+        if (data.unverified) snapshot.your_color_unverified = true
         endpoint.reply(Object.assign({}, snapshot, {game_id: "other001"}))
         compare(screen.item, view)
         endpoint.reply(snapshot)
@@ -14452,6 +14730,7 @@ TestCase {
         verify(String(screen.source).endsWith("BoardScreen.qml"))
         var board = screen.item
         verify(board.gameOver && !board.openingReview)
+        if (data.noOutcome) compare(board.yourColorUnverified, data.unverified === true, "the side the snapshot vouched for")
         compare(board.gameResult, data.noOutcome ? "" : "loss")
         if (!data.conflict) verify(findChild(board, "finishedReviewError").text.indexOf("starting position") >= 0)
         if (data.conflict) verify(findChild(board, "finishedReviewError").text.indexOf("starts from a different position than this game") >= 0)
