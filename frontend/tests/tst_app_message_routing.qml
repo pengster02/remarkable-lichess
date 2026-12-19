@@ -776,6 +776,39 @@ TestCase {
         verify(!loader.item.atLastPage)
     }
 
+    // The strip of recent score-sheet lines holds the move the board shows:
+    // the latest while live, the viewed one while browsing, the first lines
+    // at the starting position.
+    function test_theRecentMovesHoldTheShownMove() {
+        app.openGame("recent-rows")
+        var snapshot = boardState("recent-rows")
+        var boards = [
+            "rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - ",
+            "rnbqkb1r/pppppppp/5n2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - ",
+            "rnbqkb1r/pppppppp/5n2/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - ",
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - "
+        ]
+        var notation = ["Nf3", "Nf6", "Ng1", "Ng8"]
+        for (var ply = 1; ply <= 20; ply++) {
+            snapshot.move_history.push(notation[(ply - 1) % 4])
+            snapshot.position_history.push(boards[(ply - 1) % 4] + ply + " " + (1 + Math.floor(ply / 2)))
+        }
+        snapshot.fen = snapshot.position_history[20]
+        endpoint.reply(snapshot)
+        var board = screen.item
+        function numbers() {
+            return board.recentMoveRows(4).map(function(row) { return row.number })
+        }
+        compare(numbers(), [7, 8, 9, 10])
+        board.showHistoryPosition(0)
+        verify(board.viewingHistory)
+        compare(numbers(), [1, 2, 3, 4])
+        board.showHistoryPosition(1)
+        compare(numbers(), [1, 2, 3, 4])
+        board.showHistoryPosition(12)
+        compare(numbers(), [3, 4, 5, 6])
+    }
+
     function test_liveMovesEmptyOrShortHistoryFitsWithoutPaging_data() {
         return [{tag: "empty", plies: 0}, {tag: "one move", plies: 1}]
     }
@@ -11001,6 +11034,23 @@ TestCase {
         verify(!findChild(screen.item, "failedSeekNotice").visible)
     }
 
+    // An older post whose hold ran out, failing while New game sends
+    // another, is not New game's to show: Home says it was not posted.
+    function test_anOlderPostFailingWhileNewGameSendsAnotherSaysSoOnHome() {
+        SeekMemory.rememberPostingSeek(90, 3, Date.now() - SeekMemory.postingLifetimeMs - 1000)
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        findChild(seek, "daysField").text = "5"
+        seek.submitSeek()
+        compare(seek.postingSeekDays, 5)
+        verify(seek.matchRequestId !== 90)
+        endpoint.reply({type: "SeekFailed", request_id: 90, message: "Too many seeks."})
+        compare(seek.formError, "")
+        compare(SeekMemory.lastFailedPost(), {days: 3, message: "Too many seeks."})
+    }
+
     // New game shows its own failure, so Home gets no note for it; and a new
     // post replaces an older failure's note.
     function test_aSeekFailureNewGameShowsLeavesHomeClear() {
@@ -13582,6 +13632,17 @@ TestCase {
         compare(screen.item.saveError, "failed to save settings: storage unavailable")
     }
 
+    // An older backend's save failure with no save on its way (a repeat
+    // of one already said) asks for no readback.
+    function test_aLegacySaveFailureWithNoSaveOnItsWayAsksForNoReadback() {
+        endpoint.reply({type: "SettingsState", board_theme: "green", piece_set: "cburnett"})
+        app.navigateTo("SettingsScreen.qml")
+        var sent = endpoint.sentMessages.length
+        endpoint.reply({type: "ErrorMsg", message: "failed to save settings: storage unavailable"})
+        compare(endpoint.sentMessages.length, sent)
+        compare(app.settingsSaveError, "")
+    }
+
     // An untagged reply nothing asked for (a startup snapshot that lands
     // after the sign-in read went) leaves the count of replies owed whole,
     // so a later stale readback is still not taken as an edit's.
@@ -15307,6 +15368,7 @@ TestCase {
             {tag: "cold compact snapshot skips a known unavailable repair", omitted: true},
             {tag: "legacy gap recovers once a predecessor is available", legacyGap: true},
             {tag: "legacy adjacent update still appends", legacyAdjacent: true},
+            {tag: "legacy update past a skipped position id", legacyAdjacent: true, skipped: true},
             {tag: "another Board replaces the incomplete line", switchGame: true}
         ]
     }
@@ -15336,13 +15398,14 @@ TestCase {
             return endpoint.sentMessages.filter(function(message) { return message.type === "RequestBoardSnapshot" })
         }
         if (data.legacyAdjacent) {
-            endpoint.reply(Object.assign({}, initial, {position_id: 11, fen: d5,
+            endpoint.reply(Object.assign({}, initial, {position_id: data.skipped ? 13 : 11, fen: d5,
                 position_history: null, move_history: null, appended_move: "d5"}))
             compare(board.moveHistory, ["e4", "d5"])
             verify(!board.moveHistoryIncomplete)
             // The next position id continues the line: the history Review
-            // would replay stays whole.
-            verify(board.reviewHistoryComplete)
+            // would replay stays whole. Past a skipped id a move may be
+            // missing, so Review waits for the whole line instead.
+            compare(board.reviewHistoryComplete, !data.skipped)
             compare(snapshots(), [])
             return
         }

@@ -275,6 +275,25 @@ TestCase {
         compare(board.selectedDestinations, [])
     }
 
+    // A queued premove marks its own two squares, and only those: its
+    // origin as the source, its target as the destination.
+    function test_aQueuedPremoveMarksOnlyItsOwnSquares() {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onBoardGesture("g1", "f3")
+        verify(board.pendingPremove !== null)
+        compare([board.pendingPremove.from, board.pendingPremove.to], ["g1", "f3"])
+        function square(name) { return findChild(board, "boardSquare-" + name) }
+        verify(square("g1").isPremoveSource && !square("g1").isPremoveDestination)
+        verify(square("f3").isPremoveDestination && !square("f3").isPremoveSource)
+        for (var name of ["e2", "e4", "h3", "b1", "a8"]) {
+            verify(!square(name).isPremoveSource, name)
+            verify(!square(name).isPremoveDestination, name)
+        }
+        board.cancelPremove()
+        verify(!square("g1").isPremoveSource && !square("f3").isPremoveDestination)
+    }
+
     function test_castlingPremove_data() {
         var both = "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R b KQkq - 0 1"
         return [
