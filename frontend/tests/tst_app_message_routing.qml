@@ -11755,6 +11755,25 @@ TestCase {
         compare(row.last_move, "e2e4")
     }
 
+    // An account event's position and last move reach an older cached
+    // row as a board's do.
+    function test_anAccountEventBringsItsPositionToAnOlderCachedRow() {
+        app.navigateTo("HomeScreen.qml")
+        var listA = {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800,
+                     fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR", color: "white"}
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [listA]})
+        app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "HomeGameUpdated", game: {game_id: "corrA", is_my_turn: false, speed: "correspondence",
+            fen: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR", color: "white", last_move: "e2e4"}})
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), message: "Lichess is down",
+                        cached_games: {games: [listA], age_ms: 1000}})
+        var row = screen.item.ongoingGames[0]
+        compare(row.is_my_turn, false)
+        compare(row.fen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR")
+        compare(row.last_move, "e2e4")
+    }
+
     // A move and the reply seen with no read sent since the last answered
     // one: that read's cache cannot have them.
     function test_aTurnBackWithNoReadSinceDropsTheCachedTimeLeft() {
@@ -12725,6 +12744,7 @@ TestCase {
         auth.reply({type: "LoginFailed", request_id: attempt.request_id,
                     reason: message, retry_after_ms: 120000})
         verify(timer.running && !save.enabled)
+        compare(timer.message, message, "a sign-in screen opened during the wait says why")
         compare(token.text, "synthetic-test-token")
 
         timer.retryAt = Date.now() + 50
@@ -12879,6 +12899,28 @@ TestCase {
         verify(!screen.item.showCoordinates)
     }
 
+    // Before any settings reply nothing is being saved, so settings from
+    // Lichess that come first show at once.
+    function test_settingsFromLichessBeforeAnyReplyShow() {
+        app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "SettingsState", from_lichess: true, board_theme: "blue", piece_set: "merida"})
+        compare(screen.item.boardTheme, "blue")
+        compare(screen.item.pieceSet, "merida")
+    }
+
+    // Until settings load, the app holds the backend's own defaults: a save
+    // made first changes nothing the user did not touch.
+    function test_aSaveBeforeSettingsLoadKeepsTheDefaults() {
+        app.setBoardTheme("green")
+        var save = Object.assign({}, endpoint.sentMessages[endpoint.sentMessages.length - 1])
+        compare(save.type, "SaveSettings")
+        delete save.request_id
+        compare(save, {type: "SaveSettings", dark_mode: false, auto_queen: "premove", confirm_moves: "correspondence",
+                       minimal_highlights: false, premoves_enabled: true, live_clock_enabled: true,
+                       board_theme: "green", piece_set: "cburnett", show_coordinates: true,
+                       show_captured_pieces: true, highlight_last_move: true, confirm_resign: false})
+    }
+
     // Settings a first sign-in starts from the account's Lichess preferences
     // answer no request: they show when nothing is being saved, and a save on
     // its way, which replaces them on disk, keeps its own reply.
@@ -13023,6 +13065,21 @@ TestCase {
         verify(!endpoint.sentMessages.some(function(message) { return message.type === "StartLogin" }))
         compare(login.slotHeading(), "Lichess asked to wait")
         compare(login.statusText(), "Lichess sign-in is temporarily unavailable.")
+    }
+
+    // A replayed sign-in checks no network: the bar's dot starts hollow,
+    // whatever the signed-out session last knew.
+    function test_aReplayedSignInStartsItsConnectionUnknown() {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: []})
+        verify(app.online)
+        endpoint.reply({type: "AuthenticationRequired"})
+        verify(String(screen.source).endsWith("LoginScreen.qml"))
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        verify(app.hasToken)
+        verify(!app.online)
+        compare(app.connectivityLabel(false), "Connecting…")
+        verify(findChild(app, "topBarStatusDot").border.width > 0, "a hollow ring")
     }
 
     // Sign-in replies are the sign-in screen's alone: one that turns up
@@ -14470,6 +14527,31 @@ TestCase {
         }
     }
 
+    // A full history that lands while Review's read is out holds the
+    // replay to its start, though the read went without one.
+    function test_aLateFullHistoryHoldsAPendingReviewToItsStart() {
+        app.openGame("finished")
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var middle = "4k3/4p3/8/8/4P3/8/8/4K3 b - - 0 17"
+        var finalPosition = "4k3/8/8/4p3/4P3/8/8/4K3 w - - 0 18"
+        var snapshot = boardState("finished")
+        snapshot.outcome = {result: "draw", reason: "Draw"}
+        snapshot.fen = finalPosition
+        snapshot.position_history = null
+        snapshot.move_history = null
+        endpoint.reply(snapshot)
+        var board = screen.item
+        findChild(board, "reviewFinishedGameButton").clicked()
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.expected_initial_fen, undefined)
+        endpoint.reply(Object.assign({}, snapshot, {position_history: [customStart, middle, finalPosition],
+                                                    move_history: ["e4", "e5"]}))
+        endpoint.reply({type: "GameMoves", game_id: "finished", request_id: request.request_id,
+                        moves: ["e4", "e5"], fens: [startFen, startFen, startFen]})
+        compare(screen.item, board)
+        verify(findChild(board, "finishedReviewError").text.indexOf("starts from a different position than this game") >= 0)
+    }
+
     function test_terminalBoardLineConstrainsReview_data() {
         return [
             {tag: "late full line before archive", loaded: false},
@@ -14736,16 +14818,43 @@ TestCase {
         compare(board.positionHistory, data.verified ? positions : [finalFen])
         compare(board.moveHistory, data.verified ? moves : [])
         if (data.intermediate) compare(board.captureHistory, [{ply: 3, piece: "bP"}])
-        if (data.gap) {
-            var attachment = endpoint.sentMessages.filter(function(message) {
-                return message.type === "LeaveGame" || message.type === "RequestBoardSnapshot"
-            })
-            compare(attachment, [{type: "RequestBoardSnapshot", game_id: gameId}])
-        }
+        // A gap the backend kept a snapshot for asks for it; otherwise the
+        // finished board has all it can get and leaves the game's stream.
+        var attachment = endpoint.sentMessages.filter(function(message) {
+            return message.type === "LeaveGame" || message.type === "RequestBoardSnapshot"
+        })
+        compare(attachment, [{type: data.gap ? "RequestBoardSnapshot" : "LeaveGame", game_id: gameId}])
         findChild(board, "reviewFinishedGameButton").clicked()
         var retry = gameMoveRequests()[1]
         compare(retry.expected_initial_fen, data.verified ? startFen : undefined)
         compare(retry.expected_line_hash, "terminal")
+    }
+
+    // A packet with no outcome that rejects Review's replay restores the
+    // board as one whose final position is unavailable, which leaves the
+    // game's stream as any finished board does.
+    function test_aRejectingPacketWithoutAnOutcomeLeavesTheStream() {
+        var gameId = "finished"
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var customStart = "4k3/4p3/8/8/8/8/4P3/4K3 w - - 0 17"
+        var middle = "4k3/4p3/8/8/4P3/8/8/4K3 b - - 0 17"
+        app.openGame(gameId)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: gameId, finish: {aborted: false, rated: false}})
+        findChild(screen.item, "reviewWaitingGameButton").clicked()
+        var first = gameMoveRequests()[0]
+        endpoint.reply({type: "GameMoves", request_id: first.request_id, game_id: gameId,
+                        moves: ["e4"], fens: [startFen, afterE4]})
+        compare(screen.item.pgnGameId, gameId)
+        var sent = endpoint.sentMessages.length
+        endpoint.reply(Object.assign(boardState(gameId), {position_id: 30, fen: middle,
+            position_history: [customStart, middle], move_history: ["e4"]}))
+        var board = screen.item
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        verify(board.finalPositionUnavailable)
+        var attachment = endpoint.sentMessages.slice(sent).filter(function(message) {
+            return message.type === "LeaveGame" || message.type === "RequestBoardSnapshot"
+        })
+        compare(attachment, [{type: "LeaveGame", game_id: gameId}])
     }
 
     function test_lateFinalBoardKeepsThePendingFinishedGameReview_data() {
