@@ -15109,7 +15109,8 @@ TestCase {
             {tag: "unavailable position before replay", loaded: false, fallback: true, archiveResult: false},
             {tag: "unavailable position after replay", loaded: true, fallback: true, archiveResult: false},
             {tag: "verified archive wins over late snapshot", loaded: true, fallback: false, archiveResult: true},
-            {tag: "verified archive wins over earlier snapshot", loaded: false, fallback: false, archiveResult: true}
+            {tag: "verified archive wins over earlier snapshot", loaded: false, fallback: false, archiveResult: true},
+            {tag: "export already says rated", loaded: true, fallback: false, archiveResult: false, archiveRated: true}
         ]
     }
 
@@ -15126,6 +15127,7 @@ TestCase {
                       moves: [], fens: [startFen],
                       archive_outcome: data.archiveResult ? {result: "draw", termination: "Time expired"} :
                           {termination: "Unknown finish", termination_unspecified: true, draw_compatible: true}}
+        if (data.archiveRated) replay.archive_rated = true
         if (data.loaded) endpoint.reply(replay)
 
         var snapshot = boardState("finished")
@@ -15149,6 +15151,7 @@ TestCase {
         compare(screen.item.game.termination, data.archiveResult ? "Time expired" : "Resignation")
         compare(screen.item.game.your_color, data.fallback ? null : "white")
         compare(screen.item.game.rating_diff, 0)
+        compare(screen.item.game.rated, true)
         // A repeat of the final packet once Review has settled changes nothing.
         var settled = screen.item.game
         endpoint.reply(snapshot)
