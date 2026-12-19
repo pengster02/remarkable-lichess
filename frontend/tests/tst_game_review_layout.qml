@@ -827,6 +827,45 @@ TestCase {
         }
     }
 
+    // Explore's own Menu opens Review's options and their Close shuts them;
+    // tapping outside Lines or the cloud's best line shuts that.
+    function test_exploreMenuAndDialogsCloseAsAsked() {
+        function shownButton(item, text) {
+            if (!item || !item.visible) return null
+            if (item.text === text && typeof item.clicked === "function") return item
+            for (var i = 0; i < item.children.length; i++) {
+                var found = shownButton(item.children[i], text)
+                if (found) return found
+            }
+            return null
+        }
+        var review = openWithLines("dialogs", ["e4", "e5"], [startFen, e4, e5], [
+            {ply: 1, fen: e4, nodes: [{parent: null, san: "c5", fen: c5}]}])
+        review.beginExploration()
+        verify(!findChild(review, "reviewMenuButton").visible)
+        click(shownButton(review, "Menu"))
+        verify(review.showReviewOptions)
+        click(shownButton(review, "Close"))
+        verify(!review.showReviewOptions)
+
+        review.showVariations = true
+        var lines = findChild(review, "variationDialog")
+        verify(lines.visible)
+        lines.dismissed()
+        verify(!review.showVariations)
+
+        review.stopExploration()
+        review.requestCloudEvaluation()
+        var cloud = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(cloud.type, "RequestCloudEvaluation")
+        endpoint.reply({type: "CloudEvaluation", request_id: cloud.request_id, requested_fen: cloud.fen,
+                        evaluation: {depth: 30, knodes: 900, eval_cp: 20, best_line: ["Nf3", "Nc6"]}})
+        click(findChild(review, "cloudBestLineButton"))
+        verify(review.showCloudLine)
+        findChild(review, "cloudBestLineDialog").dismissed()
+        verify(!review.showCloudLine)
+    }
+
     function test_variationNotationNumbersFromTheRootPosition() {
         compare(VariationTree.notation(["O-O", "c3", "d6"], "r1bqk2r/8/8/8/8/8/8/R3K2R b kq - 1 7"),
                 "7… O-O 8. c3 d6")

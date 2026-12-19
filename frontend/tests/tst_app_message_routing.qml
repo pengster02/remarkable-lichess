@@ -8838,6 +8838,34 @@ TestCase {
         verify(String(screen.source).endsWith("HomeScreen.qml"))
     }
 
+    // Tapping outside a board dialog closes it: the game menu, Moves and
+    // the connection details a short board keeps in a dialog.
+    function test_dismissingABoardDialogClosesIt() {
+        width = 620
+        height = 900
+        app.openGame("selected")
+        endpoint.reply(boardState("selected"))
+        var board = screen.item
+        verify(waitForRendering(board))
+        findChild(board, "boardGameActionsButton").clicked()
+        verify(board.showGameActions)
+        findChild(board, "gameActionsLoader").item.dismissed()
+        verify(!board.showGameActions)
+        board.showMoves = true
+        findChild(board, "moveHistoryLoader").item.dismissed()
+        verify(!board.showMoves)
+
+        endpoint.reply({type: "GameStreamFailed", game_id: "selected",
+                        message: "Updates stopped. Reference " + "LongReference".repeat(10) + "."})
+        verify(board.streamFailureNeedsDetails)
+        findChild(board, "boardGameActionsButton").clicked()
+        var details = findChild(board, "boardStreamFailureDialog")
+        verify(details && details.visible)
+        details.dismissed()
+        verify(!board.showStreamFailureDetails)
+        tryVerify(function() { return !findChild(board, "boardStreamFailureDialog") })
+    }
+
     function test_shortBoardKeepsAPositionAndMakesConnectionDetailsReachable_data() {
         // Short enough that the notice does not fit beside the board. Back moved to
         // the top bar, so 1100 px now leaves room for the inline notice.

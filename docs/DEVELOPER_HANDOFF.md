@@ -624,16 +624,18 @@ scripts/sliced-sweep.py /tmp/cov-BoardScreen.json frontend/ui/BoardScreen.qml /t
 ```
 
 The first marks each JavaScript block (functions, branches, loops,
-`onSignal: {` handlers) and runs every test file once, to learn which test
-functions enter which block. The second sweeps each region against only
+`onSignal: {` handlers) and each binding and one-line handler a change
+falls on, and runs every test file once, to learn which test functions
+enter which block or evaluate which binding. The second sweeps each region against only
 those functions, about six changes a slice and two slices per CPU (the
 runs mostly wait on timers), with `FAILFAST=1` stopping each test file at
 its first failure. A stopped sweep started again carries on from
 `/tmp/board.progress`. Regions with changes that no test enters are listed
 in `/tmp/board.unreached`: code that is dead or that no test drives.
-Bindings outside any block are not swept this way; their lines are in
-`/tmp/cov-BoardScreen.unmapped`, for `LINES=` runs of
-`scripts/mutation-sweep.py`.
+Lines it could not mark (declarations, the odd binding it cannot wrap) are
+in `/tmp/cov-BoardScreen.unmapped`, for `LINES=` runs of
+`scripts/mutation-sweep.py`. The coverage run fails if the marked copy
+fails a test or prints a script error, so a bad mark cannot pass silently.
 
 A sweep of the helper scripts and HistoryFormat added tests for:
 - Explore reusing a move only from the same parent;

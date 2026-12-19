@@ -19,8 +19,9 @@ first, by the coverage run's timings), JOBS=1, FAILFAST=1 and BASELINE=0
 Writes PREFIX.progress (one verdict a change, so a stopped run started
 again carries on), PREFIX.log (a line a slice, then its unnoticed changes)
 and PREFIX.unreached (regions with changes that no test reaches: dead code
-or a missing test). Lines outside any JavaScript block (bindings) are not
-swept here; their numbers are in the coverage run's .unmapped file.
+or a missing test). Lines the coverage run left unmarked (declarations,
+and the rare binding it cannot wrap) are not swept here; their numbers are
+in its .unmapped file.
 """
 import importlib.util
 import json
