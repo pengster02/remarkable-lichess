@@ -3695,8 +3695,17 @@ TestCase {
     }
 
     // A link made while another tab was looked at brings its own tab back,
-    // on the page that shows it.
-    function test_aLinkMadeWhileAnotherTabIsOpenTurnsToIt() {
+    // on the page that shows it. A tab chosen before that turn runs keeps
+    // its own first page.
+    function test_aLinkMadeWhileAnotherTabIsOpenTurnsToIt_data() {
+        return [
+            {tag: "from the first page"},
+            {tag: "from the last page", last: true},
+            {tag: "another tab chosen at once", leave: true}
+        ]
+    }
+
+    function test_aLinkMadeWhileAnotherTabIsOpenTurnsToIt(data) {
         var pager = findChild(seek, "seekFlickable")
         var share = findChild(seek, "openChallengeShare")
         seek.selectMode("open")
@@ -3707,19 +3716,98 @@ TestCase {
             seek.selectMode("computer")
             verify(waitForRendering(seek))
             verify(pager.pageCount > 1)
-            pager.lastPage()
-            verify(pager.contentY > 0)
+            if (data.last) {
+                pager.lastPage()
+                verify(pager.contentY > 0)
+            } else {
+                pager.moveTo(0)
+                compare(pager.contentY, 0)
+            }
             seek.handleMessage({type: "OpenChallengeCreated", request_id: id, game_id: "link0004",
                                 url: "https://lichess.org/link0004", url_white: "https://lichess.org/link0004?color=white",
                                 url_black: "https://lichess.org/link0004?color=black"})
             compare(seek.mode, "open")
             verify(share.visible)
+            if (data.leave) {
+                seek.selectMode("computer")
+                verify(!share.visible)
+                wait(50)
+                compare(pager.contentY, 0)
+                return
+            }
             tryVerify(function() {
                 var top = share.mapToItem(findChild(seek, "seekModePicker").parent, 0, 0).y
-                return pager.contentY === pager.effectivePageStops[pager.pageIndexFor(top)]
+                return pager.pageIndexFor(top) > 0 &&
+                    pager.contentY === pager.effectivePageStops[pager.pageIndexFor(top)]
             })
         } finally {
             screenArea.height = 1600
+        }
+    }
+
+    // A refusal says what Lichess said, or, when it says nothing, which
+    // request it refused.
+    function test_aRefusalSaysWhatLichessSaid_data() {
+        return [
+            {tag: "seek", kind: "seek", type: "SeekFailed", fallback: "Lichess could not find an opponent."},
+            {tag: "challenge", kind: "challenge", type: "ChallengeCreateFailed",
+             fallback: "Lichess could not create the challenge."},
+            {tag: "computer game", kind: "computer", type: "MatchCreationFailed",
+             fallback: "Lichess could not create that game."},
+            {tag: "link", kind: "open", type: "MatchCreationFailed", fallback: "Lichess could not create that game."}
+        ]
+    }
+
+    function test_aRefusalSaysWhatLichessSaid(data) {
+        submitKind(data.kind)
+        seek.handleMessage({type: data.type, request_id: seek.matchRequestId, message: "Lichess's own reason."})
+        compare(seek.formError, "Lichess's own reason.")
+        compare(seek.mode, data.kind)
+        seek.formError = ""
+        submitKind(data.kind)
+        seek.handleMessage({type: data.type, request_id: seek.matchRequestId})
+        compare(seek.formError, data.fallback)
+    }
+
+    // A one-day correspondence post, once Lichess has it, goes Home like
+    // any other.
+    function test_aOneDayPostGoesHome() {
+        var navigated = []
+        seek.navigateTo = function(screen) { navigated.push(screen) }
+        try {
+            seek.rated = true
+            chooseDays()
+            findChild(seek, "daysFieldDecrease").clicked()
+            findChild(seek, "daysFieldDecrease").clicked()
+            compare(seek.clockDays, 1)
+            seek.submitSeek()
+            var requestId = lastSent().request_id
+            compare(lastSent().days, 1)
+            seek.handleMessage({type: "CorrespondenceSeekPosted", request_id: requestId, seek_id: "seek0002", days: 1})
+            compare(navigated, ["HomeScreen.qml"])
+            compare(SeekMemory.postedSeeks(), [{id: "seek0002", days: 1}])
+            compare(seek.pendingAction, "")
+        } finally {
+            seek.navigateTo = function() {}
+        }
+    }
+
+    // The first fitting pairing announced before Lichess took the seek is
+    // the one that opens; a later one does not take its place.
+    function test_theFirstEarlyPairingIsKept() {
+        var opened = []
+        var openGame = seek.openGame
+        seek.openGame = function(gameId) { opened.push(gameId) }
+        var lobby = {type: "GameStarted", from_realtime_lobby: true, rated: false, speed: "rapid"}
+        try {
+            seek.submitSeek()
+            seek.handleMessage(Object.assign({game_id: "early004"}, lobby))
+            seek.handleMessage(Object.assign({game_id: "early005"}, lobby))
+            compare(opened, [])
+            seek.handleMessage({type: "SeekCreated", request_id: seek.matchRequestId})
+            compare(opened, ["early004"])
+        } finally {
+            seek.openGame = openGame
         }
     }
 
