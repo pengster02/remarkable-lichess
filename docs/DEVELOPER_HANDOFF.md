@@ -629,7 +629,11 @@ falls on, and runs every test file once, to learn which test functions
 enter which block or evaluate which binding. The second sweeps each region against only
 those functions, about six changes a slice and two slices per CPU (the
 runs mostly wait on timers), with `FAILFAST=1` stopping each test file at
-its first failure. A stopped sweep started again carries on from
+its first failure. The files that hold the most of a region's functions
+for the time they take go first, so a caught change mostly stops early
+and only an unnoticed one runs them all. Ordered by whole-file time
+instead, main.qml's message handling ran about 250 s of other files
+before the routing file, which holds most of its tests. A stopped sweep started again carries on from
 `/tmp/board.progress`. Regions with changes that no test enters are listed
 in `/tmp/board.unreached`: code that is dead or that no test drives.
 Lines it could not mark (declarations, the odd binding it cannot wrap) are

@@ -11,9 +11,12 @@ Usage:  scripts/sliced-sweep.py COVERAGE.json TARGET PREFIX
 COVERAGE.json is scripts/qml-block-coverage.py's output for TARGET. Each
 region with changes is cut at line boundaries into slices of about CHUNK
 changes, and each slice runs through scripts/mutation-sweep.py with LINES
-set to it, the region's test functions as the tests (their files fastest
-first, by the coverage run's timings), JOBS=1, FAILFAST=1 and BASELINE=0
-(the coverage run has just seen these tests pass). The costliest slices
+set to it, the region's test functions as the tests, JOBS=1, FAILFAST=1 and
+BASELINE=0 (the coverage run has just seen these tests pass). Files that
+hold the most of the region's tests for the time those take run first (by
+the coverage run's timings, a second for each runner start): a caught
+change stops at its first failure, so the file likeliest to fail soonest
+leads, and only an unnoticed change runs every file. The costliest slices
 (changes times tests) start first, so the run does not end on one long slice.
 
 Writes PREFIX.progress (one verdict a change, so a stopped run started
@@ -26,6 +29,7 @@ in its .unmapped file.
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -35,6 +39,8 @@ REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SWEEP = os.path.join(REPO, "scripts/mutation-sweep.py")
 CHUNK = int(os.environ.get("CHUNK", "6"))
 WORKERS = int(os.environ.get("WORKERS", str(2 * (os.cpu_count() or 2))))
+TEST_FUNCTION = re.compile(r"^\s*function (test_\w+)\s*\(", re.M)
+RUNNER_START_SECONDS = 1.0
 
 
 def load_sweep():
@@ -42,6 +48,27 @@ def load_sweep():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_count(path):
+    """Test functions in a test file (data rows not counted)."""
+    try:
+        text = open(os.path.join(REPO, path)).read()
+    except OSError:
+        return 0
+    return len([name for name in TEST_FUNCTION.findall(text) if not name.endswith("_data")])
+
+
+def file_order(per_file, seconds, counts):
+    """The region's test files, likeliest to fail soonest first: the most of
+    its tests for the time they take, if each test of a file takes as long."""
+    def rate(path):
+        total = counts.setdefault(path, test_count(path))
+        each = seconds.get(path, float("inf")) / max(total, 1)
+        functions = per_file[path]
+        selected = total if "*" in functions else len(functions)
+        return selected / (RUNNER_START_SECONDS + selected * each)
+    return sorted(per_file, key=lambda path: (-rate(path), path))
 
 
 def slices(regions, changes, unreached):
@@ -83,6 +110,7 @@ def main():
         work = slices(regions, changes, unreached)
     log = open(prefix + ".log", "a")
     lock = threading.Lock()
+    counts = {}
 
     def run(name, region, first, last):
         per_file = {}
@@ -90,7 +118,7 @@ def main():
             path, _, function = test.partition("@")
             per_file.setdefault(path, set()).add(function)
         specs = []
-        for path in sorted(per_file, key=lambda p: (seconds.get(p, float("inf")), p)):
+        for path in file_order(per_file, seconds, counts):
             functions = per_file[path]
             specs.append(path if "*" in functions else path + "@" + " ".join(sorted(functions)))
         env = dict(os.environ, LINES=f"{first}-{last}", PROGRESS=prefix + ".progress", JOBS="1",

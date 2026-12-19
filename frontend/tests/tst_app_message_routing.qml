@@ -8657,6 +8657,28 @@ TestCase {
         verify(!shortcut.visible)
     }
 
+    // The bar's action buttons are compact, so they stay inside its one-row
+    // height instead of hanging over the page below it.
+    function test_theTopBarsActionsStayInsideTheBar() {
+        var bar = findChild(app, "connectivityBar")
+        openHomeWithFiftyGames()
+        var invitations = []
+        for (var i = 0; i < 8; ++i) invitations.push({id: "invite-" + i, challenger: "Player " + i})
+        endpoint.reply({type: "PendingChallenges", challenges: invitations})
+        var shortcut = findChild(app, "homeChallengeShortcut")
+        tryVerify(function() { return shortcut.visible })
+        app.reviewVariationDrafts = {"a:1": {gameId: "a", revision: 1, requestId: null, error: "",
+            variations: {positions: [{fen: startFen, nodes: []}]}, game: null}}
+        var recover = findChild(app, "variationRecoveryButton")
+        verify(recover.visible)
+        verify(waitForRendering(bar))
+        ;[shortcut, recover].forEach(function(button) {
+            var top = button.mapToItem(bar, 0, 0).y
+            verify(top >= 0 && top + button.height <= bar.height,
+                   button.objectName + " spans " + top + " to " + (top + button.height) + " of " + bar.height)
+        })
+    }
+
     function test_homeCanResumeTheFiftiethReturnedGame() {
         var home = openHomeWithFiftyGames()
         var first = findChild(home, "homeResumeButton")

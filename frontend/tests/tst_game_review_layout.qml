@@ -839,6 +839,15 @@ TestCase {
             }
             return null
         }
+        function titled(item, title) {
+            if (!item) return null
+            if (item.title === title && typeof item.dismissed === "function") return item
+            for (var i = 0; i < item.children.length; i++) {
+                var found = titled(item.children[i], title)
+                if (found) return found
+            }
+            return null
+        }
         var review = openWithLines("dialogs", ["e4", "e5"], [startFen, e4, e5], [
             {ply: 1, fen: e4, nodes: [{parent: null, san: "c5", fen: c5}]}])
         review.beginExploration()
@@ -846,6 +855,10 @@ TestCase {
         click(shownButton(review, "Menu"))
         verify(review.showReviewOptions)
         click(shownButton(review, "Close"))
+        verify(!review.showReviewOptions)
+        click(shownButton(review, "Menu"))
+        verify(review.showReviewOptions)
+        titled(review, "Review options").dismissed()
         verify(!review.showReviewOptions)
 
         review.showVariations = true
