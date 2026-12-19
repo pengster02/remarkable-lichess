@@ -921,6 +921,61 @@ for what the backend sends. They are:
 - 1 px sizes and insets, empty items a Column skips, and the outline,
   compact, bold, highlight and pressed looks.
 
+New game left 330 of 768 changes to SeekScreen against
+tst_seek_screen.qml. Tests added from reading them caught 204. The 59
+routing tests that open New game, tst_rematch.qml and tst_top_bar.qml
+caught 50 of the 126 left, and reading the 76 that nothing caught added
+tests for 12 more, in tst_seek_screen.qml and tst_rematch.qml. The new
+tests pin, against Lichess where it sets the rule:
+- the steppers stop at lila's slider values (minutes, increments, days),
+  both ways and no further; a remembered setup stops at 180 minutes,
+  180 s and levels 1–8, and one day per move is remembered;
+- each wait holds back only its own routes and says so on their tabs;
+  creation being down reads as such only with a wait;
+- a fresh screen cancels only what it sent, request 1 included, whether
+  by Cancel or by closing; a one-day post is left to finish, and one
+  answered goes Home like a longer one;
+- speed bands at their edges and the speed a seek waits for; a range
+  reaching exactly 2900 or centred on 4000;
+- where a Rematch start applies, what Rated drops, and that going casual
+  clears only the Chess960 refusal; a queued Rematch at one day per move
+  or computer level 1 is sent, one at 4 days or level 0 is not, and the
+  app's first request (number 1) holds Cancel back like any other;
+- typed clocks, usernames and computer levels at their limits; nothing
+  sent from behind a status or a link; Back opens a game already known to
+  be ours; two columns from exactly sixteen touch targets across;
+- refusals turn to what they are about on a canvas that pages, unless
+  they carry only a wait or a page was turned first, and say Lichess's
+  own reason or the request's fallback; a link made on another tab turns
+  to its page;
+- replies answer only their own request and kind; an unasked error shows
+  only with nothing pending; a game start opens only what the screen
+  awaits, and of two pairings announced before Lichess takes the seek the
+  first opens;
+- the docked action's labels, Lichess's eight levels, Custom kept open by
+  the increment stepper, the status hiding the form, the portrait picker
+  two by two, and where the error, steppers and notes sit.
+Laying out the time section after the outer columns changes nothing on
+Qt 6.4.2, but on 6.12.1 it leaves a New game opened turned with dead
+clock tiles; the suite catches it there. That leaves 63, none of which
+changes what New game shows or sends for what the backend sends. They
+are:
+- `> 1` on ids, texts and labels that are never one character, range
+  steps that are 0 or at least 50, and `retry_after_ms` edges;
+- guards for cases that cannot arise: a range of one rating, a closed
+  seek remembered with no seek terms, Cancel with no request, a reveal of
+  a missing or hidden item, a queued game on a screen not showing its form
+  or with no sender, a Cancel guard armed when nothing was sent, a
+  search one step past the ratings list, the busy check before a link's
+  game (the other path opens it the same way), and refusal turns aimed
+  at the docked actions, which are always in view;
+- defaults written before anything reads them, the reorder holder's
+  visibility, a first item never moved, and settling a layout already
+  current;
+- focus flags cleared before the screen takes focus anyway;
+- 1 ms in the post hold's and settling timers, 1 px offsets and sizes,
+  stepper maxima past lila's last value, and bold and line-count looks.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
