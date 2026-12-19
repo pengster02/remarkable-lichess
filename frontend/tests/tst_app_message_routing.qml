@@ -15489,6 +15489,14 @@ TestCase {
             verify(!board.showGameOverDialog)
             compare(dialogChanges, 0)
             compare(snapshots().length, snapshotCount)
+        } else {
+            // Made whole, the line asks again at its next gap.
+            var asked = snapshots().length
+            endpoint.reply(Object.assign({}, missed, {position_id: 15, previous_position_id: 14,
+                fen: "rnbqkb1r/ppp1pppp/5n2/3P4/8/2N5/PPPP1PPP/R1BQKBNR b KQkq - 2 3", turn: "black",
+                appended_move: "Nc3", legal_moves: []}))
+            verify(board.moveHistoryIncomplete)
+            compare(snapshots().length, asked + 1)
         }
     }
 
