@@ -116,6 +116,18 @@ TestCase {
         compare(findChild(board, "boardSquare-h1").rankLabel, "1")
         compare(findChild(board, "boardSquare-a8").fileLabel, "a")
         board.manualFlip = false
+        // A light square on each player's right: a1 dark, h1 light, either
+        // way up.
+        for (var flipped of [false, true]) {
+            board.manualFlip = flipped
+            for (var file = 0; file < 8; file++) {
+                for (var rank = 1; rank <= 8; rank++) {
+                    var name = "abcdefgh"[file] + rank
+                    compare(findChild(board, "boardSquare-" + name).isLight, (file + rank) % 2 === 0, name)
+                }
+            }
+        }
+        board.manualFlip = false
         var square = findChild(board, "boardSquare-e4")
         var size = square.width
         board.showCoordinates = false
