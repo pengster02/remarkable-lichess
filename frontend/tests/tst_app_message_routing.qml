@@ -2244,6 +2244,38 @@ TestCase {
         compare(review.game.rated, false)
     }
 
+    // A casual finish settles only the Review of its own game.
+    function test_aFinishReachesOnlyItsOwnOpenReview() {
+        var request = choose("rated001")
+        replyWithMoves(request, "e4")
+        var review = screen.item
+        compare(review.pgnGameId, "rated001")
+        endpoint.reply({type: "GameFinished", game_id: "other001", rated: false})
+        compare(review.game, {game_id: "rated001", opponent_name: "rated001"})
+        endpoint.reply({type: "GameFinished", game_id: "rated001", rated: false})
+        compare(review.game, {game_id: "rated001", opponent_name: "rated001", rated: false, rating_diff: null})
+        compare(app.reviewGame, review.game)
+    }
+
+    // A draft reopened with nothing known of its game, and an export with
+    // only moves, shows no result or side it never learned.
+    function test_aBareDraftReviewInventsNoResultOrSide() {
+        app.reviewVariationDrafts = {"bare0001:1": {gameId: "bare0001", revision: 1, requestId: null, error: "",
+            variations: {positions: [{fen: startFen, nodes: []}]}, game: null}}
+        findChild(app, "variationRecoveryButton").clicked()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.game_id, "bare0001")
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "bare0001",
+                        moves: ["e4"], fens: [startFen, startFen]})
+        var review = screen.item
+        compare(review.pgnGameId, "bare0001")
+        compare(review.game, null)
+        var result = findChild(review, "reviewResult")
+        verify(!result || !result.visible)
+        var side = findChild(review, "reviewOpponentName")
+        verify(!side || !side.visible)
+    }
+
     function test_finishModeUpdateRefreshesRatingsWithoutReschedulingGames() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
@@ -6355,6 +6387,27 @@ TestCase {
         endpoint.reply(snapshot)
         verify(!button.visible)
         verify(!dialog.visible)
+    }
+
+    // The chooser covers the top bar: its Back would leave the screen
+    // beneath a dialog that outlives navigation.
+    function test_theDraftChooserCoversTheBar() {
+        var draft = function(gameId, revision) {
+            return {gameId: gameId, revision: revision, requestId: null, error: "",
+                    variations: {positions: [{fen: startFen, nodes: []}]}, game: null}
+        }
+        app.navigateTo("SettingsScreen.qml")
+        var settings = screen.item
+        app.reviewVariationDrafts = {"a:1": draft("a", 1), "b:1": draft("b", 2)}
+        var button = findChild(app, "variationRecoveryButton")
+        verify(button.visible && button.enabled)
+        button.clicked()
+        var dialog = findChild(app, "variationRecoveryDialog")
+        verify(dialog.visible)
+        var back = findChild(app, "topBarBackButton")
+        verify(back.visible)
+        mouseClick(back)
+        compare(screen.item, settings)
     }
 
     // An accept Lichess refused after the player left Home is named when
