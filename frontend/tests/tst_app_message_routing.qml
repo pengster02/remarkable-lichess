@@ -16432,7 +16432,9 @@ TestCase {
 
     // Lichess's status of the account's own player (whatever the case of
     // its id) shows on the account's bar, as the opponent's does on theirs,
-    // and a later status that leaves something out clears it.
+    // and a later status that leaves something out clears it. A board says
+    // nothing of either player before Lichess's status, nor after another
+    // game takes it.
     function test_yourOwnStatusShowsOnYourBar() {
         app.openGame("selected")
         var snapshot = boardState("selected")
@@ -16442,6 +16444,8 @@ TestCase {
         var mine = findChild(screen.item, "bottomPlayerBar")
         var theirs = findChild(screen.item, "topPlayerBar")
         compare(mine.presenceText, "")
+        compare(findChild(mine, "playerProfileText").text, "")
+        compare(findChild(theirs, "playerProfileText").text, "")
         endpoint.reply({type: "PlayerStatuses", game_id: "selected", players: [
             {id: "Player", online: true, playing: false, streaming: true, patron: true,
              flair: "symbols.white-heart", title: "FM"},
@@ -16455,6 +16459,21 @@ TestCase {
         compare(mine.presenceText, "Offline")
         compare(findChild(mine, "playerTitleText").text, "")
         compare(findChild(mine, "playerProfileText").text, "Offline")
+
+        endpoint.reply({type: "PlayerStatuses", game_id: "selected", players: [
+            {id: "player", online: true, streaming: true, patron: true, flair: "symbols.white-heart", title: "FM"},
+            {id: "rival", online: true, playing: true, streaming: true, patron: true}]})
+        compare(findChild(mine, "playerProfileText").text, "Online · Live · Patron · White heart")
+        app.openGame("next")
+        var next = boardState("next")
+        next.your_player = snapshot.your_player
+        next.opponent_player = snapshot.opponent_player
+        endpoint.reply(next)
+        compare(screen.item.gameId, "next")
+        compare(findChild(screen.item, "bottomPlayerBar"), mine)
+        compare(findChild(mine, "playerTitleText").text, "")
+        compare(findChild(mine, "playerProfileText").text, "")
+        compare(findChild(theirs, "playerProfileText").text, "")
     }
 
     function test_tabletPlayerBarKeepsTheRatingVisibleWhenTheNameIsWide() {
