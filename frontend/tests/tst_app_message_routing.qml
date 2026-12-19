@@ -7725,6 +7725,7 @@ TestCase {
     function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour_data() {
         return [{tag: "the wait lapses", next: null, shown: true},
                 {tag: "the wait lapses in a one-day game", next: null, shown: true, days: 1},
+                {tag: "a wait of a millisecond lapses", next: null, shown: true, waitMs: 1},
                 {tag: "a newer board restarts it", shown: false, waiting: true,
                  next: {turn: "black", legal_moves: [], can_give_time: false, give_time_resets_days: 3,
                         give_time_available_in_ms: 600000}},
@@ -7742,7 +7743,8 @@ TestCase {
         var days = data.days || 3
         app.openGame("corrA")
         endpoint.reply(correspondenceState("corrA", {turn: "black", legal_moves: [], can_give_time: false,
-                                                     give_time_resets_days: days, give_time_available_in_ms: 200}))
+                                                     give_time_resets_days: days,
+                                                     give_time_available_in_ms: data.waitMs || 200}))
         var board = screen.item
         board.showGameActions = true
         var gift = findChild(board, "giveTimeAction")
@@ -7976,6 +7978,54 @@ TestCase {
         var control = data.control ? findChild(menu, data.control) : byText(menu)
         verify(control !== null)
         compare(control.visible, data.allowed === true)
+    }
+
+    // No board says a declined takeback may be offered again: the board's
+    // own timer brings the offer back when Lichess's wait runs out, even a
+    // wait of a millisecond. A newer board's wait replaces the one running.
+    function test_theTakebackOfferReturnsWhenItsWaitRunsOut_data() {
+        return [{tag: "a wait of 200 ms", waitMs: 200, back: true},
+                {tag: "a wait of a millisecond", waitMs: 1, back: true},
+                {tag: "a newer board's longer wait", waitMs: 200, nextWaitMs: 600000, back: false}]
+    }
+
+    function test_theTakebackOfferReturnsWhenItsWaitRunsOut(data) {
+        app.openGame("gated")
+        var snapshot = boardState("gated")
+        snapshot.game_stream_connected = true
+        snapshot.can_offer_takeback = false
+        snapshot.takeback_available_in_ms = data.waitMs
+        endpoint.reply(snapshot)
+        var board = screen.item
+        board.showGameActions = true
+        var offer = findChild(findChild(board, "gameActionsLoader").item, "offerTakebackButton")
+        verify(offer !== null && !offer.visible)
+        if (data.nextWaitMs)
+            endpoint.reply(Object.assign({}, snapshot, {takeback_available_in_ms: data.nextWaitMs}))
+        if (data.back) {
+            tryVerify(function() { return offer.visible })
+        } else {
+            wait(400)
+            verify(!offer.visible)
+        }
+    }
+
+    // A backend that sends no initial_in_check still marks a start in
+    // check: with only the start in the history, the shown position's
+    // check is the start's.
+    function test_aStartInCheckIsReadFromAnOlderBackendsBoard_data() {
+        return [{tag: "in check", fen: "4k3/8/8/8/8/8/8/4K2r w - - 0 1", inCheck: true},
+                {tag: "not in check", fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 1", inCheck: false}]
+    }
+
+    function test_aStartInCheckIsReadFromAnOlderBackendsBoard(data) {
+        app.openGame("olderBackend")
+        var snapshot = boardState("olderBackend")
+        snapshot.fen = data.fen
+        snapshot.position_history = [data.fen]
+        snapshot.in_check = data.inCheck
+        endpoint.reply(snapshot)
+        compare(screen.item.initialInCheck, data.inCheck)
     }
 
     function test_timeGiftConfirmationSurvivesClockAndOfferUpdates() {
