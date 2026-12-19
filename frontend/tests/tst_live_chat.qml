@@ -588,10 +588,21 @@ TestCase {
                      "8/4k3/8/8/8/8/4K3/8 w - - 2 21", "8/4k3/8/8/8/8/8/4K3 b - - 3 21",
                      "4k3/8/8/8/8/8/8/4K3 w - - 4 22", "4k3/8/8/8/8/8/4K3/8 b - - 5 22"]
         var kingSans = ["Ke2", "Ke7", "Ke1", "Ke8", "Ke2"]
+        // From move 8, across move 10: the count goes by the move numbers,
+        // whatever their digits.
+        var eight = ["4k3/8/8/8/8/8/8/4K3 w - - 0 8", "4k3/8/8/8/8/8/4K3/8 b - - 1 8",
+                     "8/4k3/8/8/8/8/4K3/8 w - - 2 9", "8/4k3/8/8/8/8/8/4K3 b - - 3 9",
+                     "4k3/8/8/8/8/8/8/4K3 w - - 4 10", "4k3/8/8/8/8/8/4K3/8 b - - 5 10"]
+        // From a position with Black to move at move 1.
+        var blackFirst = ["4k3/8/8/8/8/8/8/4K3 b - - 0 1", "8/4k3/8/8/8/8/8/4K3 w - - 1 2",
+                          "8/4k3/8/8/8/8/4K3/8 b - - 2 2", "4k3/8/8/8/8/8/4K3/8 w - - 3 3",
+                          "4k3/8/8/8/8/8/8/4K3 b - - 4 3", "8/4k3/8/8/8/8/8/4K3 w - - 5 4"]
+        var blackFirstSans = ["Ke7", "Ke2", "Ke8", "Ke1", "Ke7"]
         var rows = []
         var add = function(tag, positions, sans, plies, color) {
+            var whiteToMove = positions[plies].split(" ")[1] === "w"
             rows.push({tag: tag, history: positions.slice(0, plies + 1), sans: sans.slice(0, plies),
-                       turn: plies % 2 === 0 ? "white" : "black", color: color, shown: plies < 5})
+                       turn: whiteToMove ? "white" : "black", color: color, shown: plies < 5})
         }
         add("white, before the first move", game, gameSans, 0, "white")
         add("black, before the first move", game, gameSans, 1, "black")
@@ -601,6 +612,10 @@ TestCase {
         add("black, the fifth ply played", game, gameSans, 5, "black")
         add("from a position, four plies", kings, kingSans, 4, "white")
         add("from a position, five plies", kings, kingSans, 5, "black")
+        add("from move 8, four plies", eight, kingSans, 4, "white")
+        add("from move 8, five plies", eight, kingSans, 5, "black")
+        add("Black first, four plies", blackFirst, blackFirstSans, 4, "black")
+        add("Black first, five plies", blackFirst, blackFirstSans, 5, "white")
         return rows
     }
 
