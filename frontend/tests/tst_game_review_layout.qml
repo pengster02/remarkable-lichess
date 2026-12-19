@@ -754,6 +754,79 @@ TestCase {
         compare(review.currentIndex, 2)
     }
 
+    // A review whose lines store answered with `saved`.
+    function openWithLines(gameId, moves, fens, saved) {
+        var review = openReview({game_id: gameId, opponent_name: "Owl", your_color: "white"},
+                                {moves: moves, fens: fens, variation_storage: true})
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "RequestReviewVariations")
+        endpoint.reply({type: "ReviewVariations", review_id: review.reviewRequestId,
+                        variations: {positions: saved}})
+        compare(review.variationStoreState, "ready")
+        return review
+    }
+
+    // Line end in Explore, from a game position with no line under way,
+    // goes to the game's last move, and then has nowhere further to go.
+    function test_lineEndFromAGamePositionGoesToTheLastMove() {
+        var review = openWithLines("end-game", ["e4", "e5"], [startFen, e4, e5], [])
+        review.currentIndex = 0
+        review.beginExploration()
+        verify(review.exploreMode)
+        var end = findChild(review, "variationLineEndButton")
+        verify(end.enabled)
+        click(end)
+        compare(review.currentIndex, 2)
+        verify(review.exploreMode)
+        verify(!end.enabled)
+    }
+
+    // Line end inside a saved line goes to that line's end, not to the
+    // game's last move.
+    function test_lineEndInsideASavedLineGoesToItsEnd() {
+        var review = openWithLines("end-inside", ["e4", "c5"], [startFen, e4, c5], [
+            {ply: 1, fen: e4, nodes: [{parent: null, san: "e5", fen: e5}, {parent: 0, san: "Nf3", fen: nf3}]}])
+        review.beginExploration()
+        click(findChild(review, "nextVariationPositionButton"))
+        compare(review.currentIndex, 1)
+        review.selectVariationNode(0)
+        compare(review.variationMoves, ["e5"])
+        var end = findChild(review, "variationLineEndButton")
+        verify(end.enabled)
+        click(end)
+        compare(review.variationMoves, ["e5", "Nf3"])
+        compare(review.currentIndex, 1)
+        compare(review.currentFen(), nf3)
+    }
+
+    // At the game's last position, Line end walks the line saved there to
+    // its end.
+    function test_lineEndAtTheLastMoveWalksTheLineSavedThere() {
+        var c5nf3 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        var review = openWithLines("end-last", ["e4"], [startFen, e4], [
+            {ply: 1, fen: e4, nodes: [{parent: null, san: "c5", fen: c5}, {parent: 0, san: "Nf3", fen: c5nf3}]}])
+        review.goLast()
+        review.beginExploration()
+        var end = findChild(review, "variationLineEndButton")
+        verify(end.enabled)
+        click(end)
+        compare(review.variationMoves, ["c5", "Nf3"])
+        compare(review.currentFen(), c5nf3)
+    }
+
+    // Flip board in the options turns the board over and back, and closes
+    // the options.
+    function test_reviewOptionsFlipTheBoard() {
+        var review = openReview({game_id: "flip", opponent_name: "Owl", your_color: "white"},
+                                {moves: ["e4"], fens: [startFen, e4]})
+        verify(!review.manualFlip)
+        for (var round = 0; round < 2; ++round) {
+            review.showReviewOptions = true
+            findChild(review, "flipBoardButton").clicked()
+            compare(review.manualFlip, round === 0)
+            verify(!review.showReviewOptions)
+        }
+    }
+
     function test_variationNotationNumbersFromTheRootPosition() {
         compare(VariationTree.notation(["O-O", "c3", "d6"], "r1bqk2r/8/8/8/8/8/8/R3K2R b kq - 1 7"),
                 "7… O-O 8. c3 d6")

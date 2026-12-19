@@ -13,6 +13,14 @@ Usage:  scripts/mutation-sweep.py TARGET TEST [TEST ...]
         JOBS=4 (parallel copies)  WORK=dir (default under ${TMPDIR:-/tmp})
         MEMORY_MB=3072 (address space per test run)
         TIMEOUT_S=180 (per test file; tst_app_message_routing.qml needs 600)
+        LINES=120-180,300 (only change these lines: a slice of a large screen)
+        PROGRESS=file (one line per judged change as it finishes; a rerun
+        with the same file skips what it already holds, so a stopped sweep
+        carries on where it was)
+        BASELINE=0 (skip the run of the unchanged file, when these tests were
+        just seen to pass, as when a driver sweeps one function at a time)
+        FAILFAST=1 (stop a changed copy's test file at its first failure or
+        script error: the same verdicts, sooner, for a long test file)
 
 Example:
   scripts/mutation-sweep.py frontend/ui/HistoryFormat.qml \\
@@ -33,6 +41,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
 
@@ -41,6 +50,7 @@ QMLTESTRUNNER = os.environ.get("QMLTESTRUNNER", "/usr/lib/qt6/bin/qmltestrunner"
 JOBS = int(os.environ.get("JOBS", "4"))
 MEMORY_BYTES = int(os.environ.get("MEMORY_MB", "3072")) * 1024 * 1024
 TIMEOUT_SECONDS = int(os.environ.get("TIMEOUT_S", "180"))
+FAILFAST = os.environ.get("FAILFAST", "0") == "1"
 # The same messages scripts/qml-tests.sh fails a run on.
 SCRIPT_PROBLEM = re.compile(r"ReferenceError|TypeError|SyntaxError|RangeError|[Bb]inding loop|"
                             r"Unable to assign|Cannot assign|is not a function|Cannot read propert")
@@ -106,13 +116,61 @@ def mutants(lines):
     return found
 
 
+def line_filter(spec):
+    """The line numbers LINES names ("120-180,300"), or None for every line."""
+    if not spec.strip():
+        return None
+    wanted = set()
+    for part in spec.split(","):
+        first, _, last = part.strip().partition("-")
+        wanted.update(range(int(first), int(last or first) + 1))
+    return wanted
+
+
 def limit_memory():
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
+
+
+def first_failure(command, copy, env):
+    """Runs one test file until its first failure or script error. Returns
+    "timeout", "fails", "script" or None (it passed)."""
+    proc = subprocess.Popen(command, cwd=copy, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace", preexec_fn=limit_memory)
+    timer = threading.Timer(TIMEOUT_SECONDS, proc.kill)
+    timer.start()
+    verdict, passed_none = None, False
+    try:
+        for line in proc.stdout:
+            if line.startswith("FAIL!"):
+                verdict = "fails"
+            elif SCRIPT_PROBLEM.search(line):
+                verdict = "script"
+            elif line.startswith("Totals: 0 passed"):
+                passed_none = True
+            if verdict:
+                proc.kill()
+                break
+        proc.stdout.close()
+        proc.wait()
+    finally:
+        expired = not timer.is_alive()
+        timer.cancel()
+    if verdict:
+        return verdict
+    if expired:
+        return "timeout"
+    return "fails" if proc.returncode != 0 or passed_none else None
 
 
 def run_tests(copy, tests, env, problems=None):
     for spec in tests:
         path, _, functions = spec.partition("@")
+        if FAILFAST and problems is None:
+            verdict = first_failure([QMLTESTRUNNER, "-input", path, "-import", "frontend/ui",
+                                     "-import", "frontend/tests/imports"] + functions.split(), copy, env)
+            if verdict:
+                return False
+            continue
         try:
             result = subprocess.run([QMLTESTRUNNER, "-input", path, "-import", "frontend/ui",
                                      "-import", "frontend/tests/imports"] + functions.split(),
@@ -139,6 +197,11 @@ def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     target, tests = sys.argv[1], sys.argv[2:]
+    # A misspelt test file fails every changed copy, which would read as all
+    # caught; with BASELINE=0 nothing else would say so.
+    missing = [spec.partition("@")[0] for spec in tests if not os.path.isfile(os.path.join(REPO, spec.partition("@")[0]))]
+    if missing:
+        sys.exit("no such test file: " + ", ".join(missing))
     source = open(os.path.join(REPO, target)).read()
     lines = source.split("\n")
     env = dict(os.environ, QT_QPA_PLATFORM=os.environ.get("QT_QPA_PLATFORM", "offscreen"),
@@ -154,17 +217,33 @@ def main():
                 shutil.copytree(os.path.join(REPO, "frontend", part), os.path.join(copy, "frontend", part))
             copies.append(copy)
         problems = []
-        if not run_tests(copies[0], tests, env, problems):
+        if os.environ.get("BASELINE", "1") != "0" and not run_tests(copies[0], tests, env, problems):
             sys.exit("the unchanged file fails its tests: " + "; ".join(problems))
         candidates = mutants(lines)
+        wanted = line_filter(os.environ.get("LINES", ""))
+        if wanted is not None:
+            candidates = [c for c in candidates if c[0] in wanted]
         names = " ".join(os.path.basename(t.split("@")[0]) + (" (some)" if "@" in t else "") for t in tests)
         print(f"{target}: {len(candidates)} changes against {names}", flush=True)
+        progress_path = os.environ.get("PROGRESS", "")
+        done = {}
+        if progress_path and os.path.exists(progress_path):
+            with open(progress_path) as handle:
+                for record in handle:
+                    verdict, _, rest = record.rstrip("\n").partition("\t")
+                    number, _, after = rest.partition("\t")
+                    if verdict in ("caught", "unnoticed") and number.isdigit():
+                        done[(int(number), after)] = verdict == "caught"
+        progress = open(progress_path, "a") if progress_path else None
+        progress_lock = threading.Lock()
         free = Queue()
         for copy in copies:
             free.put(copy)
 
         def judge(candidate):
             number, before, after, changed = candidate
+            if (number, after) in done:
+                return number, before, after, done[(number, after)]
             copy = free.get()
             try:
                 path = os.path.join(copy, target)
@@ -175,6 +254,10 @@ def main():
                 caught = not run_tests(copy, tests, env)
                 with open(path, "w") as handle:
                     handle.write(source)
+                if progress:
+                    with progress_lock:
+                        progress.write(f"{'caught' if caught else 'unnoticed'}\t{number}\t{after}\n")
+                        progress.flush()
                 return number, before, after, caught
             finally:
                 free.put(copy)

@@ -6818,6 +6818,39 @@ TestCase {
         }
     }
 
+    function test_aReplayErrorOffersTheDraftsPgnOnlyWhileRecoveringIt_data() {
+        return [{tag: "recovering a saved line", recovering: true}, {tag: "opened from History", recovering: false}]
+    }
+
+    // Lichess's export of a From Position game without its starting position
+    // cannot be replayed. Recovering a saved line, History offers that
+    // game's PGN beside the error, as the game is not on the list; opened
+    // from a card, the card offers it, so History adds no button.
+    function test_aReplayErrorOffersTheDraftsPgnOnlyWhileRecoveringIt(data) {
+        var gameId = "setup001"
+        var history = screen.item
+        endpoint.reply({type: "GameHistory", request_id: history.pendingHistoryRequest, games: []})
+        if (data.recovering) {
+            var fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+            app.rememberVariationDraft("line", {gameId: gameId, revision: 1, requestId: null,
+                game: {game_id: gameId, variant: "fromPosition"},
+                variations: {positions: [{ply: 0, fen: startFen, nodes: [{parent: null, san: "e4", fen: fen}]}]},
+                error: ""})
+            findChild(app, "variationRecoveryButton").clicked()
+        } else {
+            history.selectGameForReview({game_id: gameId, opponent_name: "Opponent", variant: "fromPosition"})
+        }
+        var request = gameMoveRequests().slice(-1)[0]
+        compare(request.game_id, gameId)
+        compare(request.requires_initial_fen, true)
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: gameId, moves: [],
+                        fens: [startFen], initial_fen_inferred: true, variation_storage: true})
+        compare(screen.item, history)
+        verify(history.errorMessage.indexOf("starting position") >= 0, history.errorMessage)
+        compare(history.draftPgnGameId, data.recovering ? gameId : "")
+        compare(findChild(history, "historyDraftExportPgn").visible, data.recovering)
+    }
+
     function test_draftRecoveryRechecksStaleHistoryAndKeepsExactFallback_data() {
         return [{tag: "verified standard", outcome: "standard"}, {tag: "missing variant", outcome: "inferred"},
                 {tag: "missing custom setup", outcome: "setup"}, {tag: "unsupported offscreen", outcome: "unsupported"}]
@@ -10416,6 +10449,25 @@ TestCase {
         verify(!SeekMemory.hasPostingSeek())
     }
 
+    function test_aReplayedSeekPostingNeedsAPositiveWholeId_data() {
+        return [{tag: "id 1", id: 1, kept: true}, {tag: "id 0", id: 0, kept: false},
+                {tag: "negative id", id: -1, kept: false}, {tag: "id as text", id: "7", kept: false},
+                {tag: "no id", kept: false}]
+    }
+
+    // A post the backend replays after a reload carries the old app's id;
+    // only a real one (counted from 1) holds New game back and moves the new
+    // app's ids past it.
+    function test_aReplayedSeekPostingNeedsAPositiveWholeId(data) {
+        var before = app.requestSequence
+        var message = {type: "CorrespondenceSeekPosting", days: 5}
+        if (data.id !== undefined) message.request_id = data.id
+        endpoint.reply(message)
+        compare(SeekMemory.hasPostingSeek(), data.kept)
+        compare(app.requestSequence, before)
+        if (data.kept) compare(SeekMemory.takePostingSeek(1), {requestId: 1, days: 5})
+    }
+
     // Heard before sign-in, which clears what New game remembers, the post
     // is recorded once signed in; a sign-out before it forgets it.
     function test_aSeekPostingHeardBeforeSignInIsKeptForIt() {
@@ -11405,6 +11457,51 @@ TestCase {
         spacing.stop()
         spacing.triggered()
         compare(gamesOnlyReads().length, before + 2, "the last move in the minute is read when it ends")
+    }
+
+    // A correspondence move rereads the games list at most once a minute;
+    // a read the old account queued does not run for the next account.
+    function test_aQueuedGamesReadStaysWithItsAccount() {
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var nf3 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        function openBoard() {
+            app.openGame("corrA")
+            endpoint.reply(correspondenceState("corrA", {}))
+            return screen.item
+        }
+        function move(board, from, to, positions, history) {
+            board.onBoardGesture(from, to)
+            if (board.pendingMoveConfirmation) board.confirmPendingMove()
+            var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+            compare(request.type, "MakeMove")
+            endpoint.reply(correspondenceState("corrA", {
+                fen: positions[positions.length - 1], turn: "black", legal_moves: [], last_move: [from, to],
+                position_history: positions, move_history: history, resolved_move_request_id: request.request_id}))
+            endpoint.reply({type: "MoveSubmitted", game_id: "corrA", request_id: request.request_id})
+        }
+        var spacing = findChild(app, "accountRereadSpacing")
+        var board = openBoard()
+        var before = gamesOnlyReads().length
+        move(board, "e2", "e4", [startFen, e4], ["e4"])
+        compare(gamesOnlyReads().length, before + 1)
+        endpoint.reply(correspondenceState("corrA", {fen: e5, last_move: ["e7", "e5"],
+            legal_moves: [{from: "g1", to: "f3", promotion: null, san: "Nf3"}],
+            position_history: [startFen, e4, e5], move_history: ["e4", "e5"]}))
+        move(board, "g1", "f3", [startFen, e4, e5, nf3], ["e4", "e5", "Nf3"])
+        compare(gamesOnlyReads().length, before + 1, "the second move's read waits for the minute")
+        verify(spacing.running)
+
+        endpoint.reply({type: "TokenVerified", username: "other"})
+        verify(!spacing.running)
+        board = openBoard()
+        before = gamesOnlyReads().length
+        move(board, "e2", "e4", [startFen, e4], ["e4"])
+        compare(gamesOnlyReads().length, before + 1, "the new account's move reads the list")
+        verify(spacing.running)
+        spacing.stop()
+        spacing.triggered()
+        compare(gamesOnlyReads().length, before + 1, "nothing of the new account's was queued")
     }
 
     function test_aReconnectReadsTheRatingsAMissedFinishChanged_data() {
@@ -12611,6 +12708,71 @@ TestCase {
         compare(settings.saveError, "")
     }
 
+    // Every switch on Settings changes its own setting, saves the whole set
+    // with only that field changed, and shows the change when Settings opens
+    // again.
+    function test_eachSettingsSwitchSavesItsOwnSetting_data() {
+        return [
+            {tag: "minimal highlights", control: "minimalHighlightsSetting", property: "minimalHighlights", field: "minimal_highlights"},
+            {tag: "coordinates", control: "coordinatesSetting", property: "showCoordinates", field: "show_coordinates"},
+            {tag: "captured pieces", control: "capturedPiecesSetting", property: "showCapturedPieces", field: "show_captured_pieces"},
+            {tag: "last move", control: "lastMoveSetting", property: "highlightLastMove", field: "highlight_last_move"},
+            {tag: "premoves", control: "premovesSetting", property: "premovesEnabled", field: "premoves_enabled"},
+            {tag: "live clock", control: "liveClockSetting", property: "liveClockEnabled", field: "live_clock_enabled"},
+            {tag: "confirm resign", control: "confirmResignSetting", property: "confirmResign", field: "confirm_resign"},
+        ]
+    }
+
+    function test_eachSettingsSwitchSavesItsOwnSetting(data) {
+        app.navigateTo("SettingsScreen.qml")
+        var toggle = findChild(screen.item, data.control)
+        verify(toggle)
+        var before = app[data.property]
+        compare(toggle.value, before)
+        var sent = endpoint.sentMessages.length
+        toggle.toggled()
+        compare(app[data.property], !before)
+        compare(toggle.value, !before)
+        compare(endpoint.sentMessages.length, sent + 1)
+        var save = endpoint.sentMessages[sent]
+        compare(save.type, "SaveSettings")
+        var fields = ["minimal_highlights", "show_coordinates", "show_captured_pieces", "highlight_last_move",
+                      "premoves_enabled", "live_clock_enabled", "confirm_resign"]
+        var properties = ["minimalHighlights", "showCoordinates", "showCapturedPieces", "highlightLastMove",
+                          "premovesEnabled", "liveClockEnabled", "confirmResign"]
+        for (var i = 0; i < fields.length; ++i)
+            compare(save[fields[i]], app[properties[i]], fields[i])
+        compare(save[data.field], !before)
+        // Back the other way.
+        toggle.toggled()
+        compare(app[data.property], before)
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1][data.field], before)
+        toggle.toggled()
+        app.navigateTo("GameHistoryScreen.qml")
+        app.navigateTo("SettingsScreen.qml")
+        compare(findChild(screen.item, data.control).value, !before)
+    }
+
+    // Premoves and resign confirmation from Lichess reach a board whenever
+    // they arrive: before it opens (History holds neither) and while it is
+    // showing.
+    function test_premoveAndResignSettingsReachTheBoardWheneverTheyArrive() {
+        endpoint.reply({type: "SettingsState", premoves_enabled: false, confirm_resign: true})
+        compare(app.premovesEnabled, false)
+        compare(app.confirmResign, true)
+        app.openGame("selected")
+        endpoint.reply(boardState("selected"))
+        var board = screen.item
+        compare(board.premovesEnabled, false)
+        compare(board.confirmResign, true)
+        endpoint.reply({type: "SettingsState", premoves_enabled: true, confirm_resign: false})
+        compare(board.premovesEnabled, true)
+        compare(board.confirmResign, false)
+        endpoint.reply({type: "SettingsState", premoves_enabled: false, confirm_resign: true})
+        compare(board.premovesEnabled, false)
+        compare(board.confirmResign, true)
+    }
+
     function test_settingsRepliesCannotEraseNewerEdits_data() {
         return [{tag: "request IDs", scoped: true}, {tag: "legacy ordered replies", scoped: false}]
     }
@@ -12919,6 +13081,32 @@ TestCase {
         verify(settings.logOutPending)
         // Revocation runs before the reply; Settings stays until then.
         verify(String(screen.source).endsWith("SettingsScreen.qml"))
+    }
+
+    // Back is offered only where the screen names somewhere to go: on
+    // Settings while a sign-out is under way, or on a live board, it does
+    // nothing, even if asked for.
+    function test_backDoesNothingWhereTheScreenOffersNone() {
+        app.navigateTo("SettingsScreen.qml")
+        var settings = screen.item
+        settings.logOutPending = true
+        compare(settings.navigationBackLabel, "")
+        app.navigateBack()
+        compare(screen.item, settings)
+        settings.logOutPending = false
+        compare(settings.navigationBackLabel, "Home")
+        app.navigateBack()
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+
+        app.openGame("live0001")
+        var live = boardState("live0001")
+        live.legal_moves = [{from: "e2", to: "e4", promotion: null, san: "e4"}]
+        live.game_stream_connected = true
+        endpoint.reply(live)
+        var board = screen.item
+        compare(board.navigationBackLabel, "")
+        app.navigateBack()
+        compare(screen.item, board)
     }
 
     function test_signOutReturnsToSignInOnceTheTokenIsRevoked() {
@@ -15149,6 +15337,33 @@ TestCase {
         endpoint.reply(snapshot)
         compare(title.text, "GM")
         verify(profile.text.indexOf("Patron") !== -1)
+    }
+
+    // Lichess's status of the account's own player (whatever the case of
+    // its id) shows on the account's bar, as the opponent's does on theirs,
+    // and a later status that leaves something out clears it.
+    function test_yourOwnStatusShowsOnYourBar() {
+        app.openGame("selected")
+        var snapshot = boardState("selected")
+        snapshot.your_player = {id: "player", name: "Player", rating: 1800}
+        snapshot.opponent_player = {id: "rival", name: "Rival", rating: 1810}
+        endpoint.reply(snapshot)
+        var mine = findChild(screen.item, "bottomPlayerBar")
+        var theirs = findChild(screen.item, "topPlayerBar")
+        compare(mine.presenceText, "")
+        endpoint.reply({type: "PlayerStatuses", game_id: "selected", players: [
+            {id: "Player", online: true, playing: false, streaming: true, patron: true,
+             flair: "symbols.white-heart", title: "FM"},
+            {id: "rival", online: true, playing: true}]})
+        compare(mine.presenceText, "Online")
+        compare(findChild(mine, "playerTitleText").text, "FM")
+        compare(findChild(mine, "playerProfileText").text, "Online · Live · Patron · White heart")
+        compare(theirs.presenceText, "Playing")
+        compare(findChild(theirs, "playerTitleText").text, "")
+        endpoint.reply({type: "PlayerStatuses", game_id: "selected", players: [{id: "player"}]})
+        compare(mine.presenceText, "Offline")
+        compare(findChild(mine, "playerTitleText").text, "")
+        compare(findChild(mine, "playerProfileText").text, "Offline")
     }
 
     function test_tabletPlayerBarKeepsTheRatingVisibleWhenTheNameIsWide() {

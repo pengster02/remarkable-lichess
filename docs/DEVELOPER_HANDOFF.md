@@ -612,8 +612,30 @@ copy, and lists the changes no test noticed. A copy that prints what
 noticed, as it would in the suite; before that, a change whose only effect
 was a handler throwing read as a survivor. Read each survivor before acting:
 many change nothing (a branch no input reaches, a check repeated elsewhere, a
-shortcut that only saves time); the rest are gaps. A sweep of the helper
-scripts and HistoryFormat added tests for:
+shortcut that only saves time); the rest are gaps.
+
+A screen that most of the suite loads (main.qml, BoardScreen,
+GameReviewScreen) is too slow to sweep whole: every change would run every
+test file. It goes in slices instead:
+
+```bash
+scripts/qml-block-coverage.py /tmp/cov frontend/ui/BoardScreen.qml frontend/tests/tst_*.qml
+scripts/sliced-sweep.py /tmp/cov-BoardScreen.json frontend/ui/BoardScreen.qml /tmp/board
+```
+
+The first marks each JavaScript block (functions, branches, loops,
+`onSignal: {` handlers) and runs every test file once, to learn which test
+functions enter which block. The second sweeps each region against only
+those functions, about six changes a slice and two slices per CPU (the
+runs mostly wait on timers), with `FAILFAST=1` stopping each test file at
+its first failure. A stopped sweep started again carries on from
+`/tmp/board.progress`. Regions with changes that no test enters are listed
+in `/tmp/board.unreached`: code that is dead or that no test drives.
+Bindings outside any block are not swept this way; their lines are in
+`/tmp/cov-BoardScreen.unmapped`, for `LINES=` runs of
+`scripts/mutation-sweep.py`.
+
+A sweep of the helper scripts and HistoryFormat added tests for:
 - Explore reusing a move only from the same parent;
 - roots keyed by ply and position;
 - saved lines merged with their parents;

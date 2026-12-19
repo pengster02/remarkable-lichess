@@ -519,6 +519,46 @@ TestCase {
         verify(!findChild(board, "resignDivider").visible)
     }
 
+    // Flip board in the game menu turns the board over (and back), moving
+    // each player's bar with their side, and closes the menu.
+    function test_theGameMenuFlipsTheBoard() {
+        open()
+        compare(board.bottomColor, "white")
+        compare(findChild(findChild(board, "bottomPlayerBar"), "playerNameText").text, "Player")
+        for (var round = 0; round < 2; ++round) {
+            findChild(board, "boardGameActionsButton").clicked()
+            findChild(board, "flipBoardButton").clicked()
+            verify(!board.showGameActions)
+            var flipped = round === 0
+            compare(board.manualFlip, flipped)
+            compare(board.bottomColor, flipped ? "black" : "white")
+            compare(findChild(findChild(board, "bottomPlayerBar"), "playerNameText").text,
+                    flipped ? "Rival" : "Player")
+        }
+    }
+
+    // Drawing the same arrow again rubs it out; arrows sharing only one
+    // end with it stay, and a press or release off the board draws nothing.
+    function test_drawingAnArrowAgainRemovesIt() {
+        open()
+        findChild(board, "boardGameActionsButton").clicked()
+        findChild(board, "annotateBoardButton").clicked()
+        verify(board.annotationMode)
+        verify(!board.showGameActions)
+        board.toggleAnnotation("e2", "e4")
+        board.toggleAnnotation("e2", "e3")
+        board.toggleAnnotation("d2", "e4")
+        board.toggleAnnotation("g1", "g1")
+        compare(board.boardAnnotations.length, 4)
+        board.toggleAnnotation("e2", "e4")
+        compare(board.boardAnnotations, [{from: "e2", to: "e3"}, {from: "d2", to: "e4"}, {from: "g1", to: "g1"}])
+        board.toggleAnnotation("g1", "g1")
+        compare(board.boardAnnotations, [{from: "e2", to: "e3"}, {from: "d2", to: "e4"}])
+        board.toggleAnnotation("", "e4")
+        board.toggleAnnotation("e2", "")
+        compare(board.boardAnnotations.length, 2)
+    }
+
     // Arming Resign adds "Keep playing" under it. The card is pinned to the
     // top, so it grows downward: the rows above keep their place instead of
     // all moving up by half a row, which repaints the whole card on e-ink.

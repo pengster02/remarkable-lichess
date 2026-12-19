@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Which test functions reach each line of a UI file, block by block.
+
+Usage:  scripts/qml-block-coverage.py OUT TARGET[,TARGET...] TEST [TEST ...]
+        WORKERS=4 (test files run at once)  KEEP=1 (keep the scratch copy)
+        QMLTESTRUNNER=path (default /usr/lib/qt6/bin/qmltestrunner)
+
+Copies frontend/ to a scratch directory and, in each TARGET, marks every
+JavaScript block that opens at the end of a line (function bodies,
+if/else/for/while/do/try/catch/finally, arrow and anonymous function
+bodies, `onSignal: {` handlers) with a call that logs the block the first
+time each test function enters it. Every TEST file then runs once there.
+Each line of a TARGET is credited to the innermost marked block around it;
+an opener's own line goes to the block around it, since its condition runs
+there. Consecutive lines reached by the same test functions form a region.
+
+Writes OUT-<target name>.json:
+  {"file_seconds": {"frontend/tests/tst_x.qml": 12.5, ...},
+   "regions": {"L<first>": {"range": [first, last],
+                            "tests": ["frontend/tests/tst_x.qml@Case::test_y", ...]}}}
+A test path followed by "@*" means the file's initTestCase or
+cleanupTestCase reached the block, so the whole file counts.
+Regions with no tests are code no test reaches. Lines in no marked block
+(property bindings, one-line handlers, declarations) are listed in
+OUT-<target name>.unmapped.
+
+scripts/sliced-sweep.py takes the JSON and runs scripts/mutation-sweep.py
+on each region against only the tests that reach it.
+Exits non-zero, after writing everything, if any test failed or a file
+printed no totals: the marked copy must pass as the real one does before a
+sweep may skip its unchanged-file run.
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+RUNNER = os.environ.get("QMLTESTRUNNER", "/usr/lib/qt6/bin/qmltestrunner")
+
+OPENER = re.compile(
+    r"(^\s*(\}\s*)?(if|else\s+if|for|while)\s*\(.*\)\s*\{$)"
+    r"|(^\s*(\}\s*)?(else|try|finally|do)\s*\{$)"
+    r"|(^\s*(\}\s*)?catch\s*\([^)]*\)\s*\{$)"
+    r"|(\bfunction\s*\w*\s*\([^)]*\)\s*\{$)"
+    r"|(=>\s*\{$)"
+    r"|(^\s*on[A-Z]\w*\s*:\s*\{$)")
+MARKER = re.compile(r"^QDEBUG : qmltestrunner::(\w+)::(\w+)\(([^)]*)\) qml: COV:L(\d+)")
+
+
+def code_only(line):
+    """The line without string contents and // comments."""
+    out, quote, i = [], None, 0
+    while i < len(line):
+        c = line[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+                out.append(c)
+        elif c in "\"'`":
+            quote = c
+            out.append(c)
+        elif line.startswith("//", i):
+            break
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def block_map(lines):
+    """The openers to mark, and for each line the innermost marked block's opener."""
+    openers, owner, stack = set(), {}, []
+    for i, raw in enumerate(lines, start=1):
+        code = code_only(raw).rstrip()
+        marked = bool(OPENER.search(code)) and code.endswith("{")
+        if marked:
+            openers.add(i)
+        snapshot = None
+        pushes = code.count("{")
+        for c in code:
+            if c == "}":
+                if stack:
+                    stack.pop()
+            elif c == "{":
+                if snapshot is None:
+                    snapshot = [s for s in stack if s]
+                pushes -= 1
+                # Only the line's last brace opens the marked block.
+                stack.append(i if (marked and pushes == 0) else 0)
+        if snapshot is None:
+            snapshot = [s for s in stack if s]
+        owner[i] = snapshot[-1] if snapshot else None
+    return openers, owner
+
+
+def reset_each_test(path):
+    """Starts every test function of each TestCase in `path` with a fresh record."""
+    lines = open(path).read().split("\n")
+    out, i = [], 0
+    while i < len(lines):
+        out.append(lines[i])
+        m = re.match(r"^(\s*)TestCase\s*\{\s*$", lines[i])
+        if m:
+            indent = m.group(1)
+            end = next((j for j in range(i + 1, len(lines)) if lines[j].startswith(indent + "}")
+                        and not lines[j].startswith(indent + " ")), len(lines))
+            body = next((lines[j][:len(lines[j]) - len(lines[j].lstrip())] for j in range(i + 1, end)
+                         if lines[j].strip()), indent + "    ")
+            init = next((j for j in range(i + 1, end)
+                         if re.match(r"^" + re.escape(body) + r"function init\(\)\s*\{\s*$", lines[j])), None)
+            if init is None:
+                out.append(body + "function init() { Cov.reset() }")
+            else:
+                lines[init] = lines[init] + " Cov.reset();"
+        i += 1
+    open(path, "w").write('import "../ui/Cov.js" as Cov\n' + "\n".join(out))
+
+
+def main():
+    if len(sys.argv) < 4:
+        sys.exit(__doc__)
+    out_prefix, targets, tests = sys.argv[1], sys.argv[2].split(","), sys.argv[3:]
+    missing = [path for path in targets + tests if not os.path.exists(os.path.join(REPO, path))]
+    if missing:
+        sys.exit("no such file: " + ", ".join(missing))
+    work = tempfile.mkdtemp(prefix="blockcov-", dir=os.environ.get("TMPDIR", "/tmp"))
+    problems = []
+    try:
+        for part in ("ui", "assets", "tests"):
+            shutil.copytree(os.path.join(REPO, "frontend", part), os.path.join(work, "frontend", part))
+        with open(os.path.join(work, "frontend/ui/Cov.js"), "w") as f:
+            f.write('.pragma library\nvar seen = ({})\n'
+                    'function reset() { seen = ({}) }\n'
+                    'function hit(n) { if (seen[n]) return; seen[n] = true; console.log("COV:L" + n) }\n')
+        maps = []
+        for index, target in enumerate(targets):
+            path = os.path.join(work, target)
+            lines = open(path).read().split("\n")
+            openers, owner = block_map(lines)
+            marked = list(lines)
+            for i in openers:
+                marked[i - 1] = lines[i - 1] + f" Cov.hit({index * 100000 + i});"
+            rel = os.path.relpath(os.path.join(work, "frontend/ui/Cov.js"), os.path.dirname(path))
+            open(path, "w").write(f'import "{rel}" as Cov\n' + "\n".join(marked))
+            maps.append((target, lines, owner))
+        for name in os.listdir(os.path.join(work, "frontend/tests")):
+            if name.endswith(".qml"):
+                reset_each_test(os.path.join(work, "frontend/tests", name))
+
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", LANG="C.UTF-8")
+
+        def run(test):
+            started = time.monotonic()
+            proc = subprocess.Popen([RUNNER, "-maxwarnings", "0", "-input", test, "-import", "frontend/ui",
+                                     "-import", "frontend/tests/imports"], cwd=work, env=env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                    errors="replace")
+            found, totals = {}, None
+            for line in proc.stdout:
+                m = MARKER.match(line)
+                if m:
+                    case, function = m.group(1), m.group(2)
+                    key = (f"{test}@*" if function in ("initTestCase", "cleanupTestCase")
+                           else f"{test}@{case}::{function}")
+                    found.setdefault(int(m.group(4)), set()).add(key)
+                elif line.startswith("Totals"):
+                    totals = line.strip()
+            proc.wait()
+            print(test, totals or "no totals", file=sys.stderr, flush=True)
+            if not totals or not re.search(r"\b0 failed", totals):
+                problems.append(f"{test}: {totals or 'no totals'}")
+            return found, round(time.monotonic() - started, 1)
+
+        hits, seconds = {}, {}
+        with ThreadPoolExecutor(int(os.environ.get("WORKERS", "4"))) as pool:
+            for test, (found, took) in zip(tests, pool.map(run, tests)):
+                seconds[test] = took
+                for n, keys in found.items():
+                    hits.setdefault(n, set()).update(keys)
+        for index, (target, lines, owner) in enumerate(maps):
+            regions, unmapped, current = {}, [], None
+            for i in range(1, len(lines) + 1):
+                block = owner[i]
+                if block is None:
+                    unmapped.append(i)
+                    current = None
+                    continue
+                reached = sorted(hits.get(index * 100000 + block, ()))
+                if current and current["tests"] == reached and current["range"][1] == i - 1:
+                    current["range"][1] = i
+                else:
+                    current = {"range": [i, i], "tests": reached}
+                    regions[f"L{i}"] = current
+            name = os.path.splitext(os.path.basename(target))[0]
+            with open(f"{out_prefix}-{name}.json", "w") as f:
+                json.dump({"file_seconds": seconds, "regions": regions}, f, indent=1)
+            with open(f"{out_prefix}-{name}.unmapped", "w") as f:
+                f.write(" ".join(map(str, unmapped)) + "\n")
+            unreached = sum(1 for region in regions.values() if not region["tests"])
+            print(f"{target}: {len(regions)} regions, {unreached} reached by no test, "
+                  f"{len(unmapped)} lines outside any block", file=sys.stderr)
+    finally:
+        if os.environ.get("KEEP"):
+            print("kept", work, file=sys.stderr)
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+    if problems:
+        sys.exit("tests did not all pass on the marked copy:\n  " + "\n  ".join(problems))
+
+
+if __name__ == "__main__":
+    main()

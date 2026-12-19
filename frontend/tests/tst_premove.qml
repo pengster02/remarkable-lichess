@@ -195,6 +195,35 @@ TestCase {
         compare(board.pendingPremove.to, "f3")
     }
 
+    // The game menu offers Cancel premove only while one is queued; it
+    // takes the premove back and closes the menu.
+    function test_theGameMenuCancelsAQueuedPremove() {
+        function cancelButton() {
+            function find(item) {
+                if (item.text === "Cancel premove" && typeof item.clicked === "function") return item
+                for (var i = 0; i < item.children.length; ++i) {
+                    var found = find(item.children[i])
+                    if (found) return found
+                }
+                return null
+            }
+            return find(findChild(board, "gameActionsLoader").item)
+        }
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        findChild(board, "boardGameActionsButton").clicked()
+        verify(!cancelButton().visible, "no premove, nothing to cancel")
+        board.showGameActions = false
+        board.onBoardGesture("g1", "f3")
+        compare(board.pendingPremove.to, "f3")
+        findChild(board, "boardGameActionsButton").clicked()
+        var cancel = cancelButton()
+        verify(cancel.visible)
+        cancel.clicked()
+        compare(board.pendingPremove, null)
+        verify(!board.showGameActions)
+    }
+
     function test_pawnOnlyPromotesFromTheSeventhRank() {
         endpoint.reply(state(["7k/8/8/8/8/8/P7/4K3 b - - 0 1"], [], "black"))
         board.premovesEnabled = true
