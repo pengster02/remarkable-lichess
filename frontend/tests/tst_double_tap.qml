@@ -344,6 +344,25 @@ TestCase {
         guard.release(p.x + 20, p.y, 1702)
     }
 
+    // A render loop that only says it rendered (afterRendering, which Qt's
+    // own scene-graph rendering sends whatever the loop) still reports its
+    // frames, as one that only says it swapped does.
+    function test_eitherFrameSignalReportsAFrame_data() {
+        return [{tag: "rendered", signal: "afterRendering"}, {tag: "swapped", signal: "frameSwapped"}]
+    }
+
+    function test_eitherFrameSignalReportsAFrame(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        guard.framesReported = false
+        compare(guard.tapShownAt, 0)
+        app.Window.window[data.signal]()
+        verify(guard.framesReported)
+        verify(guard.tapShownAt > 0)
+    }
+
     function test_aDragLeavesNoTapBehind() {
         openBoardActions()
         guard.interval = 5000

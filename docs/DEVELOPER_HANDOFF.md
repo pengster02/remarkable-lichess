@@ -1517,6 +1517,16 @@ The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3456),
 and the monkey's seeds 9421 to 9424 ran about 1,470 steps each with no
 failure.
 
+Then the frame signal. libqsgepaper's symbol list (libremarkable's
+reference material) shows its own `EPRenderLoop`, a `QSGRenderLoop`, and
+no `frameSwapped`; Qt's source shows `frameSwapped` is sent only by
+loops that call `fireFrameSwapped`, while `afterRendering` comes from the
+window's own `renderSceneGraph`, which every loop calls to draw. So the
+guard takes either signal as a frame, and the tablet is likelier to get
+the longer window. A new test sends each signal alone; the
+`afterRendering` row fails on the guard before it. The full suite
+passed on Qt 6.4.2 and 6.12.1 (3458).
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
@@ -2278,9 +2288,12 @@ Minimum emulator smoke test:
   (a screen it opened built and all), so the release's own time is taken
   as the press's wall time plus the hold by the events' times. This needs
   event times that run with the wall clock: a mouse (QtTest's made-up
-  times) and a window that has never reported a frame (the tablet's e-ink
-  scene graph is not Qt's own, and nothing here shows it emits
-  `frameSwapped`) keep the plain double-tap time.
+  times) and a window that has never reported a frame keep the plain
+  double-tap time. A frame is `afterRendering` or `frameSwapped`:
+  Qt's `QQuickWindowPrivate::renderSceneGraph` emits `afterRendering`
+  whatever the render loop, while `frameSwapped` comes only from loops
+  that call `fireFrameSwapped`, and the tablet's (libqsgepaper's
+  `EPRenderLoop`, by its symbol list) is its own.
 - Confirmation and promotion prompts name the move in SAN from
   `LegalMove.san`, and fall back to squares ("g1–f3") when a snapshot omits it.
 - `BoardScreen.requestGameAction` assigns a request ID. The backend runs one

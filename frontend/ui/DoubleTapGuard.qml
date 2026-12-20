@@ -37,7 +37,10 @@ import "SwipeGesture.js" as SwipeGesture
 // click 501 ms after the last whatever the clock says, and the tablet has
 // no mouse). So does a window that has never reported a drawn frame: the
 // tablet's e-ink scene graph is not Qt's own, and without frames every
-// wait would look like a slow answer.
+// wait would look like a slow answer. A frame is either signal: Qt's own
+// scene-graph rendering emits afterRendering whatever the render loop,
+// while frameSwapped comes only from loops that send it, and the tablet's
+// (libqsgepaper's EPRenderLoop) is its own.
 //
 // It takes no space and no press of its own: its handlers reach the whole
 // window through their margin, the watcher only watches,
@@ -159,13 +162,16 @@ Item {
     }
 
     // The first frame after a tap holds whatever the tap changed.
+    function frameDrawn() {
+        doubleTapGuard.framesReported = true
+        if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0)
+            doubleTapGuard.tapShownAt = Date.now()
+    }
+
     Connections {
         target: doubleTapGuard.Window.window
-        function onFrameSwapped() {
-            doubleTapGuard.framesReported = true
-            if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0)
-                doubleTapGuard.tapShownAt = Date.now()
-        }
+        function onAfterRendering() { doubleTapGuard.frameDrawn() }
+        function onFrameSwapped() { doubleTapGuard.frameDrawn() }
     }
 
     // Takes the press it was enabled for, so nothing under it has it.
