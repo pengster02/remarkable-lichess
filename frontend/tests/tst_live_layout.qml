@@ -487,6 +487,34 @@ TestCase {
         compare([rectIn(a8, board), rectIn(h1, board), top.height], before)
     }
 
+    // Paired tools split their row edge to edge: together they are as wide
+    // as Refresh screen alone, so a tap anywhere across the row hits one.
+    function test_pairedToolsSplitTheirRow() {
+        open({game_stream_connected: true})
+        board.showGameActions = true
+        verify(waitForRendering(findChild(board, "gameActionsLoader").item))
+        function checkPair(leftName, rightName) {
+            var full = rectIn(findChild(board, "resignAction"), board)
+            var left = rectIn(findChild(board, leftName), board)
+            var right = rectIn(findChild(board, rightName), board)
+            compare(left.y, right.y, leftName)
+            fuzzyCompare(left.x, full.x, 0.5)
+            fuzzyCompare(right.x + right.w, full.x + full.w, 0.5)
+            fuzzyCompare(left.w, right.w, 0.5)
+            fuzzyCompare(right.x - (left.x + left.w), theme.spacingXs, 0.5)
+        }
+        compare(findChild(board, "refreshScreenButton").width, findChild(board, "resignAction").width)
+        checkPair("flipBoardButton", "annotateBoardButton")
+
+        findChild(board, "annotateBoardButton").clicked()
+        board.toggleAnnotation("f3", "e5")
+        board.showGameActions = true
+        verify(waitForRendering(findChild(board, "gameActionsLoader").item))
+        verify(findChild(board, "clearDrawingsButton").visible)
+        checkPair("flipBoardButton", "annotateBoardButton")
+        checkPair("clearDrawingsButton", "refreshScreenButton")
+    }
+
     // Actions copy is sentence case and verb first; drawing on the board is a
     // mode named by what you do; Resign sits apart from the benign tools.
     function test_actionsSpeakInVerbsAndSetResignApart() {

@@ -8509,6 +8509,32 @@ TestCase {
         verify(board.gameOver)
     }
 
+    // The clock counts the time passed, not its own ticks: ticks with no
+    // time passed leave it where it was.
+    function test_theClockCountsTimeNotTicks() {
+        var wall = 1800000000000
+        SteadyClock.reset(function() { return wall })
+        app.openGame("ticks")
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        endpoint.reply(Object.assign(boardState("ticks"), {
+            fen: e5, position_history: [startFen, e4, e5], move_history: ["e4", "e5"],
+            initial_clock_ms: 600000, main_clock_paused: false
+        }))
+        var board = screen.item
+        var clock = findChild(findChild(board, "bottomPlayerBar"), "playerClockText")
+        board.clockPulse += 1
+        compare(board.displayClockFor("white"), 600000)
+        var shown = clock.text
+        for (var i = 0; i < 1500; i++) board.clockPulse += 1
+        compare(board.displayClockFor("white"), 600000)
+        compare(clock.text, shown)
+        wall += 2000
+        board.clockPulse += 1
+        compare(board.displayClockFor("white"), 598000)
+        verify(clock.text !== shown)
+    }
+
     function test_correspondenceDeadlineTicksThroughZeroWithoutEndingTheGame() {
         app.openGame("corresp1")
         var snapshot = boardState("corresp1")
