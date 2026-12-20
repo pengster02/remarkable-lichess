@@ -2330,10 +2330,19 @@ Rectangle {
             // (navigationTitle), so this line does not repeat it.
             statusAccessory: Item {
                 objectName: "statusDetail"
+                // The band is blank while the result card is up, as the
+                // status is (topStatusText): the card says it all.
+                visible: !gameOverLoader.active
                 width: parent ? parent.width : 0
                 height: parent ? parent.height : 0
-                implicitWidth: finalPositionNoticeText.text.length > 0
-                    ? finalPositionNoticeText.implicitWidth : chatLineText.implicitWidth
+                // Both widths are read every time. Read only once the notice
+                // had text, its implicitWidth stayed 0 (Qt 6.4 and 6.12), the
+                // slot gave it no room and the notice never drew.
+                implicitWidth: {
+                    var notice = finalPositionNoticeText.implicitWidth
+                    var chat = chatLineText.implicitWidth
+                    return finalPositionNoticeText.text.length > 0 ? notice : chat
+                }
 
                 Text {
                     id: finalPositionNoticeText

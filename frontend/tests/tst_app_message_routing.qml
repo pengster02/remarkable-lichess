@@ -14650,6 +14650,102 @@ TestCase {
         compare(screen.item.game.opponent_analysis, {accuracy: 64, blunders: 1})
     }
 
+    // A reply that fills in a row of the open move list leaves the row count
+    // as it was, and the list is asked to remove nothing: Qt warns of an
+    // empty range.
+    function test_aReplyFillingARowOfTheOpenMoveListRemovesNothing() {
+        failOnWarning(/ListModel/)
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        app.openGame("rows0001")
+        endpoint.reply(Object.assign(boardState("rows0001"), {fen: afterE4, turn: "black",
+            position_history: [startFen, afterE4], move_history: ["e4"]}))
+        var board = screen.item
+        var loader = findChild(board, "moveHistoryLoader")
+        board.showMoves = true
+        tryVerify(function() { return loader.item !== null })
+        endpoint.reply(Object.assign(boardState("rows0001"), {fen: afterE5,
+            position_history: [startFen, afterE4, afterE5], move_history: ["e4", "e5"]}))
+        compare(board.moveHistory, ["e4", "e5"])
+    }
+
+    // A board waiting for its first snapshot offers no Next game, whatever
+    // games await you: Next game's guard arms from when the button first
+    // shows, however long the board took to come, so a tap aimed at Moves
+    // as it shows opens nothing.
+    function test_nextGameIsGuardedFromWhenItFirstShows() {
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply({type: "HomeState", request_id: latestHomeRequest(), ongoing_games: [
+            {game_id: "corrA", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 172800},
+            {game_id: "corrC", is_my_turn: true, speed: "correspondence", correspondence_seconds_left: 86400}]})
+        findChild(screen.item, "homeResumeButton").clicked()
+        var board = screen.item
+        board.decisionArmDelay = 50
+        verify(board.awaitingBoard && !board.nextGameOffered)
+        wait(150)
+        endpoint.reply(correspondenceState("corrA"))
+        var next = findChild(board, "boardNextGameButton")
+        verify(next.visible)
+        compare(next.text, "Next game (1)")
+        verify(!findChild(board, "nextGameTapGuard").armed)
+    }
+
+    // A board being opened has no finish to speak of, so its status line
+    // says nothing of a final position. Once a finish comes without one,
+    // the result card says so, and once the card is put away the status
+    // line's notice takes room and draws: read only once it had text, its
+    // width stayed 0 and it never showed.
+    function test_anUnavailableFinishSaysSoOnTheStatusLine() {
+        app.openGame("second1")
+        var board = screen.item
+        var notice = findChild(board, "finalPositionNoticeText")
+        verify(board.awaitingBoard && !board.finalPositionUnavailable)
+        compare(notice.text, "")
+        endpoint.reply(boardState("second1"))
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "second1", your_color: "white",
+                        outcome: {result: "black", reason: "Checkmate"}})
+        verify(board.gameOver && board.finalPositionUnavailable)
+        // The result card says so, and the band under the opponent's card
+        // stays blank while the card is up.
+        verify(findChild(board, "gameOverFinalPositionNotice").visible)
+        var detail = findChild(board, "statusDetail")
+        verify(!detail.visible)
+        findChild(board, "viewFinalBoardButton").clicked()
+        verify(waitForRendering(board))
+        compare(notice.text, "Final position unavailable · showing last loaded position")
+        verify(notice.implicitWidth > 0)
+        verify(detail.visible && detail.width > 0 && notice.width > 0)
+    }
+
+    // A replay opened without its game's summary takes no summary from a
+    // lone rating change: with no side, result or seats to read it by,
+    // Review shows no game card rather than "Side unavailable".
+    function test_aLoneRatingChangeGivesASummarylessReplayNoCard() {
+        app.openGameReview("bare0001", null)
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "bare0001",
+                        moves: [], fens: [startFen], rating_diff: 6})
+        compare(screen.item.pgnGameId, "bare0001")
+        compare(app.reviewGame, null)
+        compare(screen.item.game, null)
+    }
+
+    // A game opens only for a signed-in account: one asked for once the
+    // account has signed out (a start or an accepted challenge already on
+    // its way) leaves the sign-in page and asks the backend for nothing.
+    function test_noBoardOpensOnceSignedOut() {
+        endpoint.reply({type: "SignedOut", token_revoked: true})
+        verify(!app.hasToken)
+        var source = String(screen.source)
+        var selected = app.selectedGameId
+        var sentBefore = endpoint.sentMessages.length
+        app.openGame("aftersignout")
+        compare(String(screen.source), source)
+        compare(app.selectedGameId, selected)
+        compare(endpoint.sentMessages.slice(sentBefore).filter(function(message) {
+            return message.type === "ResumeGame" }).length, 0)
+    }
+
     // A board that has its result opens Review on it, waiting for no later board.
     function test_aSettledFinishOpensReviewWaitingForNoBoard() {
         app.openGame("finished")
