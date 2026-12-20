@@ -232,6 +232,7 @@ TestCase {
         board.onSquareTapped(row.to)
         var picker = findChild(board, "promotionLoader").item
         verify(picker !== null)
+        compare(JSON.stringify(picker.options), JSON.stringify(["q", "n"]))
         compare(findChild(picker, "dialogTitle").text, row.title)
         clickItem(findChild(picker, "promotionOption-n"))
         var confirmation = findChild(board, "moveConfirmationLoader").item
@@ -247,6 +248,8 @@ TestCase {
         board.onSquareTapped("a8")
         var picker = findChild(board, "promotionLoader").item
         compare(findChild(picker, "dialogTitle").text, "Promote a7–a8")
+        // White's pawn, drawn in White's colours on Black's turn.
+        compare(picker.pieceCodeFor("q"), "wQ")
     }
 
     function test_offerOnTheStatusLineAnswersInOneTapOnceArmed_data() {
@@ -390,6 +393,135 @@ TestCase {
         verify(resign.visible && !primary.enabled)
         board.gameActionCoolingDown = false
         verify(primary.enabled)
+    }
+
+    // A Game actions entry by what it says: Abort and Berserk carry no
+    // object name.
+    function actionEntry(label) {
+        var stack = [findChild(board, "gameActionsLoader").item]
+        while (stack.length > 0) {
+            var item = stack.pop()
+            if (item.actionText === label || (item.actionText === undefined && item.text === label)) return item
+            for (var i = 0; i < item.children.length; i++) stack.push(item.children[i])
+        }
+        return null
+    }
+
+    // Each Game actions entry shows only with the flag that allows it, and
+    // the description and the wait notice only with something to say.
+    function test_gameActionEntriesShowOnlyWithTheirFlags() {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        verify(findChild(board, "resignAction").visible)
+        compare(board.gameDescription, "")
+        verify(!findChild(board, "gameActionsDescription").visible)
+        var notice = findChild(board, "gameActionCooldownNotice")
+        verify(!notice.visible)
+        board.gameActionCoolingDown = true
+        verify(notice.visible)
+        board.gameActionCoolingDown = false
+        verify(!notice.visible)
+
+        var flags = [
+            {field: "draw_offered_by_opponent", shown: ["acceptDrawAction", "declineDrawButton"]},
+            {field: "can_offer_draw", shown: ["drawOfferAction"]},
+            {field: "draw_offered_by_you", shown: ["Draw offer sent"]},
+            {field: "takeback_offered_by_opponent", shown: ["acceptTakebackButton"]},
+            {field: "can_abort", shown: ["Abort"]},
+            {field: "can_berserk", shown: ["Berserk (halve clock)"]}
+        ]
+        function entry(name) { return findChild(board, name) || actionEntry(name) }
+        var all = []
+        flags.forEach(function(flag) { all = all.concat(flag.shown) })
+        all.forEach(function(name) { verify(entry(name) && !entry(name).visible, name) })
+        flags.forEach(function(flag) {
+            var next = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+            next[flag.field] = true
+            endpoint.reply(next)
+            all.forEach(function(name) {
+                compare(entry(name).visible, flag.shown.indexOf(name) >= 0, flag.field + ": " + name)
+            })
+        })
+    }
+
+    // A game action wait rests every entry that sends a game action, and
+    // Claim victory leads while the opponent is gone.
+    function test_gameActionEntriesRestWhileActionsWait() {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.draw_offered_by_opponent = true
+        snapshot.can_abort = true
+        snapshot.can_berserk = true
+        snapshot.can_give_time = true
+        snapshot.opponent_departure = {claim_win_in_seconds: 0}
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        var victory = findChild(board, "claimVictoryButton")
+        verify(victory.visible && victory.highlighted)
+        var entries = [findChild(board, "acceptDrawAction"), findChild(board, "declineDrawButton"),
+                       actionEntry("Abort"), actionEntry("Berserk (halve clock)"),
+                       findChild(board, "giveTimeAction"), findChild(board, "claimDrawAction")]
+        entries.forEach(function(entry, i) { verify(entry.visible && entry.enabled, "entry " + i) })
+        board.gameActionCoolingDown = true
+        entries.forEach(function(entry, i) { verify(entry.visible && !entry.enabled, "entry " + i) })
+        board.gameActionCoolingDown = false
+        entries.forEach(function(entry, i) { verify(entry.enabled, "entry " + i) })
+    }
+
+    // An entry says it is busy only for its own action, and the entries
+    // that end the game or accept its end arm in the critical style. Abort
+    // stands in for Resign until Lichess allows Resign.
+    function test_gameActionEntriesShowTheirOwnBusyAndCriticalStates_data() {
+        return [{tag: "abort", abort: true}, {tag: "resign", abort: false}]
+    }
+
+    function test_gameActionEntriesShowTheirOwnBusyAndCriticalStates(data) {
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.draw_offered_by_opponent = true
+        snapshot.can_abort = data.abort
+        snapshot.can_berserk = true
+        snapshot.can_give_time = true
+        snapshot.opponent_departure = {claim_win_in_seconds: 0}
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        var rows = [
+            {entry: findChild(board, "acceptDrawAction"), action: "Draw", critical: true},
+            data.abort ? {entry: actionEntry("Abort"), action: "Abort", critical: true}
+                       : {entry: findChild(board, "resignAction"), action: "Resign", critical: true},
+            {entry: actionEntry("Berserk (halve clock)"), action: "Berserk", critical: false},
+            {entry: findChild(board, "giveTimeAction"), action: "AddTime", critical: false},
+            {entry: findChild(board, "claimDrawAction"), action: "ClaimDraw", critical: true}
+        ]
+        rows.forEach(function(row) {
+            var primary = findChild(row.entry, "confirmActionPrimary")
+            verify(row.entry.visible, row.action)
+            compare(primary.text, row.entry.actionText, row.action)
+            primary.clicked()
+            compare(primary.text, row.entry.confirmText, row.action)
+            compare(primary.critical, row.critical, row.action)
+            compare(primary.highlighted, !row.critical, row.action)
+            row.entry.reset()
+        })
+        rows.forEach(function(row) {
+            board.pendingActionRequest = {action: row.action, request_id: 900}
+            rows.forEach(function(other) {
+                compare(findChild(other.entry, "confirmActionPrimary").text,
+                        other === row ? other.entry.busyText : other.entry.actionText,
+                        row.action + " pending: " + other.action)
+            })
+        })
+        board.pendingActionRequest = null
+    }
+
+    // While the game waits for its final position, Game actions leads with
+    // Review game.
+    function test_gameActionsLeadWithReviewOnceTheGameEnds() {
+        endpoint.reply(state([start, afterE4, afterE5], ["e4", "e5"], "white"))
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "selected", finish: {aborted: false}})
+        verify(board.awaitingFinalPosition)
+        board.showGameActions = true
+        var review = findChild(findChild(board, "gameActionsLoader"), "reviewFinishedActionButton")
+        verify(review && review.visible && review.highlighted)
     }
 
     function test_resultButtonsIgnoreTapsForAMoment_data() {
@@ -587,8 +719,58 @@ TestCase {
         compare(board.liveStatusText(), "Opponent left")
         endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true, claim_win_in_seconds: 9})
         compare(board.liveStatusText(), "Opponent left · claim in ~9s")
+        compare(victory.text, "Claim victory (~9s)")
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true, claim_win_in_seconds: 1})
+        compare(board.liveStatusText(), "Opponent left · claim in ~1s")
+        compare(victory.text, "Claim victory (~1s)")
         endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true, claim_win_in_seconds: 0})
         compare(board.liveStatusText(), "Opponent left · you can claim victory")
+        compare(victory.text, "Claim victory")
+    }
+
+    // In check, the status line says whose king it is.
+    function test_checkSaysWhoseKingItIs() {
+        var theirs = state([start, afterE4], ["e4"], "black")
+        theirs.in_check = true
+        endpoint.reply(theirs)
+        compare(board.liveStatusText(), "Opponent is in check")
+        var mine = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        mine.in_check = true
+        endpoint.reply(mine)
+        compare(board.liveStatusText(), "Check — your move")
+    }
+
+    // The first-move countdown rounds its seconds up, as lila's does.
+    function test_theFirstMoveCountdownRoundsUp() {
+        var snapshot = state([start], [], "white")
+        snapshot.first_move_time_ms = 25010
+        endpoint.reply(snapshot)
+        board.clockNowMs = board.liveClock.receivedAt
+        compare(board.liveStatusText(), "Move in ~26s")
+    }
+
+    // Moves says when there are none, and marks Starting position only while
+    // the board shows it; the way back to the game leads its footer.
+    function test_movesSaysWhenThereAreNoneAndMarksTheStart() {
+        endpoint.reply(state([start], [], "white"))
+        board.showMoves = true
+        var page = findChild(board, "moveHistoryLoader").item
+        var empty = findChild(page, "boardMoveHistoryEmpty")
+        verify(empty.visible)
+        compare(empty.text, "No moves yet")
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        verify(!empty.visible)
+        endpoint.reply(state([start, afterE4, afterE5], ["e4", "e5"], "white"))
+        verify(!empty.visible)
+        var first = findChild(page, "historyStartingPositionButton")
+        verify(first.visible && !first.highlighted)
+        board.showHistoryPosition(1)
+        verify(board.viewingHistory)
+        verify(!first.highlighted)
+        var back = findChild(page, "historyReturnToLiveButton")
+        verify(back.visible && back.highlighted)
+        board.showHistoryPosition(0)
+        verify(first.highlighted)
     }
 
     function test_threefoldClaimRelabelsTheSameDrawRequest() {
@@ -916,6 +1098,9 @@ TestCase {
                 // after this board showed none is ours all the same.
                 {tag: "declined, proposed elsewhere after a board without it", said: true, before: true},
                 {tag: "declined, seen with the opponent's next move on a reconnect", said: true, moved: true},
+                // Offered from Game actions: Cancel is offered once its board
+                // shows it, and the decline is still the opponent's.
+                {tag: "declined, offered from Game actions", said: true, button: true},
                 {tag: "accepted", accepted: true},
                 {tag: "still standing", standing: true},
                 {tag: "withdrawn, with no wait", withdrawn: true},
@@ -942,9 +1127,21 @@ TestCase {
             endpoint.reply(Object.assign({}, proposing, {position_id: 4}))
             verify(!board.takebackOfferedByYou)
         }
+        if (row.button) {
+            endpoint.reply(Object.assign({}, proposing, {position_id: 4, can_offer_takeback: true}))
+            board.requestOfferAction("Takeback", "offer")
+            compare(sentTakebacks().length, 1)
+            compare(sentTakebacks()[0].offer_intent, "offer")
+            answerTakeback(false)
+        }
         proposing.takeback_offered_by_you = true
         endpoint.reply(proposing)
         verify(board.takebackOfferedByYou)
+        if (row.button) {
+            var cancelButton = openCancelButton()
+            verify(cancelButton.visible && cancelButton.enabled)
+            board.showGameActions = false
+        }
         if (row.cancel) {
             board.requestOfferAction("Takeback", "cancel")
             compare(sentTakebacks().length, 1)
@@ -1236,6 +1433,49 @@ TestCase {
         endpoint.reply(Object.assign({}, proposing, {position_id: 6, takeback_offered_by_you: true}))
         verify(cancelButton.visible && cancelButton.enabled)
         board.showGameActions = false
+    }
+
+    // A cancel whose answer was lost may not have reached Lichess: while the
+    // board still shows our proposal, Cancel is offered again.
+    function test_aLostCancelIsOfferedAgain() {
+        var proposing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        board.requestOfferAction("Takeback", "cancel")
+        compare(sentTakebacks().length, 1)
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Takeback",
+                        request_id: sentTakebacks()[0].request_id, message: "Lichess didn't answer in time.",
+                        outcome_unknown: true})
+        compare(board.pendingActionRequest, null)
+        endpoint.reply(Object.assign({}, proposing, {position_id: 6}))
+        var cancelButton = openCancelButton()
+        verify(cancelButton.visible && cancelButton.enabled)
+        cancelButton.clicked()
+        compare(sentTakebacks().length, 2)
+        compare(sentTakebacks()[1].offer_intent, "cancel")
+        board.showGameActions = false
+    }
+
+    // Another offer sent while our takeback stands withdraws nothing: the
+    // opponent's no to the takeback is still said.
+    function test_aDrawOfferLeavesTheTakebacksDeclineSaid() {
+        var proposing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        proposing.can_offer_draw = true
+        endpoint.reply(proposing)
+        board.showGameActions = true
+        board.requestOfferAction("Draw", "offer")
+        verify(!board.showGameActions, "Game actions closes once an action is sent")
+        var draws = endpoint.sentMessages.filter(function(message) { return message.type === "DrawAction" })
+        compare(draws.length, 1)
+        endpoint.reply({type: "GameActionCompleted", game_id: "selected", action: "Draw",
+                        request_id: draws[0].request_id})
+        verify(!board.takebackWithdrawnByYou)
+        endpoint.reply(Object.assign({}, proposing, {takeback_offered_by_you: false, can_offer_draw: false,
+                                                     draw_offered_by_you: true, takeback_available_in_ms: 10000}))
+        verify(board.topStatusText().indexOf("Takeback declined") >= 0, board.topStatusText())
     }
 
     function openCancelButton() {
@@ -2121,6 +2361,7 @@ TestCase {
         findChild(board, "takebackLandingWait").triggered()
         verify(!board.takebackAwaitingBoard)
         verify(offer.enabled)
+        compare(board.boardNotice, null, "nothing was lost, so nothing is told")
         compare(board.topStatusText(), "Your move")
     }
 
@@ -2394,6 +2635,9 @@ TestCase {
         findChild(board, "takebackLandingWait").triggered()
         verify(!board.takebackAwaitingBoard)
         compare(board.boardNotice.text, lostText, "told once the wait ends with nothing shown")
+        // Bound to the position: a later board of it keeps the message.
+        endpoint.reply(Object.assign({}, before, {white_time_ms: 290000}))
+        compare(board.boardNotice.text, lostText)
         verify(!board.takebackOfferStale, "nothing says the offer is gone")
         if (answers) verify(findChild(board, "offerAcceptButton").enabled)
         board.onBoardGesture("g1", "f3")
@@ -2515,6 +2759,25 @@ TestCase {
         }
     }
 
+    // A lost answer naming no move of ours still says a move may have been
+    // played, and names it as yours.
+    function test_aLostAnswerForNoKnownMoveNamesYourMove() {
+        var lostText = "Lichess didn't answer in time. Try again."
+        var before = state([start], [], "white")
+        before.position_id = 1
+        before.game_stream_connected = true
+        before.legal_moves = [{from: "e2", to: "e4", promotion: null, san: "e4"}]
+        endpoint.reply(before)
+        endpoint.reply({type: "MoveRejected", game_id: "selected", reason: lostText, outcome_unknown: true})
+        verify(board.boardNotice === null, "not refused: it may have been played")
+        compare(board.topStatusText(), "Checking whether your move was played…")
+        var wait = findChild(board, "moveOutcomeWait")
+        verify(wait.running)
+        wait.triggered()
+        verify(!wait.running)
+        compare(board.boardNotice.text, "Your move wasn't played. " + lostText)
+    }
+
     // A move whose answer was lost may have been played, and if it was it
     // declined the opponent's proposal (lila MovePlayer): an accept would
     // then propose a takeback of ours, and an offer would take back from a
@@ -2588,6 +2851,8 @@ TestCase {
             {tag: "a lost move the board never showed"},
             {tag: "a takeback, then a stream board", takeback: true, streamBoard: true},
             {tag: "a takeback whose wait ran out in a reconnect, then its snapshot", takeback: true, overdue: true},
+            // A stream board during the wait shows nothing of the stream after it.
+            {tag: "a takeback with a stream board only during its wait", takeback: true, boardDuring: true},
             {tag: "a lost move, then a stream board", streamBoard: true},
             {tag: "a lost move, then your next move played", moved: true}
         ]
@@ -2620,6 +2885,16 @@ TestCase {
                 back.legal_moves = moves
                 endpoint.reply(back)
                 verify(!board.streamReconnecting)
+            }
+            if (row.boardDuring) {
+                var during = state([start], [], "white")
+                during.position_id = 1
+                during.game_stream_connected = true
+                during.from_game_stream = true
+                during.white_time_ms = 295000
+                during.legal_moves = moves
+                endpoint.reply(during)
+                verify(board.takebackAwaitingBoard, "it shows no takeback")
             }
             landing.triggered()
             verify(!board.takebackAwaitingBoard)

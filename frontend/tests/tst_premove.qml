@@ -233,6 +233,33 @@ TestCase {
         compare(board.pendingPremove, null)
     }
 
+    // Black promotes on the first rank: a pawn premove there asks for the
+    // piece, drawn in Black's colours on White's turn; any other pawn
+    // premove queues as it is.
+    function test_blackPremovesPromoteOnlyOnTheFirstRank() {
+        var fen = "4k3/4p3/8/8/8/8/p7/4K3 w - - 0 1"
+        var snapshot = state([fen], [], "white")
+        snapshot.your_color = "black"
+        endpoint.reply(snapshot)
+        board.premovesEnabled = true
+        board.autoQueen = "never"
+        board.onSquareTapped("a2")
+        board.onSquareTapped("a1")
+        verify(board.pendingPromotion !== null && board.pendingPromotion.premove)
+        var picker = findChild(board, "promotionLoader").item
+        verify(picker !== null)
+        compare(picker.pieceCodeFor("q"), "bQ")
+        compare(picker.pieceCodeFor("n"), "bN")
+        board.clearMovePrompts()
+        compare(board.pendingPromotion, null)
+        board.onSquareTapped("e7")
+        board.onSquareTapped("e5")
+        compare(board.pendingPromotion, null)
+        verify(board.pendingPremove !== null)
+        compare([board.pendingPremove.from, board.pendingPremove.to, board.pendingPremove.promotion || null],
+                ["e7", "e5", null])
+    }
+
     function test_recapturePremoveOntoAnOwnPieceExecutes() {
         var after = "rn1qkbnr/ppp1pppp/8/3p4/8/5b2/PPPPPPPP/RNBQKB1R w KQkq - 0 4"
         endpoint.reply(state([pinned], [], "black"))
@@ -613,6 +640,8 @@ TestCase {
             {tag: "move settled without landing", settled: true},
             {tag: "preview then reply", stepwise: true, keeps: true},
             {tag: "preview and reply together", keeps: true},
+            // Only a known side tells the reply's board as ours.
+            {tag: "preview and reply together, its side unverified", unverified: true},
             {tag: "another move landed with a reply", otherMove: true}
         ]
     }
@@ -662,6 +691,7 @@ TestCase {
                               [row.otherMove ? "Kd2" : "Ke2", "Kg8"], "white")
             reply.position_id = 3
             if (!row.stepwise) reply.resolved_move_request_id = request.request_id
+            if (row.unverified) reply.your_color_unverified = true
             reply.legal_moves = promotions
             endpoint.reply(reply)
         }

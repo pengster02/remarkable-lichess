@@ -215,6 +215,64 @@ TestCase {
         compare(board.selectedSquare, "")
     }
 
+    // A point off any edge of the board names no square.
+    function test_pointsOffTheBoardNameNoSquare() {
+        endpoint.reply(state([start], [], "white"))
+        compare(board.squareAtBoardPoint(1, 1), "a8")
+        compare(board.squareAtBoardPoint(-1, 1), "")
+        compare(board.squareAtBoardPoint(1, -1), "")
+        compare(board.squareAtBoardPoint(100000, 1), "")
+        compare(board.squareAtBoardPoint(1, 100000), "")
+    }
+
+    // A gesture with one end off the board does nothing: the selection and a
+    // queued premove stay.
+    function test_aGestureWithAnEndOffTheBoardDoesNothing() {
+        var yours = state([start], [], "white")
+        yours.legal_moves = [{from: "e2", to: "e4", promotion: null}, {from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(yours)
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "g1")
+        board.onBoardGesture("e2", "")
+        board.onBoardGesture("", "e4")
+        compare(board.selectedSquare, "g1")
+        compare(sentMoves().length, 0)
+
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onBoardGesture("d2", "d4")
+        verify(board.pendingPremove !== null)
+        board.onBoardGesture("", "e5")
+        board.onBoardGesture("d2", "")
+        verify(board.pendingPremove !== null)
+        compare([board.pendingPremove.from, board.pendingPremove.to], ["d2", "d4"])
+    }
+
+    // While a move waits for Confirm, a drag parks nothing else.
+    function test_aDragWhileAMoveWaitsForConfirmIsIgnored() {
+        var yours = state([start], [], "white")
+        yours.legal_moves = [{from: "e2", to: "e4", promotion: null}, {from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(yours)
+        board.moveConfirmation = true
+        board.onBoardGesture("e2", "e4")
+        verify(board.pendingMoveConfirmation !== null)
+        compare([board.pendingMoveConfirmation.from, board.pendingMoveConfirmation.to], ["e2", "e4"])
+        board.onBoardGesture("g1", "f3")
+        compare([board.pendingMoveConfirmation.from, board.pendingMoveConfirmation.to], ["e2", "e4"])
+        compare(sentMoves().length, 0)
+    }
+
+    // A premove drag the piece cannot make leaves nothing selected.
+    function test_aFailedPremoveDragClearsTheSelection() {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "g1")
+        board.onBoardGesture("d2", "d5")
+        compare(board.pendingPremove, null)
+        compare(board.selectedSquare, "")
+    }
+
     function test_historyStatusUsesScoreSheetNumbering() {
         var custom = "4k3/4p3/8/8/8/8/P7/4K3 b - - 0 17"
         var afterBlack = "4k3/8/8/4p3/8/8/P7/4K3 w - - 0 18"

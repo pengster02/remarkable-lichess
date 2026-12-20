@@ -691,6 +691,9 @@ TestCase {
             {tag: "new opponent by days after a rated game", button: "newOpponentButton", type: "CreateSeek",
              terms: {days: 3, rated: false}, gameRated: true,
              expected: {days: 3, rated: true, variant: "chess960"}},
+            {tag: "new opponent by one day after a rated game", button: "newOpponentButton", type: "CreateSeek",
+             terms: {days: 1, rated: false}, gameRated: true,
+             expected: {days: 1, rated: true, variant: "chess960"}},
             {tag: "new opponent by days after a casual game", button: "newOpponentButton", type: "CreateSeek",
              terms: {days: 3, rated: false}, gameRated: false,
              expected: {days: 3, rated: false, variant: "chess960"}}
@@ -723,6 +726,33 @@ TestCase {
         delete sent.request_id
         compare(sent, data.expected)
         findChild(app, "screenLoader").item.cancelWaiting()
+    }
+
+    // Accepting again clears the last refusal, and a tap while the accept
+    // is out neither sends another nor says to wait.
+    function test_acceptingAgainClearsTheRefusalAndHoldsFurtherTaps() {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        var button = resultButton("rematchButton")
+        mouseClick(button)
+        var accept = sentOfType("AcceptChallenge")[0]
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "next1234", request_id: accept.request_id,
+                        message: "Lichess could not accept the rematch."})
+        var notice = resultButton("rematchRefusalNotice")
+        verify(notice.visible)
+        compare(button.text, "Accept rematch")
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        mouseClick(button)
+        compare(sentOfType("AcceptChallenge").length, 2)
+        compare(button.text, "Accepting…")
+        verify(!notice.visible)
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        mouseClick(button)
+        compare(sentOfType("AcceptChallenge").length, 2)
+        compare(button.text, "Accepting…")
+        verify(!notice.visible)
     }
 
     function rematchOffer(extra) {

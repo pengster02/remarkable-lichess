@@ -7775,6 +7775,8 @@ TestCase {
                 {tag: "one day", days: 1, label: "1 day", notice: "Opponent's clock reset to 1 day"},
                 {tag: "posting when the board reopens", days: 3, label: "3 days", reopen: true,
                  notice: "Opponent's clock reset to 3 days"},
+                {tag: "posting when a one-day board reopens", days: 1, label: "1 day", reopen: true,
+                 notice: "Opponent's clock reset to 1 day"},
                 {tag: "reopened after the opponent moved", days: 3, label: "3 days", reopen: true,
                  opponentMoved: true, notice: "Opponent's clock reset"},
                 {tag: "a clock game", days: 0, notice: "15 seconds added to opponent"}]
@@ -7829,7 +7831,9 @@ TestCase {
                  next: {turn: "black", legal_moves: [], can_give_time: false, outcome: {result: "black", reason: "Resignation"}}},
                 {tag: "an unavailable final position ends it", shown: false,
                  finish: {type: "FinalPositionUnavailable", game_id: "corrA", review_supported: true,
-                          your_color: "white", outcome: {result: "white", reason: "Resignation"}}}]
+                          your_color: "white", outcome: {result: "white", reason: "Resignation"}}},
+                // Nothing to give in a finished game: the lapse asks for no board.
+                {tag: "it lapses while the final position is awaited", shown: false, finished: true}]
     }
 
     function test_aCorrespondenceGiftReturnsOnceTheOpponentHasUsedAnHour(data) {
@@ -7851,6 +7855,10 @@ TestCase {
         if (data.finish) {
             endpoint.reply(data.finish)
             verify(board.gameOver && !findChild(board, "giveTimeWait").running)
+        }
+        if (data.finished) {
+            endpoint.reply({type: "GameFinished", game_id: "corrA"})
+            verify(board.awaitingFinalPosition && !board.gameplayAvailable)
         }
         if (data.shown) {
             tryVerify(function() { return snapshotRequests() === 1 })
@@ -9542,6 +9550,12 @@ TestCase {
         details.dismissed()
         verify(!board.showStreamFailureDetails)
         tryVerify(function() { return !findChild(board, "boardStreamFailureDialog") })
+        // Room for the notice beside the board closes its details.
+        findChild(board, "boardGameActionsButton").clicked()
+        verify(board.showStreamFailureDetails)
+        height = 2400
+        tryVerify(function() { return !board.streamFailureNeedsDetails })
+        verify(!board.showStreamFailureDetails)
     }
 
     function test_shortBoardKeepsAPositionAndMakesConnectionDetailsReachable_data() {
@@ -14830,6 +14844,16 @@ TestCase {
             compare(screen.item, board)
             compare(board.reviewOpenError, reply.message)
             verify(board.finishedPgnFallback)
+            // The PGN fallback opens Export for a choice; it saves nothing yet.
+            var pgn = findChild(board, board.gameOver ? "exportFinishedGameButton" : "exportWaitingGameButton")
+            verify(pgn && pgn.visible)
+            // On the result card Review and Export stack, each the cell's width.
+            if (board.gameOver) compare(pgn.width, findChild(board, "reviewFinishedGameButton").width)
+            pgn.clicked()
+            var dialog = findChild(app, "pgnExportDialog")
+            verify(dialog.visible && !dialog.saving)
+            compare(dialog.gameId, "finished")
+            verify(!endpoint.sentMessages.some(function(message) { return message.type === "RequestPgnExport" }))
         }
     }
 
@@ -15748,10 +15772,131 @@ TestCase {
         endpoint.reply({type: "FinalPositionUnavailable", game_id: gameId, your_color: "white",
                         outcome: {result: "black", reason: "Time forfeit"}})
         verify(board.gameOver && board.finalPositionUnavailable)
+        // With the last board still shown, the notice goes beside it, not
+        // on the status line.
+        verify(board.finalPositionNotice.length > 0)
+        board.showGameOverDialog = false
+        verify(board.topStatusText().length > 0)
+        verify(board.topStatusText().indexOf(board.finalPositionNotice) < 0, board.topStatusText())
+        verify(board.topStatusText().indexOf("\n") < 0, board.topStatusText())
         compare(board.displayClockFor("white"), 55000)
         compare(board.displayClockFor("black"), 50000)
         wall += 3000
         compare(board.displayClockFor("white"), 55000)
+    }
+
+    // A move's preview rolled back shows the live clock as of now, not as of
+    // the preview.
+    function test_aRolledBackMoveShowsTheClockAsOfNow() {
+        var wall = 1800000000000
+        SteadyClock.reset(function() { return wall })
+        var gameId = "running4"
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        app.openGame(gameId)
+        var board = screen.item
+        endpoint.reply(Object.assign(boardState(gameId), {
+            initial_clock_ms: 600000, white_time_ms: 60000, black_time_ms: 50000,
+            legal_moves: [{from: "e2", to: "e4", promotion: null}]
+        }))
+        compare(board.displayClockFor("white"), 60000)
+        board.onBoardGesture("e2", "e4")
+        var moves = Array.prototype.filter.call(endpoint.sentMessages, function(message) {
+            return message.type === "MakeMove"
+        })
+        compare(moves.length, 1)
+        endpoint.reply({type: "MovePreview", game_id: gameId, request_id: moves[0].request_id, fen: e4,
+                        turn: "black", last_move: ["e2", "e4"], white_time_ms: 60000, black_time_ms: 50000})
+        compare(board.fen, e4)
+        wall += 5000
+        endpoint.reply({type: "MoveRejected", game_id: gameId, request_id: moves[0].request_id,
+                        reason: "Not your turn"})
+        compare(board.fen, startFen)
+        compare(board.displayClockFor("white"), 55000)
+    }
+
+    // The stream's end stops the clock as of the finish: the board waits for
+    // the final position with the time each side had left, and once that
+    // position shows, a repeated end waits for nothing.
+    function test_aStreamEndStopsTheClockAsOfTheFinish() {
+        var wall = 1800000000000
+        SteadyClock.reset(function() { return wall })
+        var gameId = "running3"
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        app.openGame(gameId)
+        var board = screen.item
+        var running = Object.assign(boardState(gameId), {
+            fen: e5, position_history: [startFen, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", e5],
+            move_history: ["e4", "e5"], initial_clock_ms: 600000, white_time_ms: 60000, black_time_ms: 50000
+        })
+        endpoint.reply(running)
+        compare(board.displayClockFor("white"), 60000)
+        wall += 5400
+        endpoint.reply({type: "GameFinished", game_id: gameId, rated: true, aborted: false})
+        verify(board.awaitingFinalPosition && !board.gameOver)
+        compare(board.displayClockFor("white"), 55000)
+        compare(board.displayClockFor("black"), 50000)
+        wall += 3000
+        board.clockPulse += 1
+        compare(board.displayClockFor("white"), 55000)
+
+        endpoint.reply(Object.assign({}, running, {outcome: {result: "black", reason: "Time forfeit"}}))
+        verify(board.gameOver && !board.awaitingFinalPosition)
+        board.showGameOverDialog = false
+        endpoint.reply({type: "GameFinished", game_id: gameId, rated: true, aborted: false})
+        verify(board.gameOver && !board.awaitingFinalPosition)
+        verify(board.topStatusText().indexOf("waiting for the final position") < 0, board.topStatusText())
+    }
+
+    // An abort the account's finish event names stands over the final
+    // board's own outcome, whether the event came before the board opened
+    // or while it waited for its final position.
+    function test_aNamedAbortStandsOverTheFinalBoardsOutcome_data() {
+        return [{tag: "before the first board", early: true}, {tag: "while the board waits", early: false}]
+    }
+
+    function test_aNamedAbortStandsOverTheFinalBoardsOutcome(data) {
+        var gameId = "abrt0003"
+        app.openGame(gameId)
+        var board = screen.item
+        var finish = {type: "GameFinished", game_id: gameId, rated: true, aborted: true}
+        if (data.early) endpoint.reply(finish)
+        else {
+            endpoint.reply(boardState(gameId))
+            endpoint.reply(finish)
+            verify(board.awaitingFinalPosition)
+        }
+        var terminal = boardState(gameId)
+        terminal.outcome = {result: "white", reason: "Resignation"}
+        endpoint.reply(terminal)
+        verify(board.gameOver)
+        compare(board.gameResult, "aborted")
+        compare(findChild(board, "gameOverSummary").text, "Aborted")
+    }
+
+    // An unavailable finish for the game being opened over a finished board
+    // shows that game's outcome, with none of the old game's facts.
+    function test_anUnavailableFinishForTheGameBeingOpenedDropsTheOldGamesFacts() {
+        app.openGame("first02")
+        var first = boardState("first02")
+        first.variant = "chess960"
+        first.opponent_player = {name: "Stockfish", ai_level: 5}
+        first.outcome = {result: "white", reason: "Resignation"}
+        endpoint.reply(first)
+        var board = screen.item
+        verify(board.gameOver && board.chess960 && board.reviewHistoryComplete)
+        compare(board.opponentAiLevel, 5)
+        app.openGame("second2")
+        compare(screen.item, board)
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "second2", your_color: "white",
+                        outcome: {result: "black", reason: "Checkmate"}})
+        compare(board.gameId, "second2")
+        compare(board.gameResult, "loss")
+        verify(board.finalPositionUnavailable)
+        verify(!board.chess960)
+        compare(board.opponentAiLevel, 0)
+        verify(!board.reviewHistoryComplete)
+        verify(!board.moveHistoryIncomplete)
+        verify(!board.skipHistorySnapshotRequest)
     }
 
     function test_anUnavailableFinishAfterAGapTakesTheLateFinalBoard() {
@@ -16656,6 +16801,13 @@ TestCase {
         compare(mine.presenceText, "Offline")
         compare(findChild(mine, "playerTitleText").text, "")
         compare(findChild(mine, "playerProfileText").text, "Offline")
+        // The opponent's flags fall back the same way.
+        endpoint.reply({type: "PlayerStatuses", game_id: "selected", players: [{id: "rival", online: true}]})
+        compare(theirs.presenceText, "Online")
+        compare(findChild(theirs, "playerProfileText").text, "Online")
+        endpoint.reply({type: "PlayerStatuses", game_id: "selected", players: [{id: "rival"}]})
+        compare(theirs.presenceText, "Offline")
+        compare(findChild(theirs, "playerProfileText").text, "Offline")
 
         endpoint.reply({type: "PlayerStatuses", game_id: "selected", players: [
             {id: "player", online: true, streaming: true, patron: true, flair: "symbols.white-heart", title: "FM"},

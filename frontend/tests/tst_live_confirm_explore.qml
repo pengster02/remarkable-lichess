@@ -623,6 +623,112 @@ TestCase {
         compare(sent("MakeMove").length, 0)
     }
 
+    // Explore chooses only pieces of the side to move: an empty square or
+    // the other side's piece chooses nothing, another piece of the side to
+    // move takes the choice over, a drag from a square that cannot move
+    // changes nothing, and a drag that cannot go leaves nothing chosen.
+    function test_exploreChoosesOnlyPiecesOfTheSideToMove() {
+        open(correspondence())
+        startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"},
+                        {from: "b1", to: "c3", promotion: null, san: "Nc3"}])
+        board.onSquareTapped("e3")
+        compare(board.selectedSquare, "")
+        board.onSquareTapped("b8")
+        compare(board.selectedSquare, "")
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "g1")
+        board.onSquareTapped("b1")
+        compare(board.selectedSquare, "b1")
+        board.onBoardGesture("e3", "e4")
+        compare(board.selectedSquare, "b1")
+        board.onBoardGesture("g1", "g4")
+        compare(board.selectedSquare, "")
+        compare(sent("MakeAnalysisMove").length, 0)
+    }
+
+    // While a move tried is on its way its square stays chosen and a reply
+    // for another request is no answer to it. A failure's notice outlasts a
+    // board of the same position, and a later answer clears it.
+    function test_exploreKeepsItsMoveUntilItsOwnAnswer() {
+        open(correspondence())
+        startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"},
+                        {from: "b1", to: "c3", promotion: null, san: "Nc3"}])
+        board.onSquareTapped("b1")
+        board.onSquareTapped("c3")
+        var failed = last("MakeAnalysisMove")
+        compare([failed.from, failed.to], ["b1", "c3"])
+        compare(board.selectedSquare, "b1")
+        endpoint.reply({type: "AnalysisFailed", request_id: failed.request_id, message: "Could not explore Nc3."})
+        compare(board.topStatusText(), "Could not explore Nc3.")
+        endpoint.reply(correspondence())
+        verify(board.exploring)
+        compare(board.topStatusText(), "Could not explore Nc3.")
+        board.onBoardGesture("g1", "f3")
+        var request = last("MakeAnalysisMove")
+        verify(request.request_id > failed.request_id)
+        compare(board.selectedSquare, "g1")
+        endpoint.reply(analysisMove({request_id: request.request_id + 100, fen: afterE5}, afterNf3, "Nf3"))
+        compare(board.fen, afterE5)
+        compare(board.selectedSquare, "g1")
+        endpoint.reply(analysisMove(request, afterNf3, "Nf3"))
+        compare(board.fen, afterNf3)
+        compare(board.topStatusText(), "Exploring · moves are not sent")
+    }
+
+    // Only Explore's own failure gives way to its next answer: a notice
+    // about the game stays on the status line.
+    function test_anExploreAnswerLeavesAGameNoticeStanding() {
+        open(correspondence())
+        startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"}])
+        endpoint.reply({type: "ErrorMsg", message: "Lichess did not answer."})
+        compare(board.topStatusText(), "Lichess did not answer.")
+        board.onBoardGesture("g1", "f3")
+        var request = last("MakeAnalysisMove")
+        endpoint.reply(analysisMove(request, afterNf3, "Nf3"))
+        compare(board.fen, afterNf3)
+        compare(board.topStatusText(), "Lichess did not answer.")
+    }
+
+    // The game's first move while exploring is named; a takeback while
+    // exploring is only reported.
+    function test_theGamesMovesWhileExploringAreNamedOrReported() {
+        open(correspondence({fen: start, turn: "white", your_color: "black", legal_moves: [], last_move: null,
+                             position_history: [start], move_history: []}))
+        startExploring([{from: "e2", to: "e4", promotion: null, san: "e4"}])
+        endpoint.reply(correspondence({position_id: 8, fen: afterE4, turn: "black", your_color: "black",
+                                       last_move: ["e2", "e4"], position_history: [start, afterE4],
+                                       move_history: ["e4"]}))
+        verify(board.exploring)
+        compare(board.topStatusText(), "Opponent played 1. e4")
+        endpoint.reply(correspondence({position_id: 9, fen: afterE5, turn: "white", your_color: "black",
+                                       legal_moves: [], last_move: ["e7", "e5"],
+                                       position_history: [start, afterE4, afterE5], move_history: ["e4", "e5"]}))
+        compare(board.topStatusText(), "You played 1… e5")
+        endpoint.reply(correspondence({position_id: 10, fen: afterE4, turn: "black", your_color: "black",
+                                       last_move: ["e2", "e4"], position_history: [start, afterE4],
+                                       move_history: ["e4"]}))
+        verify(board.exploring)
+        compare(board.topStatusText(), "The game's position changed")
+    }
+
+    // With Lichess's queen promotion set to always, Explore promotes to a
+    // queen at once, as a move on your turn does.
+    function test_exploreQueensAtOnceWhenAutoQueenIsAlways() {
+        var promotion = "7k/P7/8/8/8/8/8/K7 w - - 0 1"
+        open(correspondence({fen: promotion, position_history: [promotion], move_history: [], last_move: null,
+                             legal_moves: []}))
+        board.autoQueen = "always"
+        startExploring([{from: "a7", to: "a8", promotion: "q", san: "a8=Q+"},
+                        {from: "a7", to: "a8", promotion: "r", san: "a8=R+"},
+                        {from: "a7", to: "a8", promotion: "b", san: "a8=B"},
+                        {from: "a7", to: "a8", promotion: "n", san: "a8=N"}])
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        compare(board.pendingPromotion, null)
+        var request = last("MakeAnalysisMove")
+        compare([request.from, request.to, request.promotion], ["a7", "a8", "q"])
+    }
+
     function test_explorePromotionUsesThePicker() {
         var promotion = "7k/P7/8/8/8/8/8/K7 w - - 0 1"
         open(correspondence({fen: promotion, position_history: [promotion], move_history: [], last_move: null,

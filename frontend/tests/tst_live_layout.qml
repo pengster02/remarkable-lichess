@@ -1820,6 +1820,9 @@ TestCase {
         var y = picker.y
         verify(y >= bottom.y + bottom.h - 0.5 || Math.abs(y - bottom.y) < 0.5 || Math.abs(y - top.y) < 0.5,
                "dock at " + y + ": cards " + top.y + "-" + (top.y + top.h) + ", " + bottom.y + "-" + (bottom.y + bottom.h))
+        // The place taken holds the whole picker.
+        verify(board.height - y >= picker.item.fitHeight - 0.5,
+               "room " + (board.height - y) + " for " + picker.item.fitHeight)
         picker.item.dismissed()
 
         // The result docks the same way. The end presets take the
