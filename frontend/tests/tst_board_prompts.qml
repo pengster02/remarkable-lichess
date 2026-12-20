@@ -773,6 +773,31 @@ TestCase {
         verify(first.highlighted)
     }
 
+    // Viewing an earlier move, Return to live and Close split Moves' footer
+    // edge to edge; at the game's move Close takes it whole.
+    function test_movesFooterSplitsEdgeToEdge() {
+        endpoint.reply(state([start, afterE4, afterE5], ["e4", "e5"], "white"))
+        board.showMoves = true
+        var page = findChild(board, "moveHistoryLoader").item
+        var close = findChild(page, "historyCloseButton")
+        var back = findChild(page, "historyReturnToLiveButton")
+        var footer = close.parent
+        verify(waitForRendering(page))
+        verify(!back.visible && footer.width > 0)
+        compare(close.x, 0)
+        compare(close.width, footer.width)
+
+        board.showHistoryPosition(1)
+        verify(waitForRendering(page))
+        verify(back.visible)
+        compare(back.parent, footer)
+        compare(back.y, close.y)
+        compare(back.x, 0)
+        compare(close.x, back.width + footer.spacing)
+        compare(close.x + close.width, footer.width)
+        compare(back.width, close.width)
+    }
+
     function test_threefoldClaimRelabelsTheSameDrawRequest() {
         var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
         snapshot.position_id = 42

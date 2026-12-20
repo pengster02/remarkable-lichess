@@ -215,6 +215,27 @@ TestCase {
         compare(gate().pending, null)
     }
 
+    // Confirm and Cancel split their row edge to edge, so a tap anywhere
+    // across the dialog's buttons hits one.
+    function test_confirmAndCancelSplitTheirRow() {
+        app.setConfirmMoves("always")
+        open(realtime())
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e4")
+        // The row places its buttons when a frame is drawn.
+        verify(waitForRendering(findChild(board, "moveConfirmationLoader").item))
+        var confirm = findChild(board, "confirmMoveButton")
+        var cancel = findChild(board, "cancelMoveButton")
+        var row = confirm.parent
+        verify(confirm.visible && cancel.visible && row.width > 0)
+        compare(cancel.parent, row)
+        compare(confirm.y, cancel.y)
+        compare(confirm.x, 0)
+        compare(cancel.x, confirm.width + row.spacing)
+        compare(cancel.x + cancel.width, row.width)
+        compare(confirm.width, cancel.width)
+    }
+
     function test_previewShowsCastlingPromotionAndCheck_data() {
         return [
             {tag: "castling onto the rook", fen: "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1",
