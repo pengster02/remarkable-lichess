@@ -1749,7 +1749,18 @@ both rules took for no double tap, so the second tap went through (a test
 can only set back SteadyClock's stand-in, which the old guard never read).
 A clock set forward is left as it was: with event times that stand still
 in a sleep, as a monotonic clock's do, it cannot be told from one, and a
-tap after a sleep is a choice.
+tap after a sleep is a choice. Set forward between a tap's lift and its
+answer's frame, it reads as a slower answer (as it did with `Date.now()`):
+the double-tap time grows by the step, up to `wallLimit` (1.5 s), and a
+far tap on what the answer brought up, made within the step after the
+frame, is swallowed as made before it. Only a step that leaves the wall
+less than twice `wallLimit` past the lift does this, and it has to land in
+the fraction of a second before an answer is drawn; the cost is one tap to
+make again. The all-touch monkey on a threaded loop showed it (6.7.3,
+seeds 9607–9611): a timer it fires moves the stand-in clock on, and when
+that fell between a tap and its frame the next far tap was swallowed just
+after the frame. Its copy had skipped such taps only when the clock's net
+shift grew; it now skips them after any forward move.
 
 Four tests (five cases) pin it in `tst_double_tap.qml`: a frame whose sync
 was reported before the release, or asked for before it and reported
@@ -1775,6 +1786,66 @@ instead. Its seeds 9591–9594 then passed on 6.12.1 and 6.7.3 (6,655 touch
 taps): all 294 quick re-taps on a changed control swallowed, none of 280
 slow ones, all 108 far swallows before the frame, and 37 swallows across a
 moved clock.
+
+Round 150 had the change reviewed afresh and ran the all-touch monkey on a
+threaded loop (Xvfb, `QSG_RENDER_LOOP=threaded`). The review found one
+regression and two gaps, all fixed in `DoubleTapGuard.qml`. A tap counted
+while the last tap's answer was undrawn (a blind tap, or one on a control
+already there, which carries the last tap's parts) reset the syncs made
+before the tap, so the answer's frame, synced between the two and reported
+after the second, was passed over: until the settle time ran out, a tap on
+the Settings the player could see was swallowed, which the guard before
+round 149 let through. Such a tap now keeps the last tap's syncs. One
+afterAnimating whose sync never comes (Qt's basic and threaded loops emit
+it before `beginFrame` and give up the frame if that fails; not seen here
+on any Qt) left a sync counted as pending for good, which passed over the
+first frame of every later answer; the settle timer now drops any sync
+still pending, since Qt hands on a queued sync report before a timer, so
+it costs one answer at most. And on a threaded loop the GUI thread is free
+while the render thread draws, so an answer frame slower than the settle
+time (250 ms) was dated by the timer; the timer now waits for a frame
+synced since the tap and still being drawn, up to `wallLimit`.
+
+Three tests (four cases) pin these in `tst_double_tap.qml`, each firing
+the settle timer by hand, as the time monkey does, so that the window
+draws no frame of its own meanwhile: a blind tap between the answer's sync
+and its frame keeps that frame; a slow answer frame dates the answer, and
+one never reported waits no longer than `wallLimit`; and a sync never made
+costs one answer at most. The guard as of round 149 fails all four cases,
+and taking out each of the four parts of the fix (the kept syncs, the
+dropped pending count, the wait for a frame being drawn, its `wallLimit`
+bound) fails the case meant for it.
+
+The review also left limits that need nothing the app does: a loop that
+never sends afterAnimating is covered only for a sync reported before the
+release, so the line in the tablet checklist below now says so; and a
+redraw with no sync of its own (Qt's threaded loop redraws for Animators
+while the GUI thread is busy, and a window grab syncs without
+afterAnimating) would count again or count short. The app has no Animators
+and takes no grabs.
+
+The monkey on the threaded loop also needed two fixes of its own (in its
+scratch copy). Its record of the last tap, rebuilt when a frame came,
+dropped the count of forward clock moves its skip read, so after any frame
+it judged swallows across such a move; and its word of a frame and the
+guard's come as two queued calls, which Qt can hand on a pass apart with a
+tap in between, so it now allows a far swallow within 30 ms of the frame
+it saw (counted apart), well before e-ink could show the frame. A swallow
+it flagged 8 ms after the frame, with the guard's frame matched to the
+right sync, was that.
+
+With the fixes, `tst_double_tap.qml` passes (39) on 6.4.2, 6.5.3, 6.7.3,
+6.8.3, 6.9.3 and 6.12.1, and on the threaded loop on 6.4.2, 6.7.3 and
+6.12.1; the full suite passes (3478) on 6.4.2, 6.7.3 and 6.12.1. On the
+threaded loop the round 149 reproduction dated each of the 14 of 40 taps
+that saw a stale frame first at its own frame (179–239 ms after the lift),
+and the all-touch monkey passed seeds 9607 and 9609–9613 on 6.7.3 and
+9601–9604, 9614 and 9615 on 6.12.1 (9,689 touch taps): all 382 quick
+re-taps on a changed control swallowed, none of 320 slow ones, and all 637
+far swallows before the frame, none of them inside the 30 ms allowance.
+Offscreen on 6.12.1 it passed seeds 9616–9619 (3,327 taps; all 167 quick
+re-taps on a changed control swallowed), and the stock mouse monkey seeds
+9620–9623.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
@@ -3930,10 +4001,13 @@ Settings on Home: Settings opens and nothing on it takes the second tap
 card will be: no game opens. A second tap after the screen has drawn
 works as usual. If the tap on History's card does open a game, the tablet
 reports no frames, and the guard keeps only the plain double-tap time and
-radius (the Settings double tap is still caught then). Whether the loop
-draws on the GUI thread or a render thread of its own does not change this
-since round 149: the guard matches each frame to its sync, and a loop that
-reports no syncs has every frame count, as before.
+radius (the Settings double tap is still caught then). Since round 149 the
+guard matches each frame to its sync, so a loop that draws on a render
+thread of its own is covered as one on the GUI thread is, provided it
+sends afterAnimating; one that reports no syncs has every frame count, as
+before. If `EPRenderLoop` draws on its own thread without afterAnimating,
+a frame synced before a tap and reported after it can still be taken for
+the answer.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both

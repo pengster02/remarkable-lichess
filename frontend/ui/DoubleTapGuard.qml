@@ -58,13 +58,26 @@ import "SwipeGesture.js" as SwipeGesture
 // reported, of which a loop has at most two (one drawing, one waiting).
 // The count of those never drops below none, so a guard made mid-frame,
 // which hears a sync reported that it never heard asked for, keeps in
-// step. A loop that reports no syncs has every frame count, as before.
+// step, and the settle timer drops any still pending when it runs: Qt
+// hands on a queued sync report before a timer, so that one was asked
+// for and never made (a frame the loop gave up on after afterAnimating). A
+// loop that reports no syncs has every frame count, as before; one that
+// never sends afterAnimating is covered only for a sync reported before
+// the release. A tap made while the last tap's answer was undrawn keeps
+// that tap's syncs, so the answer's frame, still to come, counts. A
+// redraw with no sync of its own (Animators, a window grab) would count
+// again; the app has neither.
 //
 // Wall times come from SteadyClock, which never runs back: the tablet
 // setting its clock back between two taps cannot make the second look
 // earlier than the first and slip past. A clock set forward looks like a
 // sleep, when the events' clock stands still and the wall's runs on, and
-// is taken as the time it says went by.
+// is taken as the time it says went by. Set forward between a tap's lift
+// and its answer's frame, it reads as a slower answer: the double-tap
+// time grows by the step (up to wallLimit), and a far tap on what the
+// answer brought up, made within the step after the frame, counts as made
+// before it. QML has no steady clock to tell the step apart; a step that
+// puts the wall more than twice wallLimit past the lift does nothing.
 //
 // A tap made before the first tap's answer was drawn can land anywhere:
 // a re-tap a hand's width along a wide button the panel has not yet
@@ -100,7 +113,8 @@ Item {
     property real tapShownAt: 0
     // A tap that changes nothing on screen brings no frame. Once the app
     // has been free this long after answering it, its answer counts as
-    // drawn, so a later, unrelated frame cannot stretch the window.
+    // drawn, so a later, unrelated frame cannot stretch the window; but a
+    // frame synced since the tap and still being drawn dates it instead.
     readonly property int drawnWithin: 250
     // Whether the window reports its drawn frames at all.
     property bool framesReported: false
@@ -274,8 +288,12 @@ Item {
                 item: c.item, text: c.text, checked: c.checked, state: c.state,
                 realClock: pressed.realClock, parts: pressed.parts}
             doubleTapGuard.tapShownAt = 0
-            // Every sync asked for by now was made before the answer.
-            doubleTapGuard.syncedBeforeTap = doubleTapGuard.syncsReported + doubleTapGuard.syncsPending
+            // Every sync asked for by now was made before the answer, but a
+            // tap made while the last one's answer was undrawn (it carried
+            // that tap's parts) leaves that answer's frame to come, and it
+            // still marks what was seen: it keeps that tap's syncs.
+            if (!pressed.carried)
+                doubleTapGuard.syncedBeforeTap = doubleTapGuard.syncsReported + doubleTapGuard.syncsPending
             answerSettle.restart()
         }
         doubleTapGuard.swallowing = false
@@ -328,8 +346,23 @@ Item {
         id: answerSettle
         interval: doubleTapGuard.drawnWithin
         onTriggered: {
-            if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0)
-                doubleTapGuard.tapShownAt = SteadyClock.now()
+            // Qt hands on a queued sync report before a timer, so one still
+            // pending now was asked for and never made (a frame the loop
+            // gave up on): left, it would pass over every later answer's
+            // first frame.
+            doubleTapGuard.syncsPending = 0
+            if (doubleTapGuard.lastTap === null || doubleTapGuard.tapShownAt !== 0) return
+            // A frame synced since the tap and still being drawn (by a
+            // render thread) dates the answer, unless it takes past
+            // wallLimit.
+            var drawn = Math.max(doubleTapGuard.renderedSync, doubleTapGuard.swappedSync)
+            var drawing = doubleTapGuard.framesReported &&
+                doubleTapGuard.syncsReported > Math.max(doubleTapGuard.syncedBeforeTap, drawn)
+            if (drawing && SteadyClock.now() - doubleTapGuard.lastTap.wall < doubleTapGuard.wallLimit) {
+                answerSettle.restart()
+                return
+            }
+            doubleTapGuard.tapShownAt = SteadyClock.now()
         }
     }
 

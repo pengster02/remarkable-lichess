@@ -700,4 +700,114 @@ TestCase {
         compare(guard.swallowedCount, 0)
         SteadyClock.reset()
     }
+
+    // The guard's settle timer, fired as its interval would: no wait, so
+    // the window draws no frame of its own meanwhile.
+    function fireAnswerSettle() {
+        var kids = guard.resources
+        for (var i = 0; i < kids.length; ++i) {
+            var t = kids[i]
+            if (t && typeof t.restart === "function" && t.interval === guard.drawnWithin) {
+                t.triggered()
+                return
+            }
+        }
+        fail("no settle timer in the guard")
+    }
+
+    // A blind tap made while the answer's frame was being drawn (synced
+    // after the first tap, its word not yet in) carries the first tap's
+    // parts and leaves that frame to come: once it is in, Settings has
+    // been seen and a tap on it is a choice.
+    function test_aBlindTapBeforeTheAnswersFrameKeepsThatFrame() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var history = centre(findChild(app, "homeGameHistory"))
+        var bar = findChild(app, "connectivityBar")
+        var title = bar.mapToItem(app, bar.width / 2, bar.height / 2)
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        window.afterAnimating()
+        window.afterSynchronizing()
+        compare(guard.control(title.x, title.y).item, null)
+        guard.press(title.x, title.y, 1101, true)
+        verify(!guard.swallowing)
+        guard.release(title.x, title.y, 1102)
+        window.afterRendering()
+        window.frameSwapped()
+        verify(guard.tapShownAt > 0)
+        verify(within(guard.control(history.x, history.y).item, screen.item), "Settings takes the press")
+        guard.press(history.x, history.y, 1252, true)
+        verify(!guard.swallowing)
+        guard.release(history.x, history.y, 1253)
+        compare(guard.swallowedCount, 0)
+    }
+
+    // A render thread can take longer than the settle time to draw the
+    // answer's frame: the frame, not the timer, dates the answer, so a far
+    // tap made before it is still the first tap's. A frame never reported
+    // waits no longer than wallLimit.
+    function test_aSlowAnswerFrameDatesTheAnswer_data() {
+        return [{tag: "frame reported", reported: true}, {tag: "frame never reported", reported: false}]
+    }
+
+    function test_aSlowAnswerFrameDatesTheAnswer(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var history = centre(findChild(app, "homeGameHistory"))
+        wait(guard.wallLimit + 100)
+        var wall = 50000
+        SteadyClock.reset(function() { return wall })
+        var window = app.Window.window
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        window.afterAnimating()
+        window.afterSynchronizing()
+        wall += guard.drawnWithin
+        fireAnswerSettle()
+        compare(guard.tapShownAt, 0)
+        if (data.reported) {
+            wall += 100
+            verify(within(guard.control(history.x, history.y).item, screen.item), "Settings takes the press")
+            guard.press(history.x, history.y, 1001 + guard.drawnWithin + 100, true)
+            verify(guard.swallowing)
+            guard.release(history.x, history.y, 1002 + guard.drawnWithin + 100)
+            compare(guard.swallowedCount, 1)
+            window.afterRendering()
+            compare(guard.tapShownAt, wall)
+        } else {
+            wall += guard.wallLimit
+            fireAnswerSettle()
+            compare(guard.tapShownAt, wall)
+        }
+        SteadyClock.reset()
+    }
+
+    // A loop that gives up on a frame after its afterAnimating (a failed
+    // beginFrame) leaves a sync counted as pending that never comes. The
+    // settle timer drops it, so it costs at most the next tap's frame,
+    // not every later one.
+    function test_aSyncNeverMadeCostsOneAnswerAtMost() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        window.afterAnimating()
+        for (var i = 0; i < 2; ++i) {
+            guard.press(p.x, p.y, 1000 + 5000 * i, true)
+            guard.release(p.x, p.y, 1001 + 5000 * i)
+            window.afterAnimating()
+            window.afterSynchronizing()
+            window.afterRendering()
+            window.frameSwapped()
+            if (i === 1) verify(guard.tapShownAt > 0, "the second tap's answer is dated at its frame")
+            fireAnswerSettle()
+            compare(guard.syncsPending, 0)
+            verify(guard.tapShownAt > 0)
+        }
+    }
 }
