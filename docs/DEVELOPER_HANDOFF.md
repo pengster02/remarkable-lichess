@@ -1320,6 +1320,85 @@ lila's 10 s wait and put it back once the wait ran out, with the panel
 open; resigning showed "You lost · White resigned", and Review game opened
 the game's line (1. e4 b6) with no warning in the app's log.
 
+Round 139 tried the read-judged changes against the app itself rather
+than its tests. Each change, made alone, played the same random monkey run
+as the unchanged app (taps, harvested replies and injections, screen turns,
+time passing), and a step whose screen differed flagged it. The rows were
+the 731 left before round 137's last checks: the 703, and 28 that those
+checks now catch. For runs to match step for step, the run's copy of the
+frontend stands in for Qt's Timer with one that fires only when the monkey
+lets time pass (a running timer fires as its interval would, in the seed's
+order), reads a virtual wall clock the monkey moves, and settles every
+layout before each step. A fingerprint of each step (canvas, screen, every
+shown text and control label) then came out the same in 3 runs of each of
+8 seeds over 800 steps. qmlprofiler runs of the 8 seeds showed which seeds
+reach each change's function, binding or handler (for a value, the object
+that holds it): 627 of the 731 are reached, 558 of them in all 8. Each
+reached change ran on 3 seeds that reach it. 606 matched the original on
+all three; 21 were flagged:
+- 9 are among the 28 that round 137's tests catch: Review's eight arrow
+  buttons drawn with their words, and the height Review's board keeps
+  free for its strip;
+- 1 was a bug in the app, now fixed: the status line's "Final position
+  unavailable" never drew. Its slot's width came from the notice's
+  implicitWidth, read only once the notice had text, and read so it
+  stayed 0 on Qt 6.4 and 6.12, so the slot gave it no room. The slot now
+  reads both of its texts' widths every time. A change that started the
+  board with the notice set drew it, which is how the run found it. The
+  band under the opponent's card stays blank while the result card is up,
+  as its status does: the card carries the notice;
+- 6 were gaps in the tests, now pinned: Next game's tap guard starts when
+  the button first shows (a board slower than a second to load showed it
+  already armed in the change); a reply filling the open Moves list's
+  last row removes no row (the change only warned, "remove: indices out
+  of range", so the test fails on that warning); a summaryless replay
+  given only a rating change shows no card; no board opens once signed
+  out; and two replies to nothing asked, an action answer on a live board
+  and a cloud evaluation for a position never looked up, change nothing
+  (both threw in the change);
+- 4 are the same in practice: Home's reply check signed out (Home never
+  shows then; sign-in takes the screen), and three checks of an id longer
+  than one character, which differ only for the harvest's one-letter ids
+  (Lichess's have eight);
+- 1 was one Qt warning ("QBasicTimer::start: negative intervals") that a
+  rerun of the change on that seed did not give, nor the original's: one
+  of Qt's own timers under load, not the change.
+
+The 104 never reached are move input (gestures, square taps, promotion,
+previews), Give time, Explore and takeback answers, which taps alone do
+not play. A second monkey also plays: on a live board, a random legal move
+by drag or a tap on a square (mostly one a legal move starts or ends on);
+on Review it starts Explore, answers the open analysis and saved-lines
+requests with harvested positions (each with its own legal moves), plays
+candidate moves, taps squares and picks promotion pieces. Its fingerprint
+adds every square's piece and marks, the arrows drawn and the messages
+sent, and it too came out the same in 3 runs of the 8 seeds. It reaches
+47 of the 104: move and promotion input, move previews, premoves, game
+actions, the board's ply count from a position, Review's promotion
+picker, saved lines and their drafts, the opening explorer's reply check,
+the check marks, the judgment line's fit and the score sheet's
+separators. All 47 matched the original on the
+seeds that reach them, while controls were flagged: a board that refuses
+every move, a Review that refuses every candidate move, and the
+final-position notice above. Three of the 47 are among the 28 round 137's
+tests catch (answering a takeback offer), which the monkey did not tell
+apart: reaching a line is not showing it. The 57 left are Give time, the
+lost-move watch, the board's own Explore, rematch terms, judgment
+stepping, the opening explorer's try-move and a few of Review's layout
+values; they stay as read in rounds 136 and 137.
+
+On Qt 6.12.1 under load the QR pixel tests failed 1 run in 25
+(`paintedMismatches` in tst_qr_code.qml). Those tests make a second code
+where the first lies, and right after `waitForRendering` the window still
+shows the first: the first grab after the second code showed a light
+corner and no dark module, the next the new code. The helper's
+light-corner wait can pass on the older code's painting. The app is not
+at fault; the helper is a judge file and is left as it is. Making each
+code where none lies, or waiting until the mismatches are none, would
+close it.
+The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3432);
+an earlier 6.12.1 run, beside the monkey's load, had the QR failure above.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps

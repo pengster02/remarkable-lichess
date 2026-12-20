@@ -1876,6 +1876,20 @@ TestCase {
         }
     }
 
+    // An answer to no request of ours (one cleared since it went) changes
+    // nothing on a live board, and throws nothing.
+    function test_anAnswerToNoRequestOfOursChangesNothing() {
+        failOnWarning(/TypeError/)
+        endpoint.reply(state([start, afterE4, afterE5], ["e4", "e5"], "white"))
+        verify(!board.awaitingBoard && !board.gameOver && board.pendingActionRequest === null)
+        for (var type of ["GameActionFailed", "GameActionCompleted"]) {
+            endpoint.reply({type: type, game_id: "selected", action: "Draw", request_id: 7,
+                            message: "Offer changed."})
+            compare(board.boardNotice, null)
+            verify(!board.gameOver && board.pendingActionRequest === null)
+        }
+    }
+
     function sentTakebacks() {
         return endpoint.sentMessages.filter(function(message) { return message.type === "TakebackAction" })
     }

@@ -312,6 +312,21 @@ TestCase {
         compare(String(detail.color), "#1f1d19")
     }
 
+    // A cloud reply for a position never asked about (one a review closed
+    // since asked for) changes nothing, and throws nothing.
+    function test_aCloudReplyForAPositionNeverAskedChangesNothing() {
+        failOnWarning(/TypeError/)
+        var review = openTwoMoveGame()
+        for (var type of ["CloudEvaluation", "CloudEvaluationUnavailable", "CloudEvaluationFailed"]) {
+            endpoint.reply({type: type, request_id: 99, requested_fen: e4, message: "Cloud evaluation failed.",
+                            evaluation: {depth: 24, knodes: 50, eval_cp: 10, best_line: ["e5"]}})
+            compare(review.cloudEvaluationByFen[e4], undefined)
+        }
+        review.currentIndex = 1
+        compare(review.cloudEvaluationLabel(), "")
+        verify(!findChild(review, "reviewCloudNotice").visible)
+    }
+
     // A label with nothing to say takes no row.
     function test_emptyLabelsTakeNoRow() {
         var names = ["reviewOpponentRating", "reviewGameDetails", "reviewPositionGlyph", "reviewMoveJudgment",
