@@ -1547,6 +1547,15 @@ was swallowed; `drawnWithin` closes that, and a new test (a tap that
 changes nothing, then a screen that opens a second later) fails on the
 guard before it. The full suite passed on Qt 6.4.2 and 6.12.1 (3459).
 
+Two more checks that round changed nothing. The guard's look-up of the
+control under a press cost 0.08 to 0.24 ms on the board, review and new
+game screens, on both Qt versions. A palm held on the screen's lower left
+while a finger tapped opened Settings, flipped its toggle and moved Review
+on, the same in the guarded build and the one before Round 141. On the
+board's Actions sheet the palm's own lift closes the sheet, as any tap
+outside it does, in both builds; a palm rejection the app has never had
+would be needed to keep it open.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
