@@ -1764,16 +1764,17 @@ pending syncs, one seen-sync for both signals, the held finger's parts
 retaken before the check, an unclamped pending count), fails at least one
 on a threaded loop. The file passes (35) on 6.4.2, 6.5.3, 6.7.3, 6.8.3,
 6.9.3 and 6.12.1, and on the threaded loop on 6.4.2, 6.7.3 and 6.12.1; the
-full suite passes (3474) on 6.4.2, 6.7.3 and 6.12.1, and the stock mouse
-monkey passed seeds 9595–9598 on 6.12.1. The all-touch monkey's first runs
-with the change flagged far swallows made just after a frame: its time
-monkey "fires" a timer by moving SteadyClock's stand-in wall clock on by
-the timer's interval with no event time passing, a forward clock step the
-guard now sees (it read the real clock before), so the copy no longer
-judges a swallow across such a move and counts it instead. Its seeds
-9591–9594 then passed on 6.12.1 and 6.7.3 (6,655 touch taps): all 294
-quick re-taps on a changed control swallowed, none of 280 slow ones, all
-108 far swallows before the frame, and 37 swallows across a moved clock.
+full suite passes (3474) on 6.4.2, 6.7.3, 6.8.3, 6.9.3 and 6.12.1, and the
+stock mouse monkey passed seeds 9595–9598 on 6.12.1. The all-touch
+monkey's first runs with the change flagged far swallows made just after a
+frame: its time monkey "fires" a timer by moving SteadyClock's stand-in
+wall clock on by the timer's interval with no event time passing, a
+forward clock step the guard now sees (it read the real clock before), so
+the copy no longer judges a swallow across such a move and counts it
+instead. Its seeds 9591–9594 then passed on 6.12.1 and 6.7.3 (6,655 touch
+taps): all 294 quick re-taps on a changed control swallowed, none of 280
+slow ones, all 108 far swallows before the frame, and 37 swallows across a
+moved clock.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
@@ -3929,7 +3930,10 @@ Settings on Home: Settings opens and nothing on it takes the second tap
 card will be: no game opens. A second tap after the screen has drawn
 works as usual. If the tap on History's card does open a game, the tablet
 reports no frames, and the guard keeps only the plain double-tap time and
-radius (the Settings double tap is still caught then).
+radius (the Settings double tap is still caught then). Whether the loop
+draws on the GUI thread or a render thread of its own does not change this
+since round 149: the guard matches each frame to its sync, and a loop that
+reports no syncs has every frame count, as before.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both
