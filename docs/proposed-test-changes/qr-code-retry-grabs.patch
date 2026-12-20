@@ -1,0 +1,37 @@
+--- a/frontend/tests/tst_qr_code.qml
++++ b/frontend/tests/tst_qr_code.qml
+@@ -31,17 +31,25 @@
+         return code
+     }
+ 
+-    // Every module's centre, quiet zone included, and the image's corners.
++    // Grabs the code until a grab shows every module's centre, quiet zone
++    // included, and the image's corners right, and gives the last grab's
++    // mismatches: a canvas that never paints, or paints wrong, still fails.
++    // Qt 6.12 can show a new canvas's painting a frame after the first frame
++    // that holds it, and its software renderer under load can show, for a
++    // grab or two, part of an old code under a new one laid where it lay.
+     function paintedMismatches(code, rows) {
+         verify(waitForRendering(code))
+-        // Qt 6.12 can show a new canvas's painting a frame after the first
+-        // frame that holds it: wait for the light corner, which every
+-        // painting starts with, so a canvas that never paints still fails.
+-        var image = grabImage(code)
+-        tryVerify(function() {
+-            image = grabImage(code)
+-            return Qt.colorEqual(image.pixel(0, 0), testCase.light)
+-        }, 2000, "the canvas painted")
++        var wrong = []
++        var deadline = Date.now() + 2000
++        do {
++            wrong = mismatchesIn(grabImage(code), code, rows)
++            if (wrong.length === 0) break
++            wait(10)
++        } while (Date.now() < deadline)
++        return wrong
++    }
++
++    function mismatchesIn(image, code, rows) {
+         var m = code.moduleSize
+         var size = code.moduleCount
+         var quiet = code.quietZone

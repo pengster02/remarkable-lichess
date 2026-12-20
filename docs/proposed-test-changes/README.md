@@ -1,0 +1,32 @@
+# Proposed test changes awaiting the owner
+
+These patches change files that judge the work, so they wait for the
+owner's approval rather than going in directly. Each applies to the branch
+as it stands:
+
+```bash
+git apply docs/proposed-test-changes/qr-code-retry-grabs.patch
+```
+
+```bash
+git apply docs/proposed-test-changes/monkey-hidden-and-deleted-targets.patch
+```
+
+- `qr-code-retry-grabs.patch` (`frontend/tests/tst_qr_code.qml`): the
+  pixel helper grabs the code again until a grab is right, for up to two
+  seconds, and reports the last grab's mismatches if none is. Qt 6.12's
+  software renderer under load can show, for a grab or two, part of an old
+  code under a new one laid where it lay. On Qt 6.12.1 beside six busy
+  loops, the current helper failed 5 of 80 runs and the patched one 0 of
+  120. It still fails a canvas that drops a span or leaves an edge
+  unpainted. It passes all seven tests on 6.4.2, 6.7.3 and 6.12.1.
+- `monkey-hidden-and-deleted-targets.patch` (`frontend/stress/tst_monkey.qml`):
+  a target that hid as the tap landed is logged, not reported as a tap
+  not delivered. The board's Home button shows only while a wait runs, and
+  the wait can end between the press and the release. `gone()` and
+  `label()` also stop throwing on a deleted or missing control: on Qt 6.12
+  reading a deleted control throws, and `label()` threw on a missing one
+  on every version. The same four seeds (9571–9574, Qt 6.12.1) pass with it,
+  their step counts within two of the current run's.
+
+`docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

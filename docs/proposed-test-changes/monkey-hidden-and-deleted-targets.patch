@@ -1,0 +1,54 @@
+--- a/frontend/stress/tst_monkey.qml
++++ b/frontend/stress/tst_monkey.qml
+@@ -146,8 +146,12 @@
+         return list && list.length ? JSON.parse(JSON.stringify(pick(list))) : null
+     }
+     function label(item) {
+-        return (item.objectName || "") + "|" + (typeof item.text === "string" ? item.text.slice(0, 40) : "") + "|" +
+-            String(item).split("(")[0]
++        try {
++            return (item.objectName || "") + "|" + (typeof item.text === "string" ? item.text.slice(0, 40) : "") + "|" +
++                String(item).split("(")[0]
++        } catch (e) {
++            return "(gone)"
++        }
+     }
+ 
+     function collect(item, out, depth) {
+@@ -232,6 +236,8 @@
+             wait(50)
+             if (gone(item)) {
+                 missedAndLeft(step, "tap not delivered: " + name)
++            } else if (hid(item)) {
++                console.log("MONKEY " + step + " target hid under the tap: " + name)
+             } else if (takesTap(item, top)) {
+                 console.log("MONKEY " + step + " tap needed a frame: " + name)
+             } else {
+@@ -244,9 +250,25 @@
+ 
+     // A missed tap lands on whatever is under the target, and that can
+     // change screen, taking the target with it: there is nothing left to
+-    // retry or diagnose then, only the miss to report.
++    // retry or diagnose then, only the miss to report. Reading a deleted
++    // control throws on Qt 6.12, where older Qt reads null.
+     function gone(item) {
+-        return !item || typeof item.clicked !== "function"
++        try {
++            return !item || typeof item.clicked !== "function"
++        } catch (e) {
++            return true
++        }
++    }
++
++    // A control can hide as a tap lands on it: the wait it shows for (the
++    // board's Home button during a cooldown) can end between the press and
++    // the release, and then nothing was there to take the tap.
++    function hid(item) {
++        try {
++            return item.visible === false
++        } catch (e) {
++            return false
++        }
+     }
+ 
+     function missedAndLeft(step, what) {

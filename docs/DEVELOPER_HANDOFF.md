@@ -1,6 +1,6 @@
 # Developer handoff
 
-Last updated: 2026-12-05
+Last updated: 2026-12-20
 
 This is the fastest path to understanding, running, and safely extending
 `remarkable-lichess`.
@@ -1516,7 +1516,8 @@ and only where a test lays a new code over an old one; the app is not at
 fault. The fix is in the helper (`paintedMismatches` in tst_qr_code.qml):
 retry the whole comparison until it matches, as its light-corner wait
 does now for the corner alone, or destroy each code before making the
-next. That file is a judge file, so it is left for the owner to approve.
+next. That file is a judge file, so it is left for the owner to approve
+(Round 148 put a checked patch in `docs/proposed-test-changes/`).
 The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3456),
 and the monkey's seeds 9421 to 9424 ran about 1,470 steps each with no
 failure.
@@ -1703,7 +1704,8 @@ does not pass through the guard, which takes a press only by swallowing
 it, and a swallow always moves the count. The copy, like the stock monkey,
 counts only a destroyed control as gone, not a hidden one, so it reports
 such a tap as not delivered; `frontend/stress/tst_monkey.qml` shares that
-and the unguarded control name after a probe tap, and is left as it is.
+and the unguarded control name after a probe tap, and is left as it is
+(Round 148 put a checked patch in `docs/proposed-test-changes/`).
 
 The parts stop at three levels for cost. A snapshot taken at every finger
 press of the visible items three levels deep costs 0.02–0.05 ms here,
@@ -3851,6 +3853,31 @@ to sleep while a button is held for a Lichess wait (a 429's minute, say)
 and wake it after the wait: the screen's waits rely on the wall clock
 running on through suspend, as Linux keeps it, so the button should be
 free within two seconds of waking.
+
+On the same pass, check the double-tap guard with a finger, since only a
+tablet shows whether its scene graph reports frames, and that decides how
+long the guard waits (libqsgepaper's `EPRenderLoop` has no `frameSwapped`
+in its symbol list; `afterRendering` should still come, as every loop
+draws through the window's own `renderSceneGraph`). Double-tap
+Settings on Home: Settings opens and nothing on it takes the second tap
+(Sign out stays shut). Tap History and, before it has drawn, tap where a
+card will be: no game opens. A second tap after the screen has drawn
+works as usual. If the tap on History's card does open a game, the tablet
+reports no frames, and the guard keeps only the plain double-tap time and
+radius (the Settings double tap is still caught then).
+
+Two changes to files that judge the work wait for the owner, as patches in
+`docs/proposed-test-changes/` (see its README for how to apply them). Both
+were checked here; neither is applied:
+- `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
+  helper grabs again until a grab is right. Under load on Qt 6.12.1 the
+  current helper failed 5 of 80 runs, the patched one 0 of 120, and it
+  still fails a canvas that drops a span or leaves an edge unpainted.
+- `monkey-hidden-and-deleted-targets.patch`, for the stock monkey: a
+  target that hid as the tap landed (the board's Home button, when its
+  wait ends mid-tap) is logged rather than failed, and `gone()` and
+  `label()` stop throwing on a deleted or missing control. The current
+  `label()` throws on both, on 6.4.2 and on 6.12.1.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.
