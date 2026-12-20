@@ -6162,8 +6162,14 @@ TestCase {
         // A wait of 0 ms is no wait.
         endpoint.reply({type: "GameStreamReconnecting", game_id: "active", retry_after_ms: 0})
         compare(app.connectivityLabel(false), "Connecting…")
+        compare(screen.item.topStatusText(), "Reconnecting…")
         endpoint.reply(snapshot)
         compare(app.connectivityLabel(false), "Online")
+        // The backend rounds a wait up to whole milliseconds: 1 ms is a wait.
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "active", retry_after_ms: 1})
+        compare(app.connectivityLabel(false), "Online")
+        compare(screen.item.topStatusText(), "Lichess is limiting game updates")
+        endpoint.reply(snapshot)
     }
 
     // The bar draws the same "connecting" ring the board's "Reconnecting…"
@@ -7811,6 +7817,13 @@ TestCase {
         endpoint.reply({type: "GameActionCompleted", game_id: "corrA", action: "AddTime",
                         request_id: request.request_id, seconds: 15})
         compare(board.boardNotice.text, data.notice)
+        // The gift is told after the live line, and through a board at the
+        // same position.
+        verify(board.topStatusText().indexOf(" · " + data.notice) > 0, board.topStatusText())
+        var again = Object.assign({}, state)
+        delete again.pending_game_action
+        endpoint.reply(again)
+        compare(board.boardNotice === null ? "" : board.boardNotice.text, data.notice)
     }
 
     // Lichess gives nothing until the opponent has used an hour of their turn,
@@ -8066,6 +8079,13 @@ TestCase {
         endpoint.reply({type: "GameActionCompleted", game_id: "arena", action: "Berserk",
                         request_id: request.request_id})
         verify(!berserk.visible)
+        // Once had it is no longer offered, and it is told after the live
+        // line, through a board at the same position.
+        verify(!board.canBerserk)
+        compare(board.boardNotice.text, "Berserk activated")
+        verify(board.topStatusText().indexOf(" · Berserk activated") > 0, board.topStatusText())
+        endpoint.reply(Object.assign({}, snapshot, {can_berserk: false}))
+        compare(board.boardNotice === null ? "" : board.boardNotice.text, "Berserk activated")
     }
 
     // Each game action Lichess gates is in Actions only where the board
@@ -8134,6 +8154,129 @@ TestCase {
             wait(400)
             verify(!offer.visible)
         }
+    }
+
+    // A refused game action with a wait says why where waits are shown, even
+    // a wait the backend rounded up to a millisecond; one without a wait is
+    // told on the status line. An answer naming another game is not this
+    // request's.
+    function test_aRefusedGameActionWithAWaitLeavesTheStatusLine_data() {
+        return [{tag: "without a wait", notice: "Gift refused."},
+                {tag: "with a wait of a millisecond", retry: 1, notice: ""},
+                {tag: "with a wait of 0 ms, which is no wait", retry: 0, notice: "Gift refused."},
+                {tag: "with a long wait", retry: 30000, notice: ""},
+                {tag: "for another game", otherGame: true, notice: ""}]
+    }
+
+    function test_aRefusedGameActionWithAWaitLeavesTheStatusLine(data) {
+        app.openGame("active")
+        endpoint.reply(boardState("active"))
+        var board = screen.item
+        board.requestGameAction({type: "AddTime", seconds: 15}, "AddTime")
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "AddTime")
+        var failure = {type: "GameActionFailed", game_id: data.otherGame ? "other001" : "active", action: "AddTime",
+                       request_id: request.request_id, message: "Gift refused."}
+        if (data.retry !== undefined) failure.retry_after_ms = data.retry
+        endpoint.reply(failure)
+        compare(board.pendingActionRequest === null, !data.otherGame)
+        compare(board.boardNotice === null ? "" : board.boardNotice.text, data.notice)
+    }
+
+    // Stream words for a finished board's own game no longer reach it, but
+    // those for a game being opened over it do: its reconnecting, then its
+    // refusal, which ends the reconnecting.
+    function test_streamWordsReachTheGameBeingOpenedOverAFinishedBoard() {
+        app.openGame("over0001")
+        var finished = boardState("over0001")
+        finished.outcome = {result: "white", reason: "Resignation"}
+        endpoint.reply(finished)
+        var board = screen.item
+        verify(board.gameOver)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "over0001"})
+        verify(!board.streamReconnecting)
+        endpoint.reply({type: "GameStreamFailed", game_id: "over0001", message: "Gone"})
+        compare(board.streamFailure, null)
+        app.openGame("next0001")
+        compare(screen.item, board)
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "next0001"})
+        verify(board.streamReconnecting)
+        endpoint.reply({type: "GameStreamFailed", game_id: "next0001", message: "Game unavailable"})
+        verify(board.streamFailure !== null)
+        compare(board.streamFailure.gameId, "next0001")
+        verify(!board.streamReconnecting)
+    }
+
+    // A board after a gap keeps no history before it: its own position is
+    // the start, and its check is the start's.
+    function test_aBoardAfterAGapTakesItsOwnCheckAsTheStarts_data() {
+        return [{tag: "in check", fen: "4k3/8/8/8/8/8/8/4K2r w - - 0 3", inCheck: true},
+                {tag: "not in check", fen: "4k3/8/8/8/8/8/8/R3K3 w - - 0 3", inCheck: false}]
+    }
+
+    function test_aBoardAfterAGapTakesItsOwnCheckAsTheStarts(data) {
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        app.openGame("gapped01")
+        var snapshot = Object.assign(boardState("gapped01"), {
+            position_id: 10, fen: afterE4, turn: "black", position_history: [startFen, afterE4],
+            move_history: ["e4"], capture_history: [], initial_in_check: false
+        })
+        endpoint.reply(snapshot)
+        var board = screen.item
+        compare(board.initialInCheck, false)
+        endpoint.reply(Object.assign({}, snapshot, {
+            position_id: 12, previous_position_id: 11, fen: data.fen, turn: "white", in_check: data.inCheck,
+            position_history: null, move_history: null, capture_history: null, initial_in_check: undefined
+        }))
+        verify(board.moveHistoryIncomplete)
+        compare(board.positionHistory, [data.fen])
+        compare(board.initialInCheck, data.inCheck)
+    }
+
+    // A live board dates each capture by its ply for Review, from the
+    // history's own captures on; a move that takes nothing adds none.
+    function test_aLiveBoardDatesItsCapturesForReview() {
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterD5 = "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var afterCapture = "rnbqkbnr/ppp1pppp/8/3P4/8/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2"
+        var afterNf6 = "rnbqkb1r/ppp1pppp/5n2/3P4/8/8/PPPP1PPP/RNBQKBNR w KQkq - 1 3"
+        app.openGame("captures1")
+        var snapshot = Object.assign(boardState("captures1"), {
+            position_id: 10, fen: afterE4, turn: "black", position_history: [startFen, afterE4],
+            move_history: ["e4"], capture_history: []
+        })
+        endpoint.reply(snapshot)
+        var board = screen.item
+        compare(board.captureHistory, [])
+        function append(id, fen, turn, san, capture) {
+            var next = Object.assign({}, snapshot, {
+                position_id: id, previous_position_id: id - 1, fen: fen, turn: turn,
+                position_history: null, move_history: null, capture_history: null, appended_move: san
+            })
+            if (capture) next.appended_capture = capture
+            endpoint.reply(next)
+        }
+        append(11, afterD5, "white", "d5")
+        compare(board.captureHistory, [])
+        append(12, afterCapture, "black", "exd5", "bP")
+        compare(board.captureHistory, [{ply: 3, piece: "bP"}])
+        append(13, afterNf6, "white", "Nf6")
+        compare(board.moveHistory, ["e4", "d5", "exd5", "Nf6"])
+        compare(board.captureHistory, [{ply: 3, piece: "bP"}])
+    }
+
+    // A preview names its game: one for another game is not this board's,
+    // even without a request to match.
+    function test_aPreviewForAnotherGameIsIgnored() {
+        app.openGame("active")
+        endpoint.reply(boardState("active"))
+        var board = screen.item
+        verify(board.submitMove("e2", "e4", null))
+        endpoint.reply({type: "MovePreview", game_id: "other001", turn: "black", last_move: ["d2", "d4"],
+                        fen: "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1",
+                        white_time_ms: 600000, black_time_ms: 600000, in_check: false})
+        compare(board.previewFen, "")
+        compare(board.fen, startFen)
     }
 
     // A backend that sends no initial_in_check still marks a start in
@@ -8289,7 +8432,11 @@ TestCase {
                 reason: "Not your turn, or game already over",
                 status: "Move rejected: Not your turn, or game already over"},
             {tag: "a held wait", held: true, preview: false, retry: 5000,
-                reason: "Too many moves. Wait before trying again.", status: ""}
+                reason: "Too many moves. Wait before trying again.", status: ""},
+            {tag: "a held wait of a millisecond", held: true, preview: false, retry: 1,
+                reason: "Too many moves. Wait before trying again.", status: ""},
+            {tag: "a wait of 0 ms is no wait", held: true, preview: false, retry: 0,
+                reason: "Wait for your move to be sent.", status: "Move not sent: Wait for your move to be sent."}
         ]
     }
 
@@ -8307,7 +8454,7 @@ TestCase {
         }
         var rejection = {type: "MoveRejected", game_id: "active", request_id: requestId, reason: data.reason}
         if (data.held) rejection.held = true
-        if (data.retry) rejection.retry_after_ms = data.retry
+        if (data.retry !== undefined) rejection.retry_after_ms = data.retry
         endpoint.reply(rejection)
         compare(board.fen, startFen)
         compare(board.boardNotice === null ? "" : board.boardNotice.text, data.status)
@@ -15946,7 +16093,9 @@ TestCase {
             {tag: "missing intermediate position", gap: true},
             {tag: "explicit wrong predecessor", wrong: true},
             {tag: "full prefix for another game", other: true},
-            {tag: "terminal after incomplete history", incomplete: true}
+            {tag: "terminal after incomplete history", incomplete: true},
+            // The board read the start from its own board, though not the moves.
+            {tag: "terminal after incomplete history on Board", before: true, incomplete: true, boardStart: true}
         ]
     }
 
@@ -16001,7 +16150,7 @@ TestCase {
         verify(board.gameOver && !board.finalPositionUnavailable && !board.moveInputAvailable)
         compare(board.liveFen, finalFen)
         compare(board.reviewTerminalLineHash, "terminal")
-        compare(board.reviewInitialFen, data.verified ? startFen : "")
+        compare(board.reviewInitialFen, data.verified || data.boardStart ? startFen : "")
         var positions = data.intermediate ? [startFen, afterE4, afterD5, afterCapture]
             : data.unchanged ? [startFen, afterE4] : data.replacement ? [startFen, afterD4] : [startFen, afterE4, afterE5]
         var moves = data.intermediate ? ["e4", "d5", "exd5"]
@@ -16017,7 +16166,7 @@ TestCase {
         compare(attachment, [{type: data.gap ? "RequestBoardSnapshot" : "LeaveGame", game_id: gameId}])
         findChild(board, "reviewFinishedGameButton").clicked()
         var retry = gameMoveRequests()[1]
-        compare(retry.expected_initial_fen, data.verified ? startFen : undefined)
+        compare(retry.expected_initial_fen, data.verified || data.boardStart ? startFen : undefined)
         compare(retry.expected_line_hash, "terminal")
     }
 

@@ -506,6 +506,8 @@ TestCase {
     function test_premoveWhileTheOwnMoveIsSent_data() {
         return [
             {tag: "separate updates", accepted: true},
+            // The move's answer may come only with a later board.
+            {tag: "separate updates, the answer with the reply", accepted: true, lateRelease: true},
             {tag: "combined update", combined: true, send: true},
             {tag: "combined update while the preview is hidden", combined: true, hidden: true, send: true},
             {tag: "combined update with move confirmation", combined: true, confirm: true, send: true},
@@ -596,6 +598,8 @@ TestCase {
             endpoint.reply(opening)
             compare(board.fen, start)
             compare(board.pendingPremove, null)
+            // It goes quietly: it is never tried against the old board's moves.
+            compare(board.boardNotice, null)
             compare(sentMoves().length, 1)
             return
         }
@@ -612,7 +616,7 @@ TestCase {
         delete accepted.move_history
         accepted.appended_move = "e4"
         accepted.position_id = 2
-        accepted.resolved_move_request_id = request.request_id
+        if (!row.lateRelease) accepted.resolved_move_request_id = request.request_id
         endpoint.reply(accepted)
         compare(board.pendingPremove.to, "f3")
         compare(sentMoves().length, 1)
@@ -623,6 +627,7 @@ TestCase {
         reply.appended_move = "e5"
         reply.position_id = 3
         reply.legal_moves = [{from: "g1", to: "f3", promotion: null}]
+        if (row.lateRelease) reply.resolved_move_request_id = request.request_id
         endpoint.reply(reply)
         compare(sentMoves().length, 2)
         compare(sentMoves()[1].from, "g1")
@@ -639,10 +644,12 @@ TestCase {
             {tag: "move rejected", rejected: true},
             {tag: "move settled without landing", settled: true},
             {tag: "preview then reply", stepwise: true, keeps: true},
+            {tag: "preview then reply, the answer with the reply", stepwise: true, lateRelease: true, keeps: true},
             {tag: "preview and reply together", keeps: true},
             // Only a known side tells the reply's board as ours.
             {tag: "preview and reply together, its side unverified", unverified: true},
-            {tag: "another move landed with a reply", otherMove: true}
+            {tag: "another move landed with a reply", otherMove: true},
+            {tag: "another move landed alone", otherAlone: true}
         ]
     }
 
@@ -678,11 +685,16 @@ TestCase {
         } else if (row.settled) {
             first.resolved_move_request_id = request.request_id
             endpoint.reply(first)
+        } else if (row.otherAlone) {
+            var elsewhere = state([opening, afterKd2], ["Kd2"], "black")
+            elsewhere.position_id = 2
+            elsewhere.resolved_move_request_id = request.request_id
+            endpoint.reply(elsewhere)
         } else {
             if (row.stepwise) {
                 var landed = state([opening, afterKe2], ["Ke2"], "black")
                 landed.position_id = 2
-                landed.resolved_move_request_id = request.request_id
+                if (!row.lateRelease) landed.resolved_move_request_id = request.request_id
                 endpoint.reply(landed)
                 verify(loader.item !== null, "kept through the preview landing")
             }
@@ -690,7 +702,7 @@ TestCase {
             var reply = state([opening, own, own.replace("7k/", "6k1/").replace(" b - - 1 1", " w - - 2 2")],
                               [row.otherMove ? "Kd2" : "Ke2", "Kg8"], "white")
             reply.position_id = 3
-            if (!row.stepwise) reply.resolved_move_request_id = request.request_id
+            if (!row.stepwise || row.lateRelease) reply.resolved_move_request_id = request.request_id
             if (row.unverified) reply.your_color_unverified = true
             reply.legal_moves = promotions
             endpoint.reply(reply)
