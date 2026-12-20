@@ -112,6 +112,10 @@ launcher's `for…of` over `library.applications` becomes an index loop.
 Without the second change, launching the app by name stops on a `TypeError`.
 Each change applies only while the original line is there, and a rebuild
 with nothing new compiles nothing.
+One input difference from the tablet: on Qt 6.4 a second finger tap within
+the double-tap time (400 ms) on a MouseArea that took the first is lost
+(Round 144), so a quick double tap on a stepper or Next counts once in
+the emulator. Qt 6.5 and later click both, as the tablet will.
 
 For a quick frontend-only redeploy into an already running emulator:
 
@@ -1555,6 +1559,30 @@ on, the same in the guarded build and the one before Round 141. On the
 board's Actions sheet the palm's own lift closes the sheet, as any tap
 outside it does, in both builds; a palm rejection the app has never had
 would be needed to keep it open.
+
+Round 144 ran the monkey with fingers. A scratch copy of tst_monkey.qml
+tapped by touch, at real speed, and after 40% of its taps tapped the
+same point again: three in four soon (0 to 350 ms later), the rest after
+1 to 1.6 s. It checked every swallow against the window the last tap's
+release and its first drawn frame allow, that a quick re-tap on a control
+that had changed was swallowed and one on an unchanged control was not,
+and that a slow re-tap was never swallowed. Four seeds of 1,500 steps on
+Qt 6.4.2 and on 6.12.1 (about 4,700 touch taps) found no fault in the
+guard: all 333 quick re-taps on a changed control were swallowed, none of
+the 254 slow ones, and no swallow came later than 350 ms after the last
+release. It did find a Qt quirk. On 6.4.2, 53 touch taps clicked nothing,
+each within 334 ms of an earlier touch, and a second touch 50 ms later
+clicked; on 6.12.1 none did. Reduced to two touch taps on a bare
+MouseArea, Qt 6.4.2 loses the second whenever it comes within the
+double-tap time (400 ms) of the last touch a MouseArea took, near the
+same point (a touch a TapHandler takes in between does not count, one
+on another MouseArea does); 6.5.3, 6.7.3, 6.8.3, 6.9.3 and 6.12.1 click
+both, and a TapHandler clicks both on every version. The
+tablet's SDK needs Qt 6.5 or later and AppLoad already calls a Qt 6.7
+function, so only the emulator image (Qt 6.4) shows it; nothing in the
+app handles a double click, so on the tablet's Qt a quick second tap is
+an ordinary tap. The touch copy is not part of the tree: tst_monkey.qml
+is the stress suite's judge, and its mouse taps stay as they are.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
