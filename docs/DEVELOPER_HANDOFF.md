@@ -1426,6 +1426,38 @@ close it.
 The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3436);
 an earlier 6.12.1 run, beside the monkey's load, had the QR failure above.
 
+Round 140 judged again the 57 changes neither monkey reached, each read
+against its callers and, where in doubt, run against a new test. Five
+were gaps in the tests, now pinned:
+- Confirm under a parked move is the drawn-out answer and Cancel stays
+  plain (`test_confirmAndCancelSplitTheirRow` checks it too);
+- settings that arrive while a screen without the board's choices shows
+  (History, at sign-in) touch no property that screen lacks: pushing the
+  auto-queen choice into it put an error in the log
+  (`test_settingsOnAnotherScreenTouchOnlyItsOwnChoices` in
+  tst_app_message_routing.qml);
+- a tap on the board's move strip while a move tried in Explore is on
+  its way stays put: stepping away dropped that move's answer, since it
+  no longer matched the board (`test_theMoveStripWaitsForAnExploreAnswer`
+  in tst_live_confirm_explore.qml);
+- a Review draft keeps the game's summary, so it reopens from any screen
+  with its opponent named, and a review opened without a summary still
+  keeps its lines (`test_aDraftKeepsItsGamesSummary` in
+  tst_review_explore.qml; one change dropped the summary, the other
+  threw before the draft was written).
+Confirm and Cancel's widths, two more of the 57, were pinned in round
+139 (above). The other 50 are the same in practice or cannot be reached:
+reopening a draft from History sets the Loader's source to the one it
+has, which loads nothing; the board's Explore guards and Review's delete
+and opening-move guards sit behind controls that are disabled or covered
+(the promotion picker covers the board) in the states they refuse;
+promotion choices are never one; a finished board returns before the
+notice rule, so a rematch refusal's binding to the position is never
+read; a finished clock shows its base time whatever its receipt time;
+and the rest are a pixel's clamp, a one-character length or a value read
+only where another term already decides.
+The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3439).
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps

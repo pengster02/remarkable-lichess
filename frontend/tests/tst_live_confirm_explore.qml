@@ -234,6 +234,8 @@ TestCase {
         compare(cancel.x, confirm.width + row.spacing)
         compare(cancel.x + cancel.width, row.width)
         compare(confirm.width, cancel.width)
+        // Confirm is the answer drawn out; Cancel stays plain.
+        verify(confirm.highlighted && !cancel.highlighted)
     }
 
     function test_previewShowsCastlingPromotionAndCheck_data() {
@@ -688,6 +690,43 @@ TestCase {
     // While a move tried is on its way its square stays chosen and a reply
     // for another request is no answer to it. A failure's notice outlasts a
     // board of the same position, and a later answer clears it.
+    // A tap on the move strip while a move tried is on its way stays put:
+    // stepping away would drop that move's answer.
+    function test_theMoveStripWaitsForAnExploreAnswer() {
+        var afterBc4 = "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+        open(correspondence())
+        startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"}])
+        board.onBoardGesture("g1", "f3")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterNf3, "Nf3",
+                                    {legal_moves: [{from: "b8", to: "c6", promotion: null, san: "Nc6"}]}))
+        board.onBoardGesture("b8", "c6")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterNc6, "Nc6",
+                                    {legal_moves: [{from: "f1", to: "c4", promotion: null, san: "Bc4"}]}))
+        board.onBoardGesture("f1", "c4")
+        var pending = last("MakeAnalysisMove")
+        compare(pending.fen, afterNc6)
+        settle()
+        var row = findChild(board, "recentMoveLine")
+        compare(row.whiteMove.san, "Nf3")
+        var cell = findChild(row, "whiteMoveMouseArea")
+        verify(waitForRendering(row))
+        mouseClick(cell, cell.width / 2, cell.height / 2)
+        compare(board.exploreIndex, 2)
+        compare(board.fen, afterNc6)
+        endpoint.reply(analysisMove(pending, afterBc4, "Bc4"))
+        compare(board.exploreIndex, 3)
+        compare(board.fen, afterBc4)
+        // Once answered, the strip steps along the line again.
+        settle()
+        row = findChild(board, "recentMoveLine")
+        compare(row.whiteMove.san, "Nf3")
+        cell = findChild(row, "whiteMoveMouseArea")
+        verify(waitForRendering(row))
+        mouseClick(cell, cell.width / 2, cell.height / 2)
+        compare(board.exploreIndex, 1)
+        compare(board.fen, afterNf3)
+    }
+
     function test_exploreKeepsItsMoveUntilItsOwnAnswer() {
         open(correspondence())
         startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"},

@@ -13965,6 +13965,17 @@ TestCase {
         compare(screen.item.pieceSet, "merida")
     }
 
+    // Settings that arrive while a screen without the board's choices shows
+    // (History here) change the app's choices and touch no property the
+    // screen lacks.
+    function test_settingsOnAnotherScreenTouchOnlyItsOwnChoices() {
+        failOnWarning(/non-existent property|TypeError/)
+        verify(!screen.item.hasOwnProperty("autoQueen"))
+        endpoint.reply({type: "SettingsState", from_lichess: true, auto_queen: "always", confirm_moves: "always"})
+        compare(app.autoQueen, "always")
+        compare(app.confirmMoves, "always")
+    }
+
     // Until settings load, the app holds the backend's own defaults: a save
     // made first changes nothing the user did not touch.
     function test_aSaveBeforeSettingsLoadKeepsTheDefaults() {

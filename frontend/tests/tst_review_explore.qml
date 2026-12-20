@@ -731,6 +731,36 @@ TestCase {
         verify(!findChild(app, "variationRecoveryButton").visible)
     }
 
+    // A draft keeps what Review knew of its game, so it reopens from any
+    // screen with its opponent named, History's list or not.
+    function test_aDraftKeepsItsGamesSummary() {
+        openReplay("summary1", [], [startFen], "line", "fail")
+        compare(review.game.opponent_name, "summary1")
+        review.beginExploration()
+        position(startFen, [{from: "d2", to: "d4"}])
+        move("d2", "d4", "d4", d4)
+        app.navigateTo("HomeScreen.qml")
+        var draft = app.recoverableVariationGames.find(function(candidate) { return candidate.gameId === "summary1" })
+        verify(draft)
+        compare(draft.game.game_id, "summary1")
+        compare(draft.game.opponent_name, "summary1")
+
+        // A review opened without a summary keeps its line all the same.
+        app.openGameReview("bare0001", null, false)
+        var reviewId = lastSent().request_id
+        endpoint.reply({type: "GameMoves", game_id: "bare0001", request_id: reviewId, moves: [], fens: [startFen],
+                        line_hash: "bare", variation_storage: true})
+        review = screen.item
+        compare(review.game, null)
+        endpoint.reply({type: "ReviewVariationsLoadFailed", review_id: reviewId,
+                        message: "Could not load saved variations."})
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}])
+        move("e2", "e4", "e4", e4)
+        app.navigateTo("HomeScreen.qml")
+        compare(draftSans("bare0001"), ["e4"])
+    }
+
     // Every standard game starts from the same position, so only drafts of
     // the same game are taken over by a review's own draft.
     function test_anotherGamesDraftAtTheSamePositionIsKept() {
