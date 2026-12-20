@@ -206,6 +206,24 @@ def main():
     lines = source.split("\n")
     env = dict(os.environ, QT_QPA_PLATFORM=os.environ.get("QT_QPA_PLATFORM", "offscreen"),
                LANG=os.environ.get("LANG", "C.UTF-8"))
+    # Each function named must be one its file has: a name qmltestrunner
+    # cannot find (a typo, or two specs given as one argument) fails every
+    # changed copy, which would read as all caught.
+    for spec in tests:
+        path, _, functions = spec.partition("@")
+        if not functions.split():
+            continue
+        listing = subprocess.run([QMLTESTRUNNER, "-input", path, "-import", "frontend/ui",
+                                  "-import", "frontend/tests/imports", "-functions"],
+                                 cwd=REPO, env=env, capture_output=True, text=True, errors="replace")
+        known = {line.strip()[:-2] for line in (listing.stdout + listing.stderr).splitlines()
+                 if line.strip().endswith("()")}
+        # Case::test_name, or Case::test_name:data_tag for one row.
+        unknown = [name for name in functions.split()
+                   if name not in known and name.rsplit(":", 1)[0] not in known]
+        if unknown:
+            sys.exit(path + " has no test function " + ", ".join(unknown) +
+                     " (give one path@Case::test_a Case::test_b spec per argument)")
     base = os.environ.get("WORK", os.path.join(os.environ.get("TMPDIR", "/tmp"), "remarkable-lichess-mutation"))
     os.makedirs(base, exist_ok=True)
     work = tempfile.mkdtemp(prefix="sweep-", dir=base)

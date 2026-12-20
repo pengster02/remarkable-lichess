@@ -137,8 +137,10 @@ QtObject {
     // as time gone by, as it is for the wait; a clock set forward reads the
     // same, so this can fall short of the wait. It exceeds it only as a
     // deadline can read late (see setBack).
-    function knownLeft() {
-        var now = cooldown.wallClock()
+    // `at`: the caller's own reading of the clock, so what it saves beside
+    // the time left is the same instant (by default the clock now).
+    function knownLeft(at) {
+        var now = at === undefined ? cooldown.wallClock() : at
         var known = 0
         for (var i = 0; i < cooldown.counts.length; ++i) {
             var count = cooldown.counts[i]

@@ -8128,10 +8128,12 @@ TestCase {
 
     // No board says a declined takeback may be offered again: the board's
     // own timer brings the offer back when Lichess's wait runs out, even a
-    // wait of a millisecond. A newer board's wait replaces the one running.
+    // wait of a millisecond, or the 0 the backend sends for less. A newer
+    // board's wait replaces the one running.
     function test_theTakebackOfferReturnsWhenItsWaitRunsOut_data() {
         return [{tag: "a wait of 200 ms", waitMs: 200, back: true},
                 {tag: "a wait of a millisecond", waitMs: 1, back: true},
+                {tag: "a wait under a millisecond, sent as 0", waitMs: 0, back: true},
                 {tag: "a newer board's longer wait", waitMs: 200, nextWaitMs: 600000, back: false}]
     }
 

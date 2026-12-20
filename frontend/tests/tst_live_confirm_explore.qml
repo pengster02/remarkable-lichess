@@ -438,6 +438,24 @@ TestCase {
         settle()
     }
 
+    // Opening another game while exploring refreshes what the screen showed,
+    // the explored position and its move, against the next game's board.
+    function test_aGameChangeWhileExploringRefreshesTheExploredSquares() {
+        app.setConfirmMoves("never")
+        open(correspondence())
+        startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"}])
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterNf3, "Nf3"))
+        settle()
+        compare(board.fen, afterNf3)
+        app.openGame("other")
+        endpoint.reply(correspondence({game_id: "other"}))
+        verify(!board.exploring)
+        compare(board.fen, afterE5)
+        compare(board.flashSquares.slice().sort(), ["e5", "e7", "f3", "g1"])
+    }
+
     function test_exploreIsOfferedOnlyInGamesWithoutARealtimeClock() {
         open(realtime({fen: afterE5, position_history: [afterE5]}))
         verify(!openActions().visible)

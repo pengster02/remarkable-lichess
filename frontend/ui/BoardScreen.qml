@@ -2742,8 +2742,6 @@ Rectangle {
     // the lichess mobile pattern of confirming in the player area rather than
     // over the board. Their page backdrop covers only the dock. Covers are flat
     // theme fills: translucency is flat gray on e-ink.
-    readonly property bool pageOverlayOpen: boardScreen.showGameActions || boardScreen.showMoves ||
-        (boardScreen.streamFailureNeedsDetails && boardScreen.showStreamFailureDetails)
     // Docks grow upward over the board only when a short screen leaves less
     // than the minimum prompt height below it.
     readonly property real promptDockTop: Math.max(0, Math.min(
@@ -4353,6 +4351,10 @@ Rectangle {
                  boardScreen.sameHistory(fullMoves.slice(0, viewedPly), boardScreen.moveHistory.slice(0, viewedPly)) &&
                  boardScreen.sameHistory(fullPositions.slice(0, viewedPly + 1),
                                          boardScreen.positionHistory.slice(0, viewedPly + 1))))
+            // Explore's position is what the screen shows until the next
+            // game's board is drawn; stopExploring puts the old game's live
+            // position back first, which the screen never showed.
+            var shownBefore = gameChanged && boardScreen.exploring ? boardScreen.captureBoardAppearance() : null
             if (gameChanged) {
                 boardScreen.stopExploring(true)
                 boardScreen.leaveGameView()
@@ -4439,8 +4441,8 @@ Rectangle {
                 initialInCheck = msg.in_check === true
                 boardScreen.captureHistory = null
             }
-            var previous = boardChanged || initialInCheck !== boardScreen.initialInCheck
-                ? boardScreen.captureBoardAppearance() : null
+            var previous = shownBefore || (boardChanged || initialInCheck !== boardScreen.initialInCheck
+                ? boardScreen.captureBoardAppearance() : null)
             boardScreen.initialInCheck = initialInCheck
             if (awaitingFinal) boardScreen.legalMoves = []
             else if (boardChanged || startChanged) boardScreen.legalMoves = msg.legal_moves
@@ -4542,9 +4544,11 @@ Rectangle {
             boardScreen.drawClaim = msg.draw_claim || ""
             boardScreen.canOfferTakeback = msg.can_offer_takeback || false
             takebackWait.stop()
+            // The backend counts the wait in whole milliseconds, rounded down:
+            // the last part of one comes as 0, a wait that is all but over.
             if (!boardScreen.canOfferTakeback && typeof msg.takeback_available_in_ms === "number" &&
-                    msg.takeback_available_in_ms > 0) {
-                takebackWait.interval = Math.min(msg.takeback_available_in_ms, 2147483647)
+                    msg.takeback_available_in_ms >= 0) {
+                takebackWait.interval = Math.max(1, Math.min(msg.takeback_available_in_ms, 2147483647))
                 takebackWait.start()
             }
             giveTimeWait.stop()

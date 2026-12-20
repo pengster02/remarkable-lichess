@@ -499,6 +499,16 @@ TestCase {
         compare(cooldown.knownLeft(), 0)
     }
 
+    // Read at a time the caller gives, the time left is as of that time:
+    // what it saves beside it is the same instant.
+    function test_theKnownLeftIsAsOfTheTimeGiven() {
+        var cooldown = shiftedCooldown()
+        verify(cooldown.extend(5000))
+        var at = cooldown.wallClock()
+        compare(cooldown.knownLeft(at) - cooldown.knownLeft(at + 1000), 1000)
+        compare(cooldown.knownLeft(at - 60000), 0, "a time before the wait was read")
+    }
+
     // The tests below pin the boundaries, to the millisecond, of the
     // changes a mutation sweep found the tests above let through and that
     // a run beside the original showed to matter.
