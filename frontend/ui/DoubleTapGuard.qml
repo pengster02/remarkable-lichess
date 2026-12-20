@@ -42,6 +42,18 @@ import "SwipeGesture.js" as SwipeGesture
 // while frameSwapped comes only from loops that send it, and the tablet's
 // (libqsgepaper's EPRenderLoop) is its own.
 //
+// A tap made before the first tap's answer was drawn can land anywhere:
+// a re-tap a hand's width along a wide button the panel has not yet
+// answered, or a finger already on its way to the next choice. Where it
+// lands on a part of the window that answer brought up (the screen it
+// opened, a sheet or dialog it showed), it aims at something nobody saw,
+// near the first tap or not, and is swallowed too. The parts are the
+// window's visible items down to partDepth levels, a Loader counting as
+// one level with what it loaded, as they stood when the first tap was
+// pressed, before its control had it. As with the longer window, only a
+// finger's and the pen's event times date such a press, and only a window
+// that reports its frames says when the answer was drawn.
+//
 // It takes no space and no press of its own: its handlers reach the whole
 // window through their margin, the watcher only watches,
 // and the swallower is enabled only for a press it takes. main.qml puts it
@@ -52,7 +64,8 @@ Item {
     property Item scope: parent
     // The last tap, as {x, y, released (event time), wall (Date.now() when
     // the finger lifted), item, text, checked, state, realClock (event
-    // times run with the wall clock)}; null after a drag or a cancel.
+    // times run with the wall clock), parts (the window's parts when it
+    // was pressed)}; null after a drag or a cancel.
     property var lastTap: null
     // When the window first drew a frame after the last tap, 0 until then.
     property real tapShownAt: 0
@@ -73,6 +86,10 @@ Item {
     // look quick: past this much wall time a tap is never a double tap's
     // second. Generous, since the first tap's screen loads in between.
     readonly property int wallLimit: Math.max(1500, doubleTapGuard.interval * 3)
+    // How deep under the scope a part of the window lies: the screen and
+    // the top bar, what each holds, and what that holds. A screen's sheets
+    // and dialogs sit there.
+    readonly property int partDepth: 3
 
     width: 0
     height: 0
@@ -107,6 +124,55 @@ Item {
         return Math.min(Math.max(0, shown - last.wall), doubleTapGuard.wallLimit)
     }
 
+    function isLoader(item) {
+        return "sourceComponent" in item && "asynchronous" in item && "progress" in item
+    }
+
+    // The window's visible parts, down to partDepth levels below the scope.
+    function parts() {
+        var found = []
+        var visit = function(item, depth) {
+            var kids = item.children
+            for (var i = 0; i < kids.length; ++i) {
+                var kid = kids[i]
+                if (!kid.visible) continue
+                found.push(kid)
+                // What a Loader loaded stands at the Loader's own level.
+                var next = doubleTapGuard.isLoader(kid) ? depth : depth + 1
+                if (next <= doubleTapGuard.partDepth) visit(kid, next)
+            }
+        }
+        if (doubleTapGuard.scope) visit(doubleTapGuard.scope, 1)
+        return found
+    }
+
+    // Whether `item` lies in a part of the window that is not one of
+    // `before`: one brought up since those were taken.
+    function inNewPart(item, before) {
+        var chain = []
+        for (var at = item; at && at !== doubleTapGuard.scope; at = at.parent) chain.unshift(at)
+        if (!item || chain.length === 0 || chain[0].parent !== doubleTapGuard.scope) return false
+        var depth = 1
+        for (var i = 0; i < chain.length && depth <= doubleTapGuard.partDepth; ++i) {
+            if (before.indexOf(chain[i]) < 0) return true
+            if (!doubleTapGuard.isLoader(chain[i])) depth += 1
+        }
+        return false
+    }
+
+    // A press made before the last tap's answer was drawn, on a part of
+    // the window that answer brought up. `gap` is the event-time gap from
+    // the last tap's release; when it does not run (an event clock left
+    // still), the press is dated by when it arrived.
+    function unseen(last, now, gap, wallGap, realClock, delay) {
+        if (!last.realClock || !realClock || !doubleTapGuard.framesReported ||
+                !last.parts || now.item === null) return false
+        if (wallGap < 0 || wallGap >= doubleTapGuard.wallLimit + delay) return false
+        var madeAt = gap > 0 ? last.wall + gap : Date.now()
+        if (doubleTapGuard.tapShownAt > 0 && madeAt >= doubleTapGuard.tapShownAt) return false
+        return doubleTapGuard.inNewPart(now.item, last.parts)
+    }
+
     function near(ax, ay, bx, by) {
         var dx = ax - bx
         var dy = ay - by
@@ -121,12 +187,17 @@ Item {
         var gap = last ? time - last.released : -1
         var wallGap = last ? Date.now() - last.wall : -1
         var delay = last ? doubleTapGuard.answerDelay(last, realClock === true) : 0
-        doubleTapGuard.swallowing = last !== null && now.item !== null &&
-            gap >= 0 && gap < doubleTapGuard.interval + delay &&
-            wallGap >= 0 && wallGap < doubleTapGuard.wallLimit + delay &&
-            doubleTapGuard.near(x, y, last.x, last.y) && doubleTapGuard.changed(last, now)
+        doubleTapGuard.swallowing = last !== null && now.item !== null && (
+            (gap >= 0 && gap < doubleTapGuard.interval + delay &&
+             wallGap >= 0 && wallGap < doubleTapGuard.wallLimit + delay &&
+             doubleTapGuard.near(x, y, last.x, last.y) && doubleTapGuard.changed(last, now)) ||
+            doubleTapGuard.unseen(last, now, gap, wallGap, realClock === true, delay))
+        // A swallowed press keeps the first tap's parts; only a finger's or
+        // the pen's press that counts takes the window's parts afresh,
+        // before its control has it.
         doubleTapGuard.pressed = {x: x, y: y, control: now, time: time, wall: Date.now(),
-            realClock: realClock === true}
+            realClock: realClock === true,
+            parts: doubleTapGuard.swallowing || realClock !== true ? null : doubleTapGuard.parts()}
         if (doubleTapGuard.swallowing) doubleTapGuard.swallowedCount += 1
     }
 
@@ -148,12 +219,12 @@ Item {
             var last = doubleTapGuard.lastTap
             doubleTapGuard.lastTap = {x: x, y: y, released: time, wall: lifted,
                 item: last.item, text: last.text, checked: last.checked, state: last.state,
-                realClock: pressed.realClock}
+                realClock: pressed.realClock, parts: last.parts}
         } else {
             var c = pressed.control
             doubleTapGuard.lastTap = {x: x, y: y, released: time, wall: lifted,
                 item: c.item, text: c.text, checked: c.checked, state: c.state,
-                realClock: pressed.realClock}
+                realClock: pressed.realClock, parts: pressed.parts}
             doubleTapGuard.tapShownAt = 0
             answerSettle.restart()
         }

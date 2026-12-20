@@ -399,4 +399,125 @@ TestCase {
         verify(primary.text !== "Resign", "a tap after a drag arms as usual")
         compare(guard.swallowedCount, 0)
     }
+
+    // Whether `item` lies inside `part`.
+    function within(item, part) {
+        for (var at = item; at; at = at.parent)
+            if (at === part) return true
+        return false
+    }
+
+    // A far tap made while the app still built the first tap's screen
+    // lands on that screen before anyone saw it, before even its layout
+    // was done: a re-tap along a wide button, or a finger already on its
+    // way to the next choice. It is the first tap's too, and so is the
+    // next one made before any frame. A mouse keeps the plain rule, and so
+    // does a window that never reports its frames.
+    function test_aFarTapMadeWhileTheAppWasBusyIsTheFirstTaps_data() {
+        return [
+            {tag: "touch", realClock: true, frames: true, swallowed: true},
+            {tag: "mouse", realClock: false, frames: true, swallowed: false},
+            {tag: "touch, no frames reported", realClock: true, frames: false, swallowed: false}
+        ]
+    }
+
+    function test_aFarTapMadeWhileTheAppWasBusyIsTheFirstTaps(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var history = centre(findChild(app, "homeGameHistory"))
+        wait(guard.wallLimit + 100)
+        verify(guard.framesReported)
+        guard.framesReported = data.frames
+        guard.press(p.x, p.y, 1000, data.realClock)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        testCase.slowLoadMs = 800
+        holdTheLoad()
+        testCase.slowLoadMs = 0
+        // Where Dark mode's switch is going, far from Settings on Home:
+        // whatever of Settings stands there now takes the press.
+        var darkMode = findChild(findChild(app, "darkModeSetting"), "settingsToggleTapArea")
+        var q = darkMode.mapToItem(app, darkMode.width / 2, darkMode.height / 2)
+        verify(!guard.near(q.x, q.y, p.x, p.y))
+        verify(within(guard.control(q.x, q.y).item, screen.item), "Settings takes the press")
+        guard.press(q.x, q.y, 1701, data.realClock)
+        compare(guard.swallowing, data.swallowed)
+        guard.release(q.x, q.y, 1702)
+        // Then where History was on Home, far from both.
+        verify(!guard.near(history.x, history.y, q.x, q.y))
+        verify(within(guard.control(history.x, history.y).item, screen.item), "Settings takes the press")
+        guard.press(history.x, history.y, 1801, data.realClock)
+        compare(guard.swallowing, data.swallowed)
+        guard.release(history.x, history.y, 1802)
+        compare(guard.swallowedCount, data.swallowed ? 2 : 0)
+    }
+
+    // Once the first tap's answer is drawn, a far tap is a choice, however
+    // soon it comes.
+    function test_aFarTapAfterTheAnswerWasDrawnIsItsOwnChoice() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        wait(guard.wallLimit + 100)
+        var start = Date.now()
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        var q = centre(findChild(findChild(app, "darkModeSetting"), "settingsToggleTapArea"))
+        tryVerify(function() { return guard.tapShownAt > 0 }, 2000)
+        verify(!guard.near(q.x, q.y, p.x, p.y))
+        guard.press(q.x, q.y, 1001 + Date.now() - start, true)
+        verify(!guard.swallowing)
+        guard.release(q.x, q.y, 1002 + Date.now() - start)
+    }
+
+    // A quick tap on what was already there counts, drawn or not: a
+    // piece's square, then where it goes, before the tablet has shown the
+    // piece picked up.
+    function test_aQuickTapOnWhatWasAlreadyThereCounts() {
+        openBoardActions()
+        screen.item.showGameActions = false
+        wait(guard.wallLimit + 100)
+        var g1 = findChild(app, "boardSquare-g1")
+        var f3 = findChild(app, "boardSquare-f3")
+        var from = g1.mapToItem(app, g1.width / 2, g1.height / 2)
+        var to = f3.mapToItem(app, f3.width / 2, f3.height / 2)
+        // The board's own input takes a press on any of its squares.
+        var board = guard.control(from.x, from.y).item
+        verify(within(board, screen.item), "the board takes the press")
+        guard.press(from.x, from.y, 1000, true)
+        guard.release(from.x, from.y, 1001)
+        screen.item.onSquareTapped("g1")
+        testCase.slowLoadMs = 300
+        holdTheLoad()
+        testCase.slowLoadMs = 0
+        verify(!guard.near(to.x, to.y, from.x, from.y))
+        compare(guard.control(to.x, to.y).item, board)
+        guard.press(to.x, to.y, 1101, true)
+        verify(!guard.swallowing)
+        guard.release(to.x, to.y, 1102)
+    }
+
+    // A sheet the first tap showed is a part it brought up: a far tap on
+    // it before it was drawn is the first tap's.
+    function test_aFarTapOnASheetNotYetDrawnIsTheFirstTaps() {
+        openBoardActions()
+        screen.item.showGameActions = false
+        var p = centre(findChild(app, "boardGameActionsButton"))
+        wait(guard.wallLimit + 100)
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        screen.item.showGameActions = true
+        testCase.slowLoadMs = 300
+        holdTheLoad()
+        testCase.slowLoadMs = 0
+        var resign = find(app, "confirmActionPrimary", "Resign")
+        var q = resign.mapToItem(app, resign.width / 2, resign.height / 2)
+        verify(!guard.near(q.x, q.y, p.x, p.y))
+        verify(within(guard.control(q.x, q.y).item, findChild(app, "gameActionsLoader").item),
+               "the sheet takes the press")
+        guard.press(q.x, q.y, 1301, true)
+        verify(guard.swallowing)
+        guard.release(q.x, q.y, 1302)
+        compare(guard.swallowedCount, 1)
+    }
 }

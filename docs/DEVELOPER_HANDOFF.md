@@ -1617,6 +1617,55 @@ finger 17 times; in the 15 the copy checks (two were covered controls)
 the control pressed still took the tap. The only taps
 lost were Qt 6.4's quick second taps (32, none on 6.7.3 or 6.12.1).
 
+Round 147 closed a gap in the guard: a tap far from the first, made
+before the first tap's answer was drawn. Screens are built inside the
+tap's click handler, so on a slow tablet a finger that taps elsewhere
+during the build (a re-tap a hand's width along a wide button, or a
+finger already on its way to the next choice) waits in the queue and is
+then delivered onto the new screen's controls. The guard let it through
+because it was more than `doubleTapRadius` (48 px) from the first. It can
+be worse than an unseen control: right after Settings is built and before
+its layout runs, the point where Dark mode's switch is going holds
+Settings' Sign out. Such a press is now swallowed when it lands on a part
+of the window that answer brought up (the design note above has the
+rule). Four tests (six cases) were added to tst_double_tap.qml, a judge
+file; only lines were added, none changed:
+- a far tap made during an 800 ms build of Settings is swallowed, and so
+  is the next one before any frame (touch), but not for a mouse or a
+  window that reports no frames;
+- one made after the frame counts;
+- a quick g1–f3 move before any frame counts;
+- a far tap on the board's Actions sheet before it was drawn is
+  swallowed.
+
+Against the old guard the two swallow checks fail. With Loaders not
+counted as one level with what they load, or with the depth cut to 1, the
+sheet test fails.
+
+The all-touch monkey copy now allows a far swallow only before the last
+tap's frame. It ran four seeds of about 1,730 steps on 6.4.2, 6.7.3 and
+6.12.1 (9,744 touch taps) with nothing flagged:
+- all 474 quick re-taps on a changed control were swallowed, and none of
+  the 341 slow ones;
+- the 185 far swallows all came before the last tap's frame (the copy
+  flags any other). The 20 logged in one seed came 0–5 ms after a
+  release, at machine speed, and landed on what the last tap had opened
+  (Review's menu sheet, the PGN export dialog, a new screen's back
+  button) or on the copy's own throwaway probe areas, made that moment.
+
+The full suite passed on 6.4.2, 6.7.3 and 6.12.1 (3465), and the stock
+mouse monkey (four seeds of about 1,480 steps on 6.12.1) passed too; a
+mouse press takes no parts.
+
+The parts stop at three levels for cost. A snapshot taken at every finger
+press of the visible items three levels deep costs 0.02–0.05 ms here,
+less than the guard's look-up of the control under the press (0.09–0.34
+ms). The whole window costs 1.7–3.4 ms (Settings has 975 visible items,
+the board about 600), which would be tens of milliseconds on the tablet.
+New game's mode sections sit at level 8, so a far tap made before a mode
+switch is drawn is not covered. An in-screen switch draws within a frame
+or so; a new screen is what can take most of a second.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
@@ -2394,6 +2443,19 @@ Minimum emulator smoke test:
   the mouse event Qt makes from an unaccepted tablet event carries the
   same device and point, and a swallowed pen press is accepted, so no
   mouse event follows it.
+  A press made before the last tap's answer was drawn (by its event time,
+  or by when it arrived while no frame had come) is swallowed wherever it
+  lands when it lands on a part of the window that answer brought up: the
+  screen it opened, a sheet or dialog it showed. The parts are the visible
+  items down to `partDepth` (3) levels below the root, a Loader counting
+  as one level with what it loaded (the board's Actions sheet is
+  `gameActionsLoader`'s item), taken at each finger or pen press that
+  counts, before its control has it. Right after a screen is built, before
+  its layout runs, a press is picked against the unlaid-out screen: where
+  Dark mode's switch is going, Settings' Sign out stood. Like the longer
+  window, this needs a finger's or the pen's times and a window that
+  reports frames; quick taps on parts that were already there (a piece's
+  square, then where it goes) count as before.
 - Confirmation and promotion prompts name the move in SAN from
   `LegalMove.san`, and fall back to squares ("g1–f3") when a snapshot omits it.
 - `BoardScreen.requestGameAction` assigns a request ID. The backend runs one
