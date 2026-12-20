@@ -56,6 +56,10 @@ Item {
     property var lastTap: null
     // When the window first drew a frame after the last tap, 0 until then.
     property real tapShownAt: 0
+    // A tap that changes nothing on screen brings no frame. Once the app
+    // has been free this long after answering it, its answer counts as
+    // drawn, so a later, unrelated frame cannot stretch the window.
+    readonly property int drawnWithin: 250
     // Whether the window reports its drawn frames at all.
     property bool framesReported: false
     property var pressed: null
@@ -151,6 +155,7 @@ Item {
                 item: c.item, text: c.text, checked: c.checked, state: c.state,
                 realClock: pressed.realClock}
             doubleTapGuard.tapShownAt = 0
+            answerSettle.restart()
         }
         doubleTapGuard.swallowing = false
     }
@@ -172,6 +177,15 @@ Item {
         target: doubleTapGuard.Window.window
         function onAfterRendering() { doubleTapGuard.frameDrawn() }
         function onFrameSwapped() { doubleTapGuard.frameDrawn() }
+    }
+
+    Timer {
+        id: answerSettle
+        interval: doubleTapGuard.drawnWithin
+        onTriggered: {
+            if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0)
+                doubleTapGuard.tapShownAt = Date.now()
+        }
     }
 
     // Takes the press it was enabled for, so nothing under it has it.

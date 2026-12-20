@@ -363,6 +363,26 @@ TestCase {
         verify(guard.tapShownAt > 0)
     }
 
+    // A tap that changes nothing on screen brings no frame; its answer
+    // counts as drawn soon after, so a screen that opens a second later
+    // does not stretch the window over a tap aimed at it.
+    function test_aTapThatChangesNothingLeavesNoLongWindow() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        wait(guard.wallLimit + 100)
+        var start = Date.now()
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        tryVerify(function() { return guard.tapShownAt > 0 }, 2000)
+        verify(guard.tapShownAt - guard.lastTap.wall <= guard.drawnWithin + 200,
+               "drawn " + (guard.tapShownAt - guard.lastTap.wall) + " ms after the tap")
+        wait(1000)
+        app.navigateTo("SettingsScreen.qml")
+        guard.press(p.x + 20, p.y, 1001 + Date.now() - start, true)
+        verify(!guard.swallowing)
+        guard.release(p.x + 20, p.y, 1002 + Date.now() - start)
+    }
+
     function test_aDragLeavesNoTapBehind() {
         openBoardActions()
         guard.interval = 5000

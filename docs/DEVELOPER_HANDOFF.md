@@ -1527,6 +1527,26 @@ the longer window. A new test sends each signal alone; the
 `afterRendering` row fails on the guard before it. The full suite
 passed on Qt 6.4.2 and 6.12.1 (3458).
 
+Round 143 put the pen through the guard. QtTest has no tablet events, so
+a scratch C++ probe (Qt 6.4.2) fed tablet events in through
+`QWindowSystemInterface::handleTabletEvent`, the path a tablet driver
+takes, with `setPlatformSynthesizesMouse(false)` so Qt itself makes the
+mouse event from an unaccepted pen event, as on an embedded evdev
+platform. A pen tap reached the guard once and clicked the control; a
+pen tap 1.8 s later clicked; a pen double tap's second was swallowed. In
+the app, a pen double tap on Home's Settings opened Settings and left
+Dark mode alone, and a pen tap 800 ms later flipped it. Two side
+findings: with the platform left to make mouse events (Qt's default,
+`platformSynthesizesMouse` true), a pen tap clicks nothing, guard or no
+guard, before Round 141 too; and a platform's own mouse event beside the
+tablet event is dropped by Qt, so a guard that saw each contact twice is
+not a case Qt 6 delivers. The probe also showed that a tap that changes
+the control under it without drawing anything (its text not shown) left
+the window stretched to the 1.5 s cap, so the next pen tap 1.8 s later
+was swallowed; `drawnWithin` closes that, and a new test (a tap that
+changes nothing, then a screen that opens a second later) fails on the
+guard before it. The full suite passed on Qt 6.4.2 and 6.12.1 (3459).
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
@@ -2293,7 +2313,13 @@ Minimum emulator smoke test:
   Qt's `QQuickWindowPrivate::renderSceneGraph` emits `afterRendering`
   whatever the render loop, while `frameSwapped` comes only from loops
   that call `fireFrameSwapped`, and the tablet's (libqsgepaper's
-  `EPRenderLoop`, by its symbol list) is its own.
+  `EPRenderLoop`, by its symbol list) is its own. A tap that changes
+  nothing on screen brings no frame; `drawnWithin` (250 ms) after the app
+  has answered it, its answer counts as drawn, so a later, unrelated
+  frame cannot stretch the window. A pen tap reaches the watcher once:
+  the mouse event Qt makes from an unaccepted tablet event carries the
+  same device and point, and a swallowed pen press is accepted, so no
+  mouse event follows it.
 - Confirmation and promotion prompts name the move in SAN from
   `LegalMove.san`, and fall back to squares ("g1–f3") when a snapshot omits it.
 - `BoardScreen.requestGameAction` assigns a request ID. The backend runs one
