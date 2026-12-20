@@ -1253,6 +1253,54 @@ read one by one. Most change nothing the app reaches:
 The others change only looks no test fixes (margins, spacing, bold
 weights, z order, label widths, a radius) and are left as they are.
 
+Round 137 ran the 766 again against every test function written or
+changed since each file's sweep (232 for main.qml, 108 for BoardScreen and
+the three Review files at head), one spec per file. 27 of
+main.qml's 169 and 3 of BoardScreen's 377 are caught by tests written
+for other gaps, each failing again, by name, on a second run (five BoardScreen rows went with the fixes:
+`pageOverlayOpen`'s two, and the takeback wait's `>= 0` and its cap, now
+the fixed lines themselves). Review's survivors were then read for looks
+a test can fix, and 25 got checks:
+- the navigation strip runs edge to edge on four canvases, its eight
+  arrows stay icon-only and Exit stands out in Explore;
+- a height-bound portrait board (Paper Pro, reMarkable 2) leaves the move
+  sheet only the room for its lines;
+- a rule stands between the pairs of a line, never before a line's first
+  pair, in the game's moves and in a candidate line;
+- the menu offers PGN export only for a named game with an exporter, and
+  the opening explorer only while the backend holds the review;
+- an explorer answer is taken only when it matches its request in every
+  field (review, request, database, position);
+- the judgment badge is a disc.
+More classes of equivalents turned up in the reading:
+- `maximumLineCount: 0` for 1 on texts that do not wrap: Qt reads 0 as no
+  limit, and a text that does not wrap is one line either way;
+- z order raised by one where nothing sits between, and `preventStealing`
+  on the Review board, whose only neighbour (RefreshSwipe) watches with its
+  axes off;
+- a muted rating change of 0, already muted by the falsy test before it;
+- the cloud line's slot at the panel's minimum height (96 ≥ 80);
+- the board Grid's `rows` of 9 for 8 squares a rank;
+- next-judged-move searches past the last move, where analysis has no
+  entry;
+- saved-line and delete guards behind buttons disabled in the same state.
+BoardScreen's rows were read again where a test could still bite, and two
+gaps got tests:
+- Review opened from a board whose result is settled waits for no later
+  board (the Review call's `!finishedGameSelected` flipped);
+- an opponent's takeback offer on the board after our own cancel takes an
+  answer at once: only an answer to their offer arms the answered-offer
+  watch (two of that line's three changes).
+The rest of those rows change nothing the backend sends: Give time's days
+are a whole number above 0 and its wait comes only above 0; a declined
+takeback's wait comes near its full length, never in its last
+millisecond; the game-over dialog flag is read only with the game over,
+which sets it; game-action answers are matched by request ids unique for
+the run; an outcome's result is never empty; and the promotion piece's
+colour falls back to the turn only with no picker open.
+That leaves 703 of the 766 (main.qml 142, BoardScreen 371, Review 190),
+each read and of the kinds above.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps

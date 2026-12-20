@@ -1435,6 +1435,28 @@ TestCase {
         board.showGameActions = false
     }
 
+    // Our cancel answers no offer of the opponent's: one they make on its
+    // board takes an answer at once.
+    function test_anOfferAfterOurCancelTakesAnAnswer() {
+        var proposing = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        proposing.position_id = 5
+        proposing.takeback_offered_by_you = true
+        endpoint.reply(proposing)
+        board.requestOfferAction("Takeback", "cancel")
+        compare(sentTakebacks().length, 1)
+        endpoint.reply({type: "GameActionCompleted", game_id: "selected", action: "Takeback",
+                        request_id: sentTakebacks()[0].request_id})
+        endpoint.reply(Object.assign({}, proposing, {position_id: 6, takeback_offered_by_you: false,
+                                                     takeback_offered_by_opponent: true}))
+        verify(board.takebackOfferedByOpponent)
+        verify(!board.takebackOfferStale)
+        var accept = findChild(board, "offerAcceptButton")
+        verify(accept.visible && accept.enabled)
+        verify(findChild(board, "offerDeclineButton").enabled)
+        board.respondToOffer("accept")
+        compare(sentTakebacks().length, 2)
+    }
+
     // A cancel whose answer was lost may not have reached Lichess: while the
     // board still shows our proposal, Cancel is offered again.
     function test_aLostCancelIsOfferedAgain() {

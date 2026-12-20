@@ -14650,6 +14650,25 @@ TestCase {
         compare(screen.item.game.opponent_analysis, {accuracy: 64, blunders: 1})
     }
 
+    // A board that has its result opens Review on it, waiting for no later board.
+    function test_aSettledFinishOpensReviewWaitingForNoBoard() {
+        app.openGame("finished")
+        var snapshot = boardState("finished")
+        snapshot.outcome = {result: "white", reason: "Checkmate"}
+        endpoint.reply(snapshot)
+        var board = screen.item
+        verify(board.finishedGameSelected && !board.finalPositionUnavailable)
+        compare(board.gameResult, "win")
+        findChild(board, "reviewFinishedGameButton").clicked()
+        compare(app.pendingReview.awaitingBoardOutcome, false)
+        var request = gameMoveRequests().slice(-1)[0]
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, game_id: "finished",
+                        moves: [], fens: [startFen]})
+        compare(screen.item.pgnGameId, "finished")
+        compare(screen.item.pendingBoardOutcome, null)
+        compare(screen.item.game.result, "win")
+    }
+
     function test_boardDescriptionFollowsConfirmedMode_data() {
         return [
             {tag: "account finish", type: "GameFinished"},
