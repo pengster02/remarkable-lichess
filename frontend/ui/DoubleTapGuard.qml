@@ -1,4 +1,5 @@
 import QtQuick 2.15
+import "SteadyClock.js" as SteadyClock
 import "SwipeGesture.js" as SwipeGesture
 
 // A double tap is one choice, not two. The second tap of a double tap, or a
@@ -42,6 +43,29 @@ import "SwipeGesture.js" as SwipeGesture
 // while frameSwapped comes only from loops that send it, and the tablet's
 // (libqsgepaper's EPRenderLoop) is its own.
 //
+// A frame is the answer's only if its sync came after the tap was
+// answered. A threaded render loop syncs the window with the GUI thread
+// held but renders on its own thread, and its frame signals reach the
+// guard queued; a release handled between a sync and its frame's signal
+// would take that frame, synced before the tap's control had answered,
+// for the answer. On a threaded loop drawing 170 ms frames, 15 or 16 of
+// 40 touch taps saw such a frame first and dated the answer within 7 ms of
+// the lift, where its own frame came 157-237 ms after it.
+// A sync's own signal (afterSynchronizing) always comes before its
+// frame's, so each frame signal belongs to the last sync reported before
+// it, and a frame whose sync was made before the release is passed over:
+// one already reported, or one asked for (afterAnimating) and not yet
+// reported, of which a loop has at most two (one drawing, one waiting).
+// The count of those never drops below none, so a guard made mid-frame,
+// which hears a sync reported that it never heard asked for, keeps in
+// step. A loop that reports no syncs has every frame count, as before.
+//
+// Wall times come from SteadyClock, which never runs back: the tablet
+// setting its clock back between two taps cannot make the second look
+// earlier than the first and slip past. A clock set forward looks like a
+// sleep, when the events' clock stands still and the wall's runs on, and
+// is taken as the time it says went by.
+//
 // A tap made before the first tap's answer was drawn can land anywhere:
 // a re-tap a hand's width along a wide button the panel has not yet
 // answered, or a finger already on its way to the next choice. Where it
@@ -67,10 +91,10 @@ Item {
     id: doubleTapGuard
     // What presses are judged against: the app's root.
     property Item scope: parent
-    // The last tap, as {x, y, released (event time), wall (Date.now() when
-    // the finger lifted), item, text, checked, state, realClock (event
-    // times run with the wall clock), parts (the window's parts when it
-    // was pressed)}; null after a drag or a cancel.
+    // The last tap, as {x, y, released (event time), wall (SteadyClock
+    // time when the finger lifted), item, text, checked, state, realClock
+    // (event times run with the wall clock), parts (the window's parts
+    // when it was pressed)}; null after a drag or a cancel.
     property var lastTap: null
     // When the window first drew a frame after the last tap, 0 until then.
     property real tapShownAt: 0
@@ -80,6 +104,15 @@ Item {
     readonly property int drawnWithin: 250
     // Whether the window reports its drawn frames at all.
     property bool framesReported: false
+    // Syncs the window reported done (afterSynchronizing), syncs asked for
+    // (afterAnimating) and not yet reported, the sync each kind of frame
+    // signal last reported, and the last sync made before the last tap's
+    // release.
+    property int syncsReported: 0
+    property int syncsPending: 0
+    property int renderedSync: 0
+    property int swappedSync: 0
+    property int syncedBeforeTap: 0
     property var pressed: null
     property bool swallowing: false
     // Swallowed presses, for tests and logs.
@@ -125,7 +158,7 @@ Item {
     // reported a frame.
     function answerDelay(last, realClock) {
         if (!last.realClock || !realClock || !doubleTapGuard.framesReported) return 0
-        var shown = doubleTapGuard.tapShownAt > 0 ? doubleTapGuard.tapShownAt : Date.now()
+        var shown = doubleTapGuard.tapShownAt > 0 ? doubleTapGuard.tapShownAt : SteadyClock.now()
         return Math.min(Math.max(0, shown - last.wall), doubleTapGuard.wallLimit)
     }
 
@@ -173,7 +206,7 @@ Item {
         if (!last || !last.realClock || !realClock || !doubleTapGuard.framesReported || !last.parts)
             return false
         if (wallGap < 0 || wallGap >= doubleTapGuard.wallLimit + delay) return false
-        var madeAt = gap > 0 ? last.wall + gap : Date.now()
+        var madeAt = gap > 0 ? last.wall + gap : SteadyClock.now()
         return doubleTapGuard.tapShownAt === 0 || madeAt < doubleTapGuard.tapShownAt
     }
 
@@ -189,7 +222,7 @@ Item {
         var now = doubleTapGuard.control(x, y)
         var last = doubleTapGuard.lastTap
         var gap = last ? time - last.released : -1
-        var wallGap = last ? Date.now() - last.wall : -1
+        var wallGap = last ? SteadyClock.now() - last.wall : -1
         var delay = last ? doubleTapGuard.answerDelay(last, realClock === true) : 0
         var undrawn = doubleTapGuard.beforeAnswerDrawn(last, gap, wallGap, realClock === true, delay)
         doubleTapGuard.swallowing = last !== null && now.item !== null && (
@@ -202,7 +235,7 @@ Item {
         // is undrawn, and otherwise takes the window's parts afresh, before
         // its control has it.
         var counts = !doubleTapGuard.swallowing && realClock === true
-        doubleTapGuard.pressed = {x: x, y: y, control: now, time: time, wall: Date.now(),
+        doubleTapGuard.pressed = {x: x, y: y, control: now, time: time, wall: SteadyClock.now(),
             realClock: realClock === true,
             parts: !counts ? null : undrawn ? last.parts : doubleTapGuard.parts(),
             carried: counts && undrawn}
@@ -227,7 +260,7 @@ Item {
         // has answered it, a screen it opened built and all. So the lift is
         // dated from the press: its wall time plus the hold the events'
         // times show.
-        var lifted = Math.min(Date.now(), pressed.wall + Math.max(0, time - pressed.time))
+        var lifted = Math.min(SteadyClock.now(), pressed.wall + Math.max(0, time - pressed.time))
         if (doubleTapGuard.swallowing && doubleTapGuard.lastTap) {
             // Still the first tap's choice: only the window moves on, from
             // this release or from when the first tap's answer is drawn.
@@ -241,6 +274,8 @@ Item {
                 item: c.item, text: c.text, checked: c.checked, state: c.state,
                 realClock: pressed.realClock, parts: pressed.parts}
             doubleTapGuard.tapShownAt = 0
+            // Every sync asked for by now was made before the answer.
+            doubleTapGuard.syncedBeforeTap = doubleTapGuard.syncsReported + doubleTapGuard.syncsPending
             answerSettle.restart()
         }
         doubleTapGuard.swallowing = false
@@ -257,22 +292,36 @@ Item {
         doubleTapGuard.swallowing = false
     }
 
-    // The first frame after a tap holds whatever the tap changed.
-    function frameDrawn() {
+    // The first frame synced after a tap holds whatever the tap changed.
+    // `swapped`: the signal was frameSwapped rather than afterRendering.
+    function frameDrawn(swapped) {
         doubleTapGuard.framesReported = true
+        var sync = doubleTapGuard.syncsReported
+        var seen = swapped ? doubleTapGuard.swappedSync : doubleTapGuard.renderedSync
+        if (swapped) doubleTapGuard.swappedSync = sync
+        else doubleTapGuard.renderedSync = sync
+        // First word of a frame synced before the last tap was answered.
+        if (sync > seen && sync <= doubleTapGuard.syncedBeforeTap) return
         // A finger still down now sees what it carried parts past.
         if (doubleTapGuard.pressed && doubleTapGuard.pressed.carried) {
             doubleTapGuard.pressed.parts = doubleTapGuard.parts()
             doubleTapGuard.pressed.carried = false
         }
         if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0)
-            doubleTapGuard.tapShownAt = Date.now()
+            doubleTapGuard.tapShownAt = SteadyClock.now()
     }
 
     Connections {
         target: doubleTapGuard.Window.window
-        function onAfterRendering() { doubleTapGuard.frameDrawn() }
-        function onFrameSwapped() { doubleTapGuard.frameDrawn() }
+        function onAfterAnimating() {
+            doubleTapGuard.syncsPending = Math.min(doubleTapGuard.syncsPending + 1, 2)
+        }
+        function onAfterSynchronizing() {
+            doubleTapGuard.syncsReported += 1
+            doubleTapGuard.syncsPending = Math.max(doubleTapGuard.syncsPending - 1, 0)
+        }
+        function onAfterRendering() { doubleTapGuard.frameDrawn(false) }
+        function onFrameSwapped() { doubleTapGuard.frameDrawn(true) }
     }
 
     Timer {
@@ -280,7 +329,7 @@ Item {
         interval: doubleTapGuard.drawnWithin
         onTriggered: {
             if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0)
-                doubleTapGuard.tapShownAt = Date.now()
+                doubleTapGuard.tapShownAt = SteadyClock.now()
         }
     }
 

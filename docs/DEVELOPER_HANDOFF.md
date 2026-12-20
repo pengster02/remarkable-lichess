@@ -1671,15 +1671,12 @@ has seen the answer by then. Two more tests (four cases) pin these: a
 blind tap, a swallowed slide or a cancelled touch during the build, then
 a tap on Settings, still swallowed; and a frame drawn under a held finger,
 then a quick tap on Dark mode, counted. Each of the four changes, taken
-back alone, fails its case. Two of the review's points are left as known
-limits, both reasoned only and both shared with the longer window that
-came before: the frame time and the lift are read from `Date.now()`, so a
-forward step of the tablet's clock between a release and its frame can
-date a press made just after the frame as before it (SteadyClock only
-stops time running back); and on a threaded render loop a frame finished
-while a click handler was still building reaches the guard's queue after
-the release, so it can mark the answer drawn a frame early, shortening the
-window for a press made in that frame.
+back alone, fails its case. Two of the review's points were left then as
+known limits, both shared with the longer window that came before: wall
+times read from `Date.now()`, which a change of the tablet's clock moves,
+and a threaded render loop's frame signal for a frame synced before the
+tap, reaching the guard after the release. Round 149 measured the second
+and closed both (below).
 
 With the fixes, `tst_double_tap.qml`'s 30 tests and the full suite passed
 on 6.4.2, 6.7.3, 6.8.3, 6.9.3 and 6.12.1 (3469; the 6.4.2 run made with
@@ -1720,6 +1717,63 @@ the board about 600), which would be tens of milliseconds on the tablet.
 New game's mode sections sit at level 8, so a far tap made before a mode
 switch is drawn is not covered. An in-screen switch draws within a frame
 or so; a new screen is what can take most of a second.
+
+Round 149 took up the two timing limits. A threaded render loop runs here
+under Xvfb with Mesa's software OpenGL (`QT_QPA_PLATFORM=xcb
+QSG_RENDER_LOOP=threaded`; the newer Qt wheels need `libxcb-cursor0`,
+unpacked into scratch). There the window's afterAnimating,
+afterSynchronizing, afterRendering and frameSwapped come in that order for
+every frame, the last three queued from the render thread, so a release
+handled between a sync and its frame's signal takes that frame. With the
+app's Settings toggle tapped by touch 40 times, holds of 0 to 80 ms, and
+2,500 faint rounded rectangles behind it so that a frame took about 170 ms
+to draw, the first frame signal after the release belonged to a sync made
+before it on 16 of 40 taps on 6.4.2 and 15 of 40 on 6.12.1, and the guard
+dated the answer 0–7 ms after the lift instead of the 157–237 ms its frame
+took: the longer window and the far-tap window were lost on those taps.
+The guard now counts syncs: a sync's own signal always comes before its
+frame's, so each frame signal belongs to the last sync reported before it,
+and a frame whose sync was made before the release (reported by then, or
+asked for and not yet reported, at most two) is passed over. The asked-for
+count never drops below none: a guard made mid-frame, as each test's
+`fresh()` makes one, heard a sync reported that it never heard asked for,
+and with plain totals stayed one behind for good, which the first threaded
+run of the new tests showed. A frame signal repeating a sync already
+reported counts as before (the tests send bare frame signals; nothing in
+the app animates on the render thread). With the change the same runs
+dated every one of those taps at its own frame (12 of 40 stale first
+frames on 6.12.1 and 15 on 6.4.2, each dated within 1 ms of its frame).
+Wall times now come from SteadyClock: by the code, the clock set back
+between the two taps of a double tap made the wall gap negative, which
+both rules took for no double tap, so the second tap went through (a test
+can only set back SteadyClock's stand-in, which the old guard never read).
+A clock set forward is left as it was: with event times that stand still
+in a sleep, as a monotonic clock's do, it cannot be told from one, and a
+tap after a sleep is a choice.
+
+Four tests (five cases) pin it in `tst_double_tap.qml`: a frame whose sync
+was reported before the release, or asked for before it and reported
+after, leaves the answer undrawn and a far tap on Settings swallowed,
+while the next sync's frame marks it drawn; such a frame does not show the
+answer to a finger held through it; the clock set back a minute between
+two taps still has the second swallowed; and an hour's jump of the wall
+clock with event times standing still lets the tap through. The guard as
+pushed fails four of the five cases, and each of six changes to the new
+code, taken alone (no stale check, `Date.now()` for SteadyClock, no
+pending syncs, one seen-sync for both signals, the held finger's parts
+retaken before the check, an unclamped pending count), fails at least one
+on a threaded loop. The file passes (35) on 6.4.2, 6.5.3, 6.7.3, 6.8.3,
+6.9.3 and 6.12.1, and on the threaded loop on 6.4.2, 6.7.3 and 6.12.1; the
+full suite passes (3474) on 6.4.2, 6.7.3 and 6.12.1, and the stock mouse
+monkey passed seeds 9595–9598 on 6.12.1. The all-touch monkey's first runs
+with the change flagged far swallows made just after a frame: its time
+monkey "fires" a timer by moving SteadyClock's stand-in wall clock on by
+the timer's interval with no event time passing, a forward clock step the
+guard now sees (it read the real clock before), so the copy no longer
+judges a swallow across such a move and counts it instead. Its seeds
+9591–9594 then passed on 6.12.1 and 6.7.3 (6,655 touch taps): all 294
+quick re-taps on a changed control swallowed, none of 280 slow ones, all
+108 far swallows before the frame, and 37 swallows across a moved clock.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
@@ -2497,7 +2551,13 @@ Minimum emulator smoke test:
   frame cannot stretch the window. A pen tap reaches the watcher once:
   the mouse event Qt makes from an unaccepted tablet event carries the
   same device and point, and a swallowed pen press is accepted, so no
-  mouse event follows it.
+  mouse event follows it. A frame counts only if its sync came after the
+  tap's release: a threaded loop's frame signals arrive queued, after the
+  sync's own `afterSynchronizing`, so each belongs to the last sync
+  reported before it, and syncs asked for (`afterAnimating`) before the
+  release but not yet reported (at most two) are the tap's too. Wall times
+  come from SteadyClock, so a clock set back cannot make a second tap look
+  older than the first.
   A press made before the last tap's answer was drawn (by its event time,
   or by when it arrived while no frame had come) is swallowed wherever it
   lands when it lands on a part of the window that answer brought up: the

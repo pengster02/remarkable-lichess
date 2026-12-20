@@ -594,4 +594,110 @@ TestCase {
         verify(!guard.swallowing)
         guard.release(q.x, q.y, lifted + 51)
     }
+
+    // On a threaded render loop the window is synced with the app held and
+    // drawn on another thread, whose word of each frame comes queued: a
+    // frame synced before the tap's control answered can be reported after
+    // the release, its sync's own word before the release or after it. It
+    // is not the answer, and a far tap made after it, before the answer's
+    // own frame, is still the first tap's.
+    function test_aFrameSyncedBeforeTheTapIsNotItsAnswer_data() {
+        return [{tag: "sync reported before the release", reportedBefore: true},
+                {tag: "sync reported after the release", reportedBefore: false}]
+    }
+
+    function test_aFrameSyncedBeforeTheTapIsNotItsAnswer(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var history = centre(findChild(app, "homeGameHistory"))
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        window.afterAnimating()
+        if (data.reportedBefore) window.afterSynchronizing()
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        if (!data.reportedBefore) window.afterSynchronizing()
+        window.afterRendering()
+        window.frameSwapped()
+        verify(guard.framesReported)
+        compare(guard.tapShownAt, 0)
+        verify(within(guard.control(history.x, history.y).item, screen.item), "Settings takes the press")
+        guard.press(history.x, history.y, 1101, true)
+        verify(guard.swallowing)
+        guard.release(history.x, history.y, 1102)
+        compare(guard.swallowedCount, 1)
+        // The answer's own frame, synced after the release.
+        window.afterAnimating()
+        window.afterSynchronizing()
+        window.afterRendering()
+        verify(guard.tapShownAt > 0)
+    }
+
+    // Nor does such a frame show the answer to a finger held down through
+    // it: after that blind tap, a tap on unseen Settings is still the
+    // first tap's.
+    function test_aFrameSyncedBeforeTheTapShowsAHeldFingerNothing() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var history = centre(findChild(app, "homeGameHistory"))
+        var bar = findChild(app, "connectivityBar")
+        var title = bar.mapToItem(app, bar.width / 2, bar.height / 2)
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        window.afterAnimating()
+        window.afterSynchronizing()
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        compare(guard.control(title.x, title.y).item, null)
+        guard.press(title.x, title.y, 1101, true)
+        verify(!guard.swallowing)
+        window.afterRendering()
+        guard.release(title.x, title.y, 1150)
+        compare(guard.tapShownAt, 0)
+        guard.press(history.x, history.y, 1201, true)
+        verify(guard.swallowing)
+        guard.release(history.x, history.y, 1202)
+    }
+
+    // Wall times come from SteadyClock: the tablet setting its clock back
+    // between the taps of a double tap cannot make the second look older
+    // than the first and slip past.
+    function test_aClockSetBackBetweenTheTapsStillCatchesTheSecond() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        wait(guard.wallLimit + 100)
+        var wall = Date.now()
+        SteadyClock.reset(function() { return wall })
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        wall -= 60000
+        guard.press(p.x + 20, p.y, 1021, true)
+        verify(guard.swallowing)
+        guard.release(p.x + 20, p.y, 1022)
+        compare(guard.swallowedCount, 1)
+        SteadyClock.reset()
+    }
+
+    // A clock set forward looks like a sleep, when the events' clock stands
+    // still and the wall's runs on. After an hour asleep, a tap is a
+    // choice, however near its event time is to the last tap's.
+    function test_aTapAfterASleepIsItsOwnChoice() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        wait(guard.wallLimit + 100)
+        var wall = Date.now()
+        SteadyClock.reset(function() { return wall })
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        wall += 3600000
+        guard.press(p.x + 20, p.y, 1021, true)
+        verify(!guard.swallowing)
+        guard.release(p.x + 20, p.y, 1022)
+        compare(guard.swallowedCount, 0)
+        SteadyClock.reset()
+    }
 }
