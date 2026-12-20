@@ -520,4 +520,78 @@ TestCase {
         guard.release(q.x, q.y, 1302)
         compare(guard.swallowedCount, 1)
     }
+
+    // Taps made while the first tap's answer is still undrawn cannot make
+    // what it brought up seen: not a blind tap on a spot where nothing
+    // takes it (the top bar's title), not a slide the guard took, not a
+    // touch that was cancelled. A tap on unseen Settings after any of them
+    // is still the first tap's.
+    function test_blindTapsLeaveAnUndrawnAnswerUnseen_data() {
+        return [{tag: "a tap where nothing takes it"}, {tag: "a slide"}, {tag: "a cancelled touch"}]
+    }
+
+    function test_blindTapsLeaveAnUndrawnAnswerUnseen(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var history = centre(findChild(app, "homeGameHistory"))
+        var bar = findChild(app, "connectivityBar")
+        var title = bar.mapToItem(app, bar.width / 2, bar.height / 2)
+        wait(guard.wallLimit + 100)
+        verify(guard.framesReported)
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        testCase.slowLoadMs = 800
+        holdTheLoad()
+        testCase.slowLoadMs = 0
+        var darkMode = findChild(findChild(app, "darkModeSetting"), "settingsToggleTapArea")
+        var q = darkMode.mapToItem(app, darkMode.width / 2, darkMode.height / 2)
+        if (data.tag === "a slide") {
+            guard.press(q.x, q.y, 1601, true)
+            verify(guard.swallowing)
+            guard.release(q.x, q.y + 200, 1650)
+        } else {
+            compare(guard.control(title.x, title.y).item, null)
+            guard.press(title.x, title.y, 1601, true)
+            verify(!guard.swallowing)
+            if (data.tag === "a cancelled touch")
+                guard.cancel()
+            else
+                guard.release(title.x, title.y, 1602)
+        }
+        verify(guard.lastTap !== null)
+        verify(within(guard.control(history.x, history.y).item, screen.item), "Settings takes the press")
+        guard.press(history.x, history.y, 1801, true)
+        verify(guard.swallowing)
+        guard.release(history.x, history.y, 1802)
+    }
+
+    // A frame drawn while a finger is still down shows that finger the
+    // first tap's answer: after it lifts, a quick tap on what was drawn
+    // counts.
+    function test_aFrameDrawnWhileAFingerIsDownShowsTheAnswer() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var bar = findChild(app, "connectivityBar")
+        var title = bar.mapToItem(app, bar.width / 2, bar.height / 2)
+        wait(guard.wallLimit + 100)
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        testCase.slowLoadMs = 800
+        holdTheLoad()
+        testCase.slowLoadMs = 0
+        guard.press(title.x, title.y, 1601, true)
+        verify(!guard.swallowing)
+        var down = Date.now()
+        tryVerify(function() { return guard.tapShownAt > 0 }, 2000, "Settings drawn")
+        var darkMode = findChild(findChild(app, "darkModeSetting"), "settingsToggleTapArea")
+        var q = darkMode.mapToItem(app, darkMode.width / 2, darkMode.height / 2)
+        compare(guard.control(q.x, q.y).item, darkMode)
+        var lifted = 1601 + Date.now() - down
+        guard.release(title.x, title.y, lifted)
+        guard.press(q.x, q.y, lifted + 50, true)
+        verify(!guard.swallowing)
+        guard.release(q.x, q.y, lifted + 51)
+    }
 }

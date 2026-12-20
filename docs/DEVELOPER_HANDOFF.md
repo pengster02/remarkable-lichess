@@ -1657,6 +1657,54 @@ The full suite passed on 6.4.2, 6.7.3 and 6.12.1 (3465), and the stock
 mouse monkey (four seeds of about 1,480 steps on 6.12.1) passed too; a
 mouse press takes no parts.
 
+An independent review of the commit then found two ways round it, both
+reproduced: a blind tap made during the build (on a blank spot of the
+unlaid-out Settings, or on the top bar's title, where nothing takes a
+press) counted, took the window's parts afresh with Settings in them,
+and so let the next tap through to Sign out; and a slide the guard had
+swallowed, or any drag or cancel, dropped the first tap altogether. Taps
+that count while the answer is undrawn now carry the first tap's parts
+on, and a drag or cancel then leaves the first tap standing. A frame
+drawn while a finger is still down retakes that finger's parts, since it
+has seen the answer by then. Two more tests (four cases) pin these: a
+blind tap, a swallowed slide or a cancelled touch during the build, then
+a tap on Settings, still swallowed; and a frame drawn under a held finger,
+then a quick tap on Dark mode, counted. Each of the four changes, taken
+back alone, fails its case. Two of the review's points are left as known
+limits, both reasoned only and both shared with the longer window that
+came before: the frame time and the lift are read from `Date.now()`, so a
+forward step of the tablet's clock between a release and its frame can
+date a press made just after the frame as before it (SteadyClock only
+stops time running back); and on a threaded render loop a frame finished
+while a click handler was still building reaches the guard's queue after
+the release, so it can mark the answer drawn a frame early, shortening the
+window for a press made in that frame.
+
+With the fixes, `tst_double_tap.qml`'s 30 tests and the full suite passed
+on 6.4.2, 6.7.3 and 6.12.1 (3469; the 6.4.2 run made with monkeys running
+beside it), and the stock mouse monkey passed four new seeds of about
+1,480 steps on 6.12.1. The all-touch monkey ran seeds 9561–9564 again on
+all three versions (about 1,740 steps each, 9,879 touch taps) with nothing
+flagged: all 472 quick re-taps on a changed control were swallowed and
+none of the 365 slow ones, and the 161 far swallows all came before the
+last tap's frame. Two stops on the way were the copy's own. On 6.12.1
+reading a property of a deleted control throws, where older Qt reads null,
+and the copy's far-swallow log read the last tap's control after it was
+replaced; it now catches that. And one 6.7.3 run under load stopped on a
+"tap not delivered" at the board's Home back button, with the guard's
+swallow count unmoved. On a live board that button shows only while a wait
+such as the move-submission cooldown runs, and a touch held across the
+wait's end loses the button under it; that was reproduced alone, the guard
+swallowing nothing. The step is timing-bound: most loaded reruns of the
+seed reached another control there. Of the eight runs seen to reach the
+back button, the first included, two lost the tap that way: two of the
+four with the fix, none of the four with the guard as pushed. The loss
+does not pass through the guard, which takes a press only by swallowing
+it, and a swallow always moves the count. The copy, like the stock monkey,
+counts only a destroyed control as gone, not a hidden one, so it reports
+such a tap as not delivered; `frontend/stress/tst_monkey.qml` shares that
+and the unguarded control name after a probe tap, and is left as it is.
+
 The parts stop at three levels for cost. A snapshot taken at every finger
 press of the visible items three levels deep costs 0.02–0.05 ms here,
 less than the guard's look-up of the control under the press (0.09–0.34
@@ -2450,12 +2498,17 @@ Minimum emulator smoke test:
   items down to `partDepth` (3) levels below the root, a Loader counting
   as one level with what it loaded (the board's Actions sheet is
   `gameActionsLoader`'s item), taken at each finger or pen press that
-  counts, before its control has it. Right after a screen is built, before
-  its layout runs, a press is picked against the unlaid-out screen: where
-  Dark mode's switch is going, Settings' Sign out stood. Like the longer
-  window, this needs a finger's or the pen's times and a window that
-  reports frames; quick taps on parts that were already there (a piece's
-  square, then where it goes) count as before.
+  counts, before its control has it. While the last tap's answer is still
+  undrawn, a press that counts (a blind tap on a blank spot or the top
+  bar's title) carries the earlier parts on instead, and a drag or a
+  cancel leaves the last tap standing, so a run of blind taps cannot make
+  the unseen screen seen; a frame drawn while a finger is down retakes
+  that finger's parts, as it has then seen them. Right after a screen is
+  built, before its layout runs, a press is picked against the unlaid-out
+  screen: where Dark mode's switch is going, Settings' Sign out stood.
+  Like the longer window, this needs a finger's or the pen's times and a
+  window that reports frames; quick taps on parts that were already there
+  (a piece's square, then where it goes) count as before.
 - Confirmation and promotion prompts name the move in SAN from
   `LegalMove.san`, and fall back to squares ("g1–f3") when a snapshot omits it.
 - `BoardScreen.requestGameAction` assigns a request ID. The backend runs one

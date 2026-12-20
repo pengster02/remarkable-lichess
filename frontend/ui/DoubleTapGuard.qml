@@ -50,9 +50,14 @@ import "SwipeGesture.js" as SwipeGesture
 // near the first tap or not, and is swallowed too. The parts are the
 // window's visible items down to partDepth levels, a Loader counting as
 // one level with what it loaded, as they stood when the first tap was
-// pressed, before its control had it. As with the longer window, only a
-// finger's and the pen's event times date such a press, and only a window
-// that reports its frames says when the answer was drawn.
+// pressed, before its control had it. Taps that count while that answer is
+// still undrawn (a blind tap on a blank spot, one on the top bar) carry
+// those parts on rather than take the window's new ones, and a slide or a
+// cancel then leaves the first tap standing, so a run of blind taps cannot
+// make the unseen screen seen; a frame drawn while a finger is still down
+// does, for that finger's tap. As with the longer window, only a finger's
+// and the pen's event times date such a press, and only a window that
+// reports its frames says when the answer was drawn.
 //
 // It takes no space and no press of its own: its handlers reach the whole
 // window through their margin, the watcher only watches,
@@ -160,17 +165,16 @@ Item {
         return false
     }
 
-    // A press made before the last tap's answer was drawn, on a part of
-    // the window that answer brought up. `gap` is the event-time gap from
-    // the last tap's release; when it does not run (an event clock left
-    // still), the press is dated by when it arrived.
-    function unseen(last, now, gap, wallGap, realClock, delay) {
-        if (!last.realClock || !realClock || !doubleTapGuard.framesReported ||
-                !last.parts || now.item === null) return false
+    // Whether a finger's or the pen's press was made before the last tap's
+    // answer was drawn, with that tap's parts to judge it by. `gap` is the
+    // event-time gap from the last tap's release; when it does not run (an
+    // event clock left still), the press is dated by when it arrived.
+    function beforeAnswerDrawn(last, gap, wallGap, realClock, delay) {
+        if (!last || !last.realClock || !realClock || !doubleTapGuard.framesReported || !last.parts)
+            return false
         if (wallGap < 0 || wallGap >= doubleTapGuard.wallLimit + delay) return false
         var madeAt = gap > 0 ? last.wall + gap : Date.now()
-        if (doubleTapGuard.tapShownAt > 0 && madeAt >= doubleTapGuard.tapShownAt) return false
-        return doubleTapGuard.inNewPart(now.item, last.parts)
+        return doubleTapGuard.tapShownAt === 0 || madeAt < doubleTapGuard.tapShownAt
     }
 
     function near(ax, ay, bx, by) {
@@ -187,25 +191,36 @@ Item {
         var gap = last ? time - last.released : -1
         var wallGap = last ? Date.now() - last.wall : -1
         var delay = last ? doubleTapGuard.answerDelay(last, realClock === true) : 0
+        var undrawn = doubleTapGuard.beforeAnswerDrawn(last, gap, wallGap, realClock === true, delay)
         doubleTapGuard.swallowing = last !== null && now.item !== null && (
             (gap >= 0 && gap < doubleTapGuard.interval + delay &&
              wallGap >= 0 && wallGap < doubleTapGuard.wallLimit + delay &&
              doubleTapGuard.near(x, y, last.x, last.y) && doubleTapGuard.changed(last, now)) ||
-            doubleTapGuard.unseen(last, now, gap, wallGap, realClock === true, delay))
-        // A swallowed press keeps the first tap's parts; only a finger's or
-        // the pen's press that counts takes the window's parts afresh,
-        // before its control has it.
+            (undrawn && doubleTapGuard.inNewPart(now.item, last.parts)))
+        // A swallowed press keeps the first tap's parts. A finger's or the
+        // pen's press that counts carries them on while that tap's answer
+        // is undrawn, and otherwise takes the window's parts afresh, before
+        // its control has it.
+        var counts = !doubleTapGuard.swallowing && realClock === true
         doubleTapGuard.pressed = {x: x, y: y, control: now, time: time, wall: Date.now(),
             realClock: realClock === true,
-            parts: doubleTapGuard.swallowing || realClock !== true ? null : doubleTapGuard.parts()}
+            parts: !counts ? null : undrawn ? last.parts : doubleTapGuard.parts(),
+            carried: counts && undrawn}
         if (doubleTapGuard.swallowing) doubleTapGuard.swallowedCount += 1
     }
 
     function release(x, y, time) {
         var pressed = doubleTapGuard.pressed
         doubleTapGuard.pressed = null
-        if (!pressed || !doubleTapGuard.near(x, y, pressed.x, pressed.y)) {
+        if (!pressed) {
             doubleTapGuard.lastTap = null
+            return
+        }
+        if (!doubleTapGuard.near(x, y, pressed.x, pressed.y) &&
+                !(doubleTapGuard.swallowing && doubleTapGuard.lastTap)) {
+            // A drag is no tap. It leaves no tap behind, unless the last
+            // tap's answer is still undrawn: that tap stands until it is.
+            doubleTapGuard.keepLastTapOnlyIfUndrawn()
             return
         }
         // Qt tells the watcher of a release only once the control under it
@@ -231,15 +246,25 @@ Item {
         doubleTapGuard.swallowing = false
     }
 
+    function keepLastTapOnlyIfUndrawn() {
+        if (doubleTapGuard.tapShownAt !== 0) doubleTapGuard.lastTap = null
+        doubleTapGuard.swallowing = false
+    }
+
     function cancel() {
         doubleTapGuard.pressed = null
-        doubleTapGuard.lastTap = null
+        if (!doubleTapGuard.swallowing) doubleTapGuard.keepLastTapOnlyIfUndrawn()
         doubleTapGuard.swallowing = false
     }
 
     // The first frame after a tap holds whatever the tap changed.
     function frameDrawn() {
         doubleTapGuard.framesReported = true
+        // A finger still down now sees what it carried parts past.
+        if (doubleTapGuard.pressed && doubleTapGuard.pressed.carried) {
+            doubleTapGuard.pressed.parts = doubleTapGuard.parts()
+            doubleTapGuard.pressed.carried = false
+        }
         if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0)
             doubleTapGuard.tapShownAt = Date.now()
     }
