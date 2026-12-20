@@ -325,8 +325,10 @@ Notable properties:
   platform's double-tap time, is swallowed when the first changed the control
   under the finger (a new screen, an armed "Confirm resign", a flipped
   toggle), so a double tap on Resign only arms it and one on Settings never
-  flips Dark mode. A quick second tap on the same, unchanged control (a step
-  arrow) still counts.
+  flips Dark mode. The double-tap time counts from when the first tap's
+  answer is drawn, so a re-tap made while a slow screen was still being
+  built is caught too. A quick second tap on the same, unchanged control (a
+  step arrow) still counts.
 - A move waiting for Confirm, and every move tried in a live game's Explore,
   is played by the backend's stateless `MakeAnalysisMove` (which also names
   the captured piece), never by QML and never through `MoveRequestGate`.

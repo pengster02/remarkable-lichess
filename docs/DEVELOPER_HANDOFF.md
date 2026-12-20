@@ -1422,7 +1422,7 @@ corner and no dark module, the next the new code. The helper's
 light-corner wait can pass on the older code's painting. The app is not
 at fault; the helper is a judge file and is left as it is. Making each
 code where none lies, or waiting until the mismatches are none, would
-close it.
+close it. (Round 142 has the closer look.)
 The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3436);
 an earlier 6.12.1 run, beside the monkey's load, had the QR failure above.
 
@@ -1480,6 +1480,42 @@ accepted mouse presses and starved every control (two swipe tests
 caught it), so the watcher is a `PointHandler`. tst_double_tap.qml (13
 tests) taps by touch; six of them fail without the guard.
 The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3452).
+
+Round 142 took the two things Round 141 left. A re-tap later than the
+double-tap time went through even when the first tap's screen was still
+being built: on a slow tablet a screen can take most of a second, every
+frame waits for it, and the second tap, queued meanwhile, landed on the
+new screen. `DoubleTapGuard` now counts the double-tap time from the
+first frame after the tap (above, under the confirm rules), for touch
+and the pen once the window has reported a frame. Two probes set the
+details: Qt hands a release to the watcher only after the control under
+it has answered, so the release's time comes from the press's, and
+QtTest's mouse clicks carry event times 501 ms apart whatever the clock,
+so the wait can only be laid against touch times. Three new tests in
+tst_double_tap.qml (a Settings tap held 600 ms by a slow load, then a
+second tap 100 ms after Settings shows; and a press queued while the app
+was busy, by touch, by mouse and with no frames reported); the two that
+expect a swallow fail on Round 141's guard. Only tst_double_tap.qml taps
+by touch, so every mouse-driven test is judged as before. Not checked on
+a tablet: no tablet is reachable from here, and whether the tablet's
+scene graph reports frames decides whether the longer window applies.
+
+The QR pixel failure, looked at closely: a probe made a second code where
+a first lay and grabbed it right after `waitForRendering`, 60 times a
+run. On Qt 6.4.2 every grab was right. On 6.12.1, beside six busy loops,
+1 to 6 grabs a run showed the new code's top rows over the old code's
+bottom rows (the canvas was available; the next grab, 3 to 12 ms later,
+was right). A code made where none lay (240 grabs) and a code whose rows
+change in place, as the app's do (360 changes), never grabbed wrong. So
+it is the software renderer under load showing part of the old frame,
+and only where a test lays a new code over an old one; the app is not at
+fault. The fix is in the helper (`paintedMismatches` in tst_qr_code.qml):
+retry the whole comparison until it matches, as its light-corner wait
+does now for the corner alone, or destroy each code before making the
+next. That file is a judge file, so it is left for the owner to approve.
+The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3456),
+and the monkey's seeds 9421 to 9424 ran about 1,470 steps each with no
+failure.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
@@ -2234,6 +2270,17 @@ Minimum emulator smoke test:
   topmost press-taker finds it. QtTest spaces its mouse clicks 500 ms apart
   in event time, so only touch sequences, whose times are real, can double
   tap in a test (tst_double_tap.qml).
+  The double-tap time counts from the window's first frame after the tap
+  (its `frameSwapped`), up to the 1.5 s ceiling: a slow tablet holds every
+  frame while it builds the screen a tap opened, and a tap made meanwhile
+  waits in the queue, then lands on a control nobody has seen. Qt tells
+  the watcher of a release only after the control under it has answered
+  (a screen it opened built and all), so the release's own time is taken
+  as the press's wall time plus the hold by the events' times. This needs
+  event times that run with the wall clock: a mouse (QtTest's made-up
+  times) and a window that has never reported a frame (the tablet's e-ink
+  scene graph is not Qt's own, and nothing here shows it emits
+  `frameSwapped`) keep the plain double-tap time.
 - Confirmation and promotion prompts name the move in SAN from
   `LegalMove.san`, and fall back to squares ("g1–f3") when a snapshot omits it.
 - `BoardScreen.requestGameAction` assigns a request ID. The backend runs one

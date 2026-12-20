@@ -272,6 +272,78 @@ TestCase {
         guard.release(p.x, p.y, 0)
     }
 
+    // A slow tablet's screen: every load holds the app `ms` long, as
+    // building a screen on the tablet's processor can.
+    property int slowLoadMs: 0
+    function holdTheLoad() {
+        var until = Date.now() + testCase.slowLoadMs
+        while (Date.now() < until) {}
+    }
+
+    function slowLoads(ms) {
+        testCase.slowLoadMs = ms
+        screen.loaded.connect(testCase.holdTheLoad)
+    }
+
+    function stopSlowLoads() {
+        screen.loaded.disconnect(testCase.holdTheLoad)
+        testCase.slowLoadMs = 0
+    }
+
+    // The double-tap time counts from when the first tap's screen was
+    // drawn: a second tap made just after a slow Settings appeared is
+    // still the first's, though it came well past the double-tap time
+    // after the first tap.
+    function test_aSlowAnswerStartsTheDoubleTapTimeWhenItShows() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        slowLoads(600)
+        tapAt(p.x, p.y)
+        stopSlowLoads()
+        compare(screenName(), "SettingsScreen.qml")
+        wait(100)
+        tapAt(p.x + 20, p.y)
+        compare(app.darkMode, false)
+        compare(sent("SaveSettings").length, 0)
+        compare(guard.swallowedCount, 1)
+        // Past the double-tap time since Settings was drawn, a tap is a choice.
+        wait(guard.interval + 100)
+        tapAt(p.x, p.y)
+        compare(app.darkMode, true)
+        compare(sent("SaveSettings").length, 1)
+        compare(guard.swallowedCount, 1)
+    }
+
+    // A tap made while the app still built the first tap's screen waits in
+    // the queue and arrives before any frame: the first tap's too. A mouse,
+    // whose times QtTest makes up, keeps the plain double-tap time, and so
+    // does a window that never reports its frames.
+    function test_aTapMadeWhileTheAppWasBusyIsTheFirstTaps_data() {
+        return [
+            {tag: "touch", realClock: true, frames: true, swallowed: true},
+            {tag: "mouse", realClock: false, frames: true, swallowed: false},
+            {tag: "touch, no frames reported", realClock: true, frames: false, swallowed: false}
+        ]
+    }
+
+    function test_aTapMadeWhileTheAppWasBusyIsTheFirstTaps(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        wait(guard.wallLimit + 100)
+        verify(guard.framesReported)
+        guard.framesReported = data.frames
+        guard.press(p.x, p.y, 1000, data.realClock)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        testCase.slowLoadMs = 800
+        holdTheLoad()
+        testCase.slowLoadMs = 0
+        // 700 ms after the first, past the double-tap time on its own.
+        guard.press(p.x + 20, p.y, 1701, data.realClock)
+        compare(guard.swallowing, data.swallowed)
+        guard.release(p.x + 20, p.y, 1702)
+    }
+
     function test_aDragLeavesNoTapBehind() {
         openBoardActions()
         guard.interval = 5000

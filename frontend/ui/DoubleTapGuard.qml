@@ -26,6 +26,19 @@ import "SwipeGesture.js" as SwipeGesture
 // cannot pull them apart, and swallowed taps extend the window, so a burst
 // of bounces never gets through.
 //
+// The double-tap time counts from when the tap's answer was first drawn.
+// A slow tablet can take most of a second to build the screen a tap opens,
+// and holds every frame meanwhile; a second tap made then, or just after,
+// still lands before anything the first tap changed is on the panel. So
+// the time the window took to draw its next frame after the release is
+// added to the double-tap time (up to wallLimit). That needs event times
+// that run with the wall clock, as a finger's and the pen's do; a mouse
+// keeps the plain double-tap time (QtTest's clicks carry made-up times, a
+// click 501 ms after the last whatever the clock says, and the tablet has
+// no mouse). So does a window that has never reported a drawn frame: the
+// tablet's e-ink scene graph is not Qt's own, and without frames every
+// wait would look like a slow answer.
+//
 // It takes no space and no press of its own: its handlers reach the whole
 // window through their margin, the watcher only watches,
 // and the swallower is enabled only for a press it takes. main.qml puts it
@@ -34,9 +47,14 @@ Item {
     id: doubleTapGuard
     // What presses are judged against: the app's root.
     property Item scope: parent
-    // The last tap, as {x, y, released (event time), wall (Date.now()),
-    // item, text, checked, state}; null after a drag or a cancel.
+    // The last tap, as {x, y, released (event time), wall (Date.now() when
+    // the finger lifted), item, text, checked, state, realClock (event
+    // times run with the wall clock)}; null after a drag or a cancel.
     property var lastTap: null
+    // When the window first drew a frame after the last tap, 0 until then.
+    property real tapShownAt: 0
+    // Whether the window reports its drawn frames at all.
+    property bool framesReported: false
     property var pressed: null
     property bool swallowing: false
     // Swallowed presses, for tests and logs.
@@ -73,22 +91,35 @@ Item {
             now.checked !== before.checked || now.state !== before.state
     }
 
+    // How long the last tap's answer took to be drawn, as far as it adds
+    // to the double-tap time: none for a mouse, or before the window has
+    // reported a frame.
+    function answerDelay(last, realClock) {
+        if (!last.realClock || !realClock || !doubleTapGuard.framesReported) return 0
+        var shown = doubleTapGuard.tapShownAt > 0 ? doubleTapGuard.tapShownAt : Date.now()
+        return Math.min(Math.max(0, shown - last.wall), doubleTapGuard.wallLimit)
+    }
+
     function near(ax, ay, bx, by) {
         var dx = ax - bx
         var dy = ay - by
         return dx * dx + dy * dy <= theme.doubleTapRadius * theme.doubleTapRadius
     }
 
-    function press(x, y, time) {
+    // `realClock`: the press's event times run with the wall clock (a
+    // finger or the pen, not a mouse).
+    function press(x, y, time, realClock) {
         var now = doubleTapGuard.control(x, y)
         var last = doubleTapGuard.lastTap
         var gap = last ? time - last.released : -1
         var wallGap = last ? Date.now() - last.wall : -1
+        var delay = last ? doubleTapGuard.answerDelay(last, realClock === true) : 0
         doubleTapGuard.swallowing = last !== null && now.item !== null &&
-            gap >= 0 && gap < doubleTapGuard.interval &&
-            wallGap >= 0 && wallGap < doubleTapGuard.wallLimit &&
+            gap >= 0 && gap < doubleTapGuard.interval + delay &&
+            wallGap >= 0 && wallGap < doubleTapGuard.wallLimit + delay &&
             doubleTapGuard.near(x, y, last.x, last.y) && doubleTapGuard.changed(last, now)
-        doubleTapGuard.pressed = {x: x, y: y, control: now}
+        doubleTapGuard.pressed = {x: x, y: y, control: now, time: time, wall: Date.now(),
+            realClock: realClock === true}
         if (doubleTapGuard.swallowing) doubleTapGuard.swallowedCount += 1
     }
 
@@ -97,15 +128,26 @@ Item {
         doubleTapGuard.pressed = null
         if (!pressed || !doubleTapGuard.near(x, y, pressed.x, pressed.y)) {
             doubleTapGuard.lastTap = null
-        } else if (doubleTapGuard.swallowing && doubleTapGuard.lastTap) {
-            // Still the first tap's choice: only the window moves on.
+            return
+        }
+        // Qt tells the watcher of a release only once the control under it
+        // has answered it, a screen it opened built and all. So the lift is
+        // dated from the press: its wall time plus the hold the events'
+        // times show.
+        var lifted = Math.min(Date.now(), pressed.wall + Math.max(0, time - pressed.time))
+        if (doubleTapGuard.swallowing && doubleTapGuard.lastTap) {
+            // Still the first tap's choice: only the window moves on, from
+            // this release or from when the first tap's answer is drawn.
             var last = doubleTapGuard.lastTap
-            doubleTapGuard.lastTap = {x: x, y: y, released: time, wall: Date.now(),
-                item: last.item, text: last.text, checked: last.checked, state: last.state}
+            doubleTapGuard.lastTap = {x: x, y: y, released: time, wall: lifted,
+                item: last.item, text: last.text, checked: last.checked, state: last.state,
+                realClock: pressed.realClock}
         } else {
             var c = pressed.control
-            doubleTapGuard.lastTap = {x: x, y: y, released: time, wall: Date.now(),
-                item: c.item, text: c.text, checked: c.checked, state: c.state}
+            doubleTapGuard.lastTap = {x: x, y: y, released: time, wall: lifted,
+                item: c.item, text: c.text, checked: c.checked, state: c.state,
+                realClock: pressed.realClock}
+            doubleTapGuard.tapShownAt = 0
         }
         doubleTapGuard.swallowing = false
     }
@@ -114,6 +156,16 @@ Item {
         doubleTapGuard.pressed = null
         doubleTapGuard.lastTap = null
         doubleTapGuard.swallowing = false
+    }
+
+    // The first frame after a tap holds whatever the tap changed.
+    Connections {
+        target: doubleTapGuard.Window.window
+        function onFrameSwapped() {
+            doubleTapGuard.framesReported = true
+            if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0)
+                doubleTapGuard.tapShownAt = Date.now()
+        }
     }
 
     // Takes the press it was enabled for, so nothing under it has it.
@@ -139,7 +191,8 @@ Item {
             onGrabChanged: (transition, point) => {
                 var at = point.scenePosition
                 if (transition === PointerDevice.GrabPassive)
-                    doubleTapGuard.press(at.x, at.y, point.timestamp)
+                    doubleTapGuard.press(at.x, at.y, point.timestamp,
+                                         !!point.device && point.device.type !== PointerDevice.Mouse)
                 else if (transition === PointerDevice.UngrabPassive)
                     doubleTapGuard.release(at.x, at.y, point.timestamp)
                 else if (transition === PointerDevice.CancelGrabPassive)
