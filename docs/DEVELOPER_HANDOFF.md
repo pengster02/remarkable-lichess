@@ -1593,6 +1593,28 @@ square-to-square moves). All 1,032 tests passed with fingers on Qt 6.4.2
 and on 6.12.1; with the finger's release left out, 21 of the first three
 files' tests failed, so the touch path was the one tested.
 
+Round 146 went to Qt 6.7.3, the oldest release AppLoad's calls allow and
+so perhaps the tablet's. The full suite passed there (3459), as did the
+monkey (four seeds of about 1,480 steps). The touch monkey on 6.7.3
+flagged three taps, and all three came from the scratch copy, not the
+guard. Two came from mixing in mouse events: covered controls, swipes and
+the probes after a turn still used the mouse. QtTest dates a mouse click
+by its own counter (1, 503, 1004 and so on) while a touch carries the
+real time since start, so the two are on one scale by chance and the
+guard's last tap could be a mouse tap the copy never saw. The tablet has
+no mouse. The third was a release QtTest moved: it maps an item's point
+afresh for the release, and a pending relayout of New game, run while the
+press was being handled, moved the variant choice up 158 px, so the touch
+lifted 158 px from where it pressed and the guard rightly kept no tap. A
+finger lifts where it pressed. With every event a touch and the lift at
+the press point, four seeds of about 1,720 steps on 6.4.2, 6.7.3 and
+6.12.1 (9,562 touch taps) came out clean: all 445 quick re-taps on a
+changed control swallowed, none of the 365 slow ones, no swallow later
+than 352 ms. A relayout moved the pressed control from under the still
+finger 17 times; in the 15 the copy checks (two were covered controls)
+the control pressed still took the tap. The only taps
+lost were Qt 6.4's quick second taps (32, none on 6.7.3 or 6.12.1).
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
@@ -1712,8 +1734,12 @@ scripts/newer-qt-tests.sh 6.12.1
 It takes Qt from the PySide6-Essentials wheel for that release (downloaded
 once into `WORK`, default `/tmp/qt-wheel-VERSION`) and builds a small
 qmltestrunner against it. Arguments after the version go to the runner, such as
-`-input frontend/tests/tst_seek_screen.qml`. The suite passes under 6.8.3,
-6.9.3, 6.11.0 and 6.12.1 as under 6.4.2. What changed there:
+`-input frontend/tests/tst_seek_screen.qml`. The suite passes under 6.7.3,
+6.8.3, 6.9.3, 6.11.0 and 6.12.1 as under 6.4.2. PyPI lists wheels before
+6.8 only for older Pythons, so for those `pip download` needs
+`--python-version 3.11 --platform manylinux_2_28_x86_64`; unpack the
+wheel into `WORK/wheel` and build the runner as the script does (Round
+146). What changed there:
 - From 6.9, a Column, Row, Grid or Flow stops drawing a child that it laid
   out hidden or with no size, and lets touches pass through it. It undoes this
   only when the same positioner lays that child out shown again. A child moved
