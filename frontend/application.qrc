@@ -18,6 +18,7 @@
         <file>ui/EinkRefreshArea.qml</file>
         <file>ui/ScreenRefresh.qml</file>
         <file>ui/RefreshSwipe.qml</file>
+        <file>ui/DoubleTapGuard.qml</file>
         <file>ui/EinkFlash.js</file>
         <file>ui/EinkPagedFlickable.qml</file>
         <file>ui/SwipeGesture.js</file>

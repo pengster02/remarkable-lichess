@@ -1458,6 +1458,29 @@ and the rest are a pixel's clamp, a one-character length or a value read
 only where another term already decides.
 The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3439).
 
+Round 141 tapped every shown control twice at the same spot, in 15
+screen states (223 controls), 100 to 150 ms apart. Four double taps did
+what nobody chose: on Home's Settings the second tap turned Dark mode
+on; on Offer draw and Resign (real-time and correspondence) the first
+tap armed the action and the second confirmed it, so a double tap
+resigned; on Review's back ("History") the second tap went on to Home;
+and a Settings toggle flipped twice. Rematch and New opponent looked
+like a fifth but send at once by design: the deferred send landed in the
+probe's second-tap window, and New game's Cancel already waits
+(`queuedSendGuard`). main.qml's `DoubleTapGuard` now swallows a second
+tap that lands where the first did, inside the double-tap time, when
+the first changed the control under the finger (above, under the
+confirm rules); a quick second tap on the same, unchanged control still
+counts, and a double tap on the board's Actions now leaves the menu
+open. Along the way: QtTest spaces mouse clicks 500 ms apart in event
+time, so only touch sequences double tap in a test; Qt itself already
+drops a MouseArea's second touch tap within 10 px, but not a button's;
+and a first version's `DragHandler` watcher, on top of everything,
+accepted mouse presses and starved every control (two swipe tests
+caught it), so the watcher is a `PointHandler`. tst_double_tap.qml (13
+tests) taps by touch; six of them fail without the guard.
+The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3452).
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
@@ -2194,6 +2217,23 @@ Minimum emulator smoke test:
   the result card's do so again whenever the card's dock moves while it
   shows (a turn, or a line or notice it has no room for), so a tap aimed at
   one button cannot land on another that moved under it.
+- What the finger's own first tap puts under it is main.qml's
+  `DoubleTapGuard`: a press sooner than the platform's double-tap time
+  (`Qt.styleHints.mouseDoubleClickInterval`, by the events' own timestamps,
+  with a 1.5 s wall-clock ceiling should a platform leave them at zero)
+  after a tap, within `Theme.doubleTapRadius` of it, is swallowed when the
+  control under it is no longer the one that tap pressed as it was then
+  (another control, or the same one reading or set otherwise: "Resign" now
+  "Confirm resign", a toggle now on). Touch areas that stand for a control
+  with a state (Settings' toggles and choice tiles) show it as `shownState`.
+  The guard is a zero-size item whose handlers reach the window through
+  their margin: the watcher is a `PointHandler`, which leaves presses
+  unaccepted (a `DragHandler` up there accepts mouse presses and starves
+  every control), and the swallowing `TapHandler` is enabled only for a
+  press it takes, so neither the swipes' nor the monkey's search for the
+  topmost press-taker finds it. QtTest spaces its mouse clicks 500 ms apart
+  in event time, so only touch sequences, whose times are real, can double
+  tap in a test (tst_double_tap.qml).
 - Confirmation and promotion prompts name the move in SAN from
   `LegalMove.san`, and fall back to squares ("g1–f3") when a snapshot omits it.
 - `BoardScreen.requestGameAction` assigns a request ID. The backend runs one

@@ -162,6 +162,9 @@ QtObject {
     readonly property int touchTarget: 96
     readonly property int listRowHeight: 120
     readonly property int boardDragThreshold: 12
+    // A second tap this close to the first, inside the double-tap time,
+    // is the same finger again (DoubleTapGuard): half a finger target, ~5 mm.
+    readonly property int doubleTapRadius: touchTarget / 2
 
     readonly property int playerBarHeight: 140
     // Display size, up from 58 px, so the clock reads at a glance.

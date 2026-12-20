@@ -111,6 +111,8 @@ Rectangle {
     MouseArea {
         id: tileMouse
         anchors.fill: parent
+        // What a tap here shows, so a double tap chooses once (DoubleTapGuard).
+        readonly property bool shownState: tile.selected
         onClicked: tile.clicked()
     }
 

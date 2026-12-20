@@ -116,6 +116,8 @@ Item {
         id: rowMouse
         objectName: "settingsToggleTapArea"
         anchors.fill: parent
+        // What a tap here shows, so a double tap flips it once (DoubleTapGuard).
+        readonly property bool shownState: toggleRow.value
         onClicked: toggleRow.toggled()
     }
 }

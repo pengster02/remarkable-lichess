@@ -2155,6 +2155,15 @@ Rectangle {
         darkMode: root.darkMode
     }
 
+    // A double tap is one choice: a second tap where the first landed,
+    // inside the double-tap time, is swallowed when the control under it
+    // changed in between. Above everything, so it judges each press first.
+    DoubleTapGuard {
+        objectName: "doubleTapGuard"
+        z: topBar.z + 3
+        scope: root
+    }
+
     // A diagonal swipe also refreshes the window (KOReader). Beneath every
     // screen and inside the edge band, it only watches presses.
     RefreshSwipe {

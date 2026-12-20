@@ -321,6 +321,12 @@ Notable properties:
   exact move appears in the authoritative stream, so a double tap cannot submit
   twice and no extra e-ink redraw happens between HTTP acceptance and the real
   `BoardState`.
+- A double tap is one choice. A second tap where the first landed, inside the
+  platform's double-tap time, is swallowed when the first changed the control
+  under the finger (a new screen, an armed "Confirm resign", a flipped
+  toggle), so a double tap on Resign only arms it and one on Settings never
+  flips Dark mode. A quick second tap on the same, unchanged control (a step
+  arrow) still counts.
 - A move waiting for Confirm, and every move tried in a live game's Explore,
   is played by the backend's stateless `MakeAnalysisMove` (which also names
   the captured piece), never by QML and never through `MoveRequestGate`.
