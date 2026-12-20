@@ -1584,6 +1584,15 @@ app handles a double click, so on the tablet's Qt a quick second tap is
 an ordinary tap. The touch copy is not part of the tree: tst_monkey.qml
 is the stress suite's judge, and its mouse taps stay as they are.
 
+Round 145 did the same for gestures. The suite drives every swipe and
+drag with the mouse; scratch copies of tst_swipe_gestures,
+tst_eink_paged_flickable, tst_components and tst_app_message_routing sent
+each of their 38 presses, moves, releases and drags as a touch point
+instead (page swipes, the refresh swipe, held rows, board drags and
+square-to-square moves). All 1,032 tests passed with fingers on Qt 6.4.2
+and on 6.12.1; with the finger's release left out, 21 of the first three
+files' tests failed, so the touch path was the one tested.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
