@@ -66,7 +66,8 @@ BINDING = re.compile(r"^(\s*)((?:(?:readonly|required|default)\s+)*property\s+[\
 HANDLER = re.compile(r"(^|\.)on[A-Z]\w*$")
 # A line ending like this goes on to the next one.
 CONTINUES = re.compile(r"(&&|\|\||[-+*/%?:,(\[=!<>{])\s*$")
-MARKER = re.compile(r"^QDEBUG : qmltestrunner::(\w+)::(\w+)\(([^)]*)\) qml: COV:L(\d+)")
+# A data row's tag may itself hold brackets ("9… Nb8? (Black's mistake)").
+MARKER = re.compile(r"^QDEBUG : qmltestrunner::(\w+)::(\w+)\((.*)\) qml: COV:L(\d+)")
 
 
 def code_only(line):
