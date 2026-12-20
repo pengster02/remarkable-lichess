@@ -1595,7 +1595,9 @@ files' tests failed, so the touch path was the one tested.
 
 Round 146 went to Qt 6.7.3, the oldest release AppLoad's calls allow and
 so perhaps the tablet's. The full suite passed there (3459), as did the
-monkey (four seeds of about 1,480 steps). The touch monkey on 6.7.3
+monkey (four seeds of about 1,480 steps), the takeback races (seeds 1 to
+60) and the screen soak (800 cycles, memory steady at about 123 MB from
+the second reading on). The touch monkey on 6.7.3
 flagged three taps, and all three came from the scratch copy, not the
 guard. Two came from mixing in mouse events: covered controls, swipes and
 the probes after a turn still used the mouse. QtTest dates a mouse click
