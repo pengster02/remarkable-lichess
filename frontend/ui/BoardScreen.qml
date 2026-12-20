@@ -4522,10 +4522,12 @@ Rectangle {
             // decline (lila TakebackState), is the opponent's no: an explicit
             // one, or their move (lila MovePlayer declines the mover's
             // opponent's proposal). Our own move leaves it standing. Unless we
-            // withdrew it by a cancel, which starts that wait too.
+            // withdrew it by a cancel, which starts that wait too. The wait
+            // comes only while it runs, in whole milliseconds rounded down, so
+            // 0 is one in its last millisecond.
             var takebackGone = !gameChanged && boardScreen.takebackOfferedByYou &&
                 msg.takeback_offered_by_you !== true && msg.can_offer_takeback !== true &&
-                typeof msg.takeback_available_in_ms === "number" && msg.takeback_available_in_ms > 0
+                typeof msg.takeback_available_in_ms === "number" && msg.takeback_available_in_ms >= 0
             var takebackDeclined = takebackGone && !boardScreen.takebackWithdrawnByYou
             if (takebackGone && boardScreen.takebackWithdrawnByYou && boardScreen.withdrawalOut() &&
                     !boardScreen.takebackWithdrawalAnswered)

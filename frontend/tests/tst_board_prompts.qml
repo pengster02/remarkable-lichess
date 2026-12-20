@@ -1094,6 +1094,8 @@ TestCase {
     // decline then.
     function test_aDeclinedTakebackIsSaidOnTheStatusLine_data() {
         return [{tag: "declined", said: true},
+                // The backend rounds the wait down: 0 is its last millisecond.
+                {tag: "declined, the wait in its last millisecond", said: true, lastMillisecond: true},
                 // A proposal made elsewhere (lichess.org, another device)
                 // after this board showed none is ours all the same.
                 {tag: "declined, proposed elsewhere after a board without it", said: true, before: true},
@@ -1176,6 +1178,7 @@ TestCase {
             next.outcome = {result: "0-1", reason: "Resignation"}
         }
         if (!row.accepted && !row.standing && !row.withdrawn) next.takeback_available_in_ms = 10000
+        if (row.lastMillisecond) next.takeback_available_in_ms = 0
         if (row.replyFrame) {
             // lila builds the move's frame before declining (MovePlayer).
             var replied = Object.assign({}, next, {takeback_offered_by_you: true})

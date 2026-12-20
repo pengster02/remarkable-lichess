@@ -1301,6 +1301,14 @@ colour falls back to the turn only with no picker open.
 That leaves 703 of the 766 (main.qml 142, BoardScreen 371, Review 190),
 each read and of the kinds above.
 
+Round 138 had the three fixes of round 136 read again by a reviewer given
+only the commit. It found none wrong, and one place the takeback-wait fix
+had missed: a board that drops our proposal reads it as declined only with
+a wait to show for it, and that check still wanted a wait above 0. The
+backend rounds the wait down, so 0 is a wait in its last millisecond; it
+now counts as one (the declined-takeback test has that row). Rounding up
+in the backend, as its retry waits do, would make both checks plain.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
