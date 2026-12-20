@@ -332,6 +332,31 @@ TestCase {
         compare(findChild(dialog, "openingExplorerStatus").text, "The opening explorer is busy.")
     }
 
+    // An explorer answer is taken only when it matches the request in every
+    // field: one that differs in its review, request, database or position
+    // alone leaves the dialog waiting for its own answer.
+    function test_anExplorerAnswerMatchesItsRequestInEveryField() {
+        openReview("explorer-match", ["e4"], [startFen, e4])
+        findChild(review, "openOpeningExplorerButton").clicked()
+        var request = lastSent()
+        compare(request.type, "RequestOpeningExplorer")
+        var status = findChild(findChild(review, "openingExplorerDialog"), "openingExplorerStatus")
+        compare(status.text, "Loading opening statistics…")
+        var answer = {type: "OpeningExplorerFailed", request_id: request.request_id, review_id: request.review_id,
+                      database: request.database, fen: request.fen, message: "Answered."}
+        var others = [{review_id: request.review_id + 1}, {request_id: request.request_id + 1},
+                      {database: request.database === "masters" ? "lichess" : "masters"},
+                      {fen: request.fen === startFen ? e4 : startFen}]
+        for (var other of others) {
+            endpoint.reply(Object.assign({}, answer, other))
+            compare(status.text, "Loading opening statistics…", JSON.stringify(other))
+            verify(review.pendingOpeningLookup !== null)
+        }
+        endpoint.reply(answer)
+        compare(status.text, "Answered.")
+        compare(review.pendingOpeningLookup, null)
+    }
+
     // An explorer move that promotes is tried with its piece.
     function test_anExplorerPromotionIsTriedWithItsPiece() {
         var fen = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"

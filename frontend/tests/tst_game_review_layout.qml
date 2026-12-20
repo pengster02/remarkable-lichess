@@ -516,6 +516,63 @@ TestCase {
         compare(findChild(review, "boardSquare-a8").width, 110)
     }
 
+    // A rule stands between the pairs of a line, as on a printed score
+    // sheet, and none before a line's first pair: in the game's moves and in
+    // a candidate line alike.
+    function test_aRuleSeparatesThePairsOfALine() {
+        function ruled(row) {
+            var rules = []
+            for (var i = 0; i < row.children.length; i++) {
+                var item = row.children[i]
+                if (item.width === 2 && item.height === row.height) rules.push(item)
+            }
+            compare(rules.length, 1, "one column rule a pair")
+            return rules[0].visible
+        }
+        var review = openReview({game_id: "rules", opponent_name: "Owl", your_color: "white"},
+                                {moves: ["e4", "e5", "Nf3"], fens: [startFen, e4, e5, nf3]})
+        compare(findChild(review, "reviewMoveList").pairsPerLine, 2)
+        var sheet = rows(review, "archiveMoveRow")
+        compare(sheet.length, 2)
+        compare(sheet.map(ruled), [false, true])
+        exploreC5Nf3(review)
+        var candidate = rows(review, "candidateMoveRow")
+        compare(candidate.length, 2)
+        compare(candidate.map(ruled), [false, true])
+    }
+
+    // The menu offers PGN export only for a game Lichess named and with an
+    // exporter to hand it to, and the opening explorer only while the review
+    // is open with the backend.
+    function test_theMenuOffersOnlyWhatCanBeDone() {
+        var review = openReview({game_id: "menu-offers", opponent_name: "Owl"}, longGame(4))
+        click(findChild(review, "reviewMenuButton"))
+        verify(review.showReviewOptions)
+        var exportButton = findChild(review, "openPgnExportButton")
+        var explorer = findChild(review, "openOpeningExplorerButton")
+        verify(exportButton.visible)
+        verify(explorer.enabled)
+
+        var exporter = review.openPgnExport
+        review.openPgnExport = undefined
+        verify(!exportButton.visible, "no exporter")
+        review.openPgnExport = exporter
+        var gameId = review.pgnGameId
+        review.pgnGameId = ""
+        verify(!exportButton.visible, "no game")
+        review.pgnGameId = gameId
+        verify(exportButton.visible)
+
+        var reviewId = review.reviewRequestId
+        verify(reviewId > 0)
+        review.reviewRequestId = 1
+        verify(explorer.enabled, "any review the backend opened")
+        review.reviewRequestId = 0
+        verify(!explorer.enabled, "a review the backend no longer holds")
+        review.reviewRequestId = reviewId
+        verify(explorer.enabled)
+    }
+
     function test_stepsTurnWholeSheetPagesAndJumpToTheEnds() {
         var review = openReview({game_id: "pages", opponent_name: "Owl"}, longGame(60))
         var pager = findChild(review, "reviewMoveList")
@@ -736,6 +793,76 @@ TestCase {
         // The stack keeps the 22 px label floor its small squares can hold.
         var square = findChild(review, "boardSquare-a8")
         compare(square.coordinateFontSize, Math.max(22, Math.round(square.width * 0.28)))
+    }
+
+    // Where the height bounds the stacked board, the board takes every
+    // whole step of it: the score sheet keeps its reserved lines and less
+    // than one more board step (the board grows in eights).
+    function test_aHeightBoundBoardLeavesTheSheetOnlyItsLines_data() {
+        return [
+            {tag: "Paper Pro", width: 1620, height: 2160},
+            {tag: "reMarkable 2", width: 1404, height: 1872}
+        ]
+    }
+
+    function test_aHeightBoundBoardLeavesTheSheetOnlyItsLines(data) {
+        width = data.width
+        height = data.height
+        var review = openReview({game_id: "bound", opponent_name: "Owl"}, longGame(30))
+        verify(!review.sideLayout)
+        var grid = findChild(review, "boardSquare-a8").parent
+        verify(grid.width < review.width - 2 * reviewTheme.pageSideMargin - 8,
+               "board " + grid.width + " is bound by the height")
+        var pager = findChild(review, "reviewMoveList")
+        verify(pager.height >= pager.reservedHeight, "sheet " + pager.height + " under " + pager.reservedHeight)
+        verify(pager.height - pager.reservedHeight < 8,
+               "sheet " + pager.height + " keeps a board step past its " + pager.reservedHeight)
+    }
+
+    // The navigation strip's slots run from edge to edge, in Explore as
+    // out of it, and Exit is Explore's highlighted button.
+    function test_theNavigationStripRunsEdgeToEdge_data() {
+        return [
+            {tag: "Paper Pro Move", width: 954, height: 1696},
+            {tag: "Paper Pro", width: 1620, height: 2160},
+            {tag: "reMarkable 2", width: 1404, height: 1872},
+            {tag: "Paper Pro Move turned", width: 1696, height: 954}
+        ]
+    }
+
+    function test_theNavigationStripRunsEdgeToEdge(data) {
+        width = data.width
+        height = data.height
+        var review = openReview({game_id: "strip", opponent_name: "Owl"}, longGame(30))
+        function checkRow(row, label) {
+            var left = Infinity
+            var right = -Infinity
+            for (var i = 0; i < row.children.length; i++) {
+                var item = row.children[i]
+                if (!item.visible || item.width <= 0) continue
+                left = Math.min(left, item.x)
+                right = Math.max(right, item.x + item.width)
+            }
+            compare(left, 0, label + " starts at the strip's edge")
+            verify(Math.abs(right - row.width) < 0.5, label + " ends at " + right + " of " + row.width)
+        }
+        // The arrows are icons alone; the buttons beside them keep their words.
+        function checkArrows(names) {
+            for (var name of names) {
+                var arrow = findChild(review, name)
+                verify(arrow.visible && arrow.hasIcon && !arrow.showsLabel, name + " shows only its icon")
+            }
+        }
+        checkRow(findChild(review, "reviewMenuButton").parent, "review row")
+        checkArrows(["reviewFirstButton", "reviewPreviousButton", "reviewNextButton", "reviewLastButton"])
+        verify(findChild(review, "reviewMenuButton").showsLabel)
+        click(findChild(review, "beginExplorationButton"))
+        verify(review.exploreMode)
+        var exit = findChild(review, "stopExplorationButton")
+        checkRow(exit.parent, "Explore row")
+        checkArrows(["variationLineStartButton", "previousVariationPositionButton",
+                     "nextVariationPositionButton", "variationLineEndButton"])
+        verify(exit.highlighted && exit.showsLabel)
     }
 
     // Turning the tablet with Review open moves the panel beside the board

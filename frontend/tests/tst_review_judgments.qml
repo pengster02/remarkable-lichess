@@ -468,6 +468,7 @@ TestCase {
         verify(square.width * 0.46 > 52, "square " + square.width + " puts the disc above its floor")
         compare(badge.width, Math.round(square.width * 0.46))
         compare(badge.height, badge.width)
+        compare(badge.radius, badge.width / 2, "a disc")
     }
 
     // A long diagonal's halo takes in the squares on both sides of its
