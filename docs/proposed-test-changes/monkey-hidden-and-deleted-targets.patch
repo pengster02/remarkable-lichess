@@ -1,8 +1,11 @@
 --- a/frontend/stress/tst_monkey.qml
 +++ b/frontend/stress/tst_monkey.qml
-@@ -146,8 +146,12 @@
+@@ -145,9 +145,15 @@
+         var list = Lib.byType[type]
          return list && list.length ? JSON.parse(JSON.stringify(pick(list))) : null
      }
++    // A control the tap took away reads as gone: String() of a deleted
++    // control throws, and a missing one has no name.
      function label(item) {
 -        return (item.objectName || "") + "|" + (typeof item.text === "string" ? item.text.slice(0, 40) : "") + "|" +
 -            String(item).split("(")[0]
@@ -15,7 +18,7 @@
      }
  
      function collect(item, out, depth) {
-@@ -232,6 +236,8 @@
+@@ -232,6 +238,8 @@
              wait(50)
              if (gone(item)) {
                  missedAndLeft(step, "tap not delivered: " + name)
@@ -24,31 +27,17 @@
              } else if (takesTap(item, top)) {
                  console.log("MONKEY " + step + " tap needed a frame: " + name)
              } else {
-@@ -244,9 +250,25 @@
+@@ -249,6 +257,13 @@
+         return !item || typeof item.clicked !== "function"
+     }
  
-     // A missed tap lands on whatever is under the target, and that can
-     // change screen, taking the target with it: there is nothing left to
--    // retry or diagnose then, only the miss to report.
-+    // retry or diagnose then, only the miss to report. Reading a deleted
-+    // control throws on Qt 6.12, where older Qt reads null.
-     function gone(item) {
--        return !item || typeof item.clicked !== "function"
-+        try {
-+            return !item || typeof item.clicked !== "function"
-+        } catch (e) {
-+            return true
-+        }
-+    }
-+
 +    // A control can hide as a tap lands on it: the wait it shows for (the
 +    // board's Home button during a cooldown) can end between the press and
 +    // the release, and then nothing was there to take the tap.
 +    function hid(item) {
-+        try {
-+            return item.visible === false
-+        } catch (e) {
-+            return false
-+        }
-     }
- 
++        return !!item && item.visible === false
++    }
++
      function missedAndLeft(step, what) {
+         console.warn("MONKEY " + step + " " + what + " on " + host.width + "x" + host.height
+                      + " (the tap went through to what was under it, which left the screen)")

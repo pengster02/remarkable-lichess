@@ -23,10 +23,13 @@ git apply docs/proposed-test-changes/monkey-hidden-and-deleted-targets.patch
 - `monkey-hidden-and-deleted-targets.patch` (`frontend/stress/tst_monkey.qml`):
   a target that hid as the tap landed is logged, not reported as a tap
   not delivered. The board's Home button shows only while a wait runs, and
-  the wait can end between the press and the release. `gone()` and
-  `label()` also stop throwing on a deleted or missing control: on Qt 6.12
-  reading a deleted control throws, and `label()` threw on a missing one
-  on every version. The same four seeds (9571–9574, Qt 6.12.1) pass with it,
-  their step counts within two of the current run's.
+  the wait can end between the press and the release. `label()` also
+  stops throwing on a deleted or missing control. `String()` of a deleted
+  control throws on every Qt tried (6.4.2 to 6.12.1), though its
+  properties read as undefined, and a missing one has no name to read; the
+  current `label()` throws on both. `gone()` is unchanged: a deleted
+  control's `clicked` reads as undefined, so it already counts as gone.
+  The same four seeds (9571–9574, Qt 6.12.1) pass with it, their step
+  counts within two of the current run's.
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

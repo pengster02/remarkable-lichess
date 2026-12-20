@@ -1682,30 +1682,35 @@ the release, so it can mark the answer drawn a frame early, shortening the
 window for a press made in that frame.
 
 With the fixes, `tst_double_tap.qml`'s 30 tests and the full suite passed
-on 6.4.2, 6.7.3 and 6.12.1 (3469; the 6.4.2 run made with monkeys running
-beside it), and the stock mouse monkey passed four new seeds of about
-1,480 steps on 6.12.1. The all-touch monkey ran seeds 9561–9564 again on
-all three versions (about 1,740 steps each, 9,879 touch taps) with nothing
-flagged: all 472 quick re-taps on a changed control were swallowed and
-none of the 365 slow ones, and the 161 far swallows all came before the
-last tap's frame. Two stops on the way were the copy's own. On 6.12.1
-reading a property of a deleted control throws, where older Qt reads null,
-and the copy's far-swallow log read the last tap's control after it was
-replaced; it now catches that. And one 6.7.3 run under load stopped on a
-"tap not delivered" at the board's Home back button, with the guard's
-swallow count unmoved. On a live board that button shows only while a wait
-such as the move-submission cooldown runs, and a touch held across the
-wait's end loses the button under it; that was reproduced alone, the guard
-swallowing nothing. The step is timing-bound: most loaded reruns of the
-seed reached another control there. Of the eight runs seen to reach the
-back button, the first included, two lost the tap that way: two of the
-four with the fix, none of the four with the guard as pushed. The loss
-does not pass through the guard, which takes a press only by swallowing
-it, and a swallow always moves the count. The copy, like the stock monkey,
-counts only a destroyed control as gone, not a hidden one, so it reports
-such a tap as not delivered; `frontend/stress/tst_monkey.qml` shares that
-and the unguarded control name after a probe tap, and is left as it is
-(Round 148 put a checked patch in `docs/proposed-test-changes/`).
+on 6.4.2, 6.7.3, 6.8.3, 6.9.3 and 6.12.1 (3469; the 6.4.2 run made with
+monkeys running beside it), and the stock mouse monkey passed four new
+seeds of about 1,480 steps on 6.12.1. The all-touch monkey ran seeds
+9561–9564 again on 6.4.2, 6.7.3 and 6.12.1 (about 1,740 steps each, 9,879
+touch taps) with nothing flagged: all 472 quick re-taps on a changed
+control were swallowed and none of the 365 slow ones, and the 161 far
+swallows all came before the last tap's frame. Seeds 9581–9584 on 6.8.3
+and 6.9.3 (6,520 touch taps) gave the same: 312 of 312 quick re-taps on a
+changed control swallowed, none of 205 slow ones, and all 119 far swallows
+before the frame. Two stops on the way were the copy's own. Its
+far-swallow log named the last tap's control after the tap had replaced
+it, and `String()` of a deleted control throws on every Qt tried here
+(6.4.2 to 6.12.1), though its properties read as undefined; a 6.12.1 run
+was the first to stop on it, and the copy now catches it. And one 6.7.3
+run under load stopped on a "tap not delivered" at the board's Home back
+button, with the guard's swallow count unmoved. On a live board that
+button shows only while a wait such as the move-submission cooldown runs,
+and a touch held across the wait's end loses the button under it; that was
+reproduced alone, the guard swallowing nothing. The step is timing-bound:
+most loaded reruns of the seed reached another control there. Of the eight
+runs seen to reach the back button, the first included, two lost the tap
+that way: two of the four with the fix, none of the four with the guard as
+pushed. The loss does not pass through the guard, which takes a press only
+by swallowing it, and a swallow always moves the count. The copy, like the
+stock monkey, counts only a destroyed control as gone, not a hidden one,
+so it reports such a tap as not delivered;
+`frontend/stress/tst_monkey.qml` shares that and the unguarded control
+name after a probe tap, and is left as it is (Round 148 put a checked
+patch in `docs/proposed-test-changes/`).
 
 The parts stop at three levels for cost. A snapshot taken at every finger
 press of the visible items three levels deep costs 0.02–0.05 ms here,
@@ -3875,9 +3880,10 @@ were checked here; neither is applied:
   still fails a canvas that drops a span or leaves an edge unpainted.
 - `monkey-hidden-and-deleted-targets.patch`, for the stock monkey: a
   target that hid as the tap landed (the board's Home button, when its
-  wait ends mid-tap) is logged rather than failed, and `gone()` and
-  `label()` stop throwing on a deleted or missing control. The current
-  `label()` throws on both, on 6.4.2 and on 6.12.1.
+  wait ends mid-tap) is logged rather than failed, and `label()` stops
+  throwing on a deleted or missing control. The current `label()` throws
+  on both on every Qt tried (6.4.2, 6.7.3, 6.8.3, 6.9.3, 6.12.1): `String()`
+  of a deleted control throws, and a missing one has no name to read.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.
