@@ -1308,6 +1308,17 @@ a wait to show for it, and that check still wanted a wait above 0. The
 backend rounds the wait down, so 0 is a wait in its last millisecond; it
 now counts as one (the declined-takeback test has that row). Rounding up
 in the backend, as its retry waits do, would make both checks plain.
+At head on Qt 6.12.1 the stress tools passed: takeback races on seeds 1
+to 60 (before and after that change), the monkey on seeds 1 to 8 at 3000
+steps over a fresh harvest (90 message types, 1520 messages), and the
+screen soak, flat at 135 MB after its first readings. The full suite passed
+on Qt 6.4.2 and 6.12.1 (3425). In the AppLoad emulator, with the packaged
+`resources.rcc` built from head, the real backend and the stand-in
+(`TAKEBACK_ANSWERS=no,no`): e4, a takeback offered and declined read "Your
+move · Takeback declined", Game actions left Offer takeback out through
+lila's 10 s wait and put it back once the wait ran out, with the panel
+open; resigning showed "You lost · White resigned", and Review game opened
+the game's line (1. e4 b6) with no warning in the app's log.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
