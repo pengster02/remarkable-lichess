@@ -131,6 +131,367 @@ TestCase {
         return {items: items, pageOf: pageOf}
     }
 
+    function openTwoMoveGame(extraGame, extraPacket) {
+        return openReview(Object.assign({game_id: "two-moves", opponent_name: "Owl"}, extraGame || {}),
+                          Object.assign({moves: ["e4", "e5"], fens: [startFen, e4, e5]}, extraPacket || {}))
+    }
+
+    // A game of one move names that move once it is shown.
+    function test_aOneMoveGameNamesItsMove() {
+        var review = openReview({game_id: "one-move", opponent_name: "Owl"}, {moves: ["e4"], fens: [startFen, e4]})
+        var status = findChild(review, "reviewPositionStatus")
+        compare(status.text, "Starting position")
+        review.currentIndex = 1
+        compare(status.text, "1. e4")
+    }
+
+    // First and Previous step back from the first move too.
+    function test_firstAndPreviousLeaveTheFirstMove() {
+        var review = openTwoMoveGame()
+        var first = findChild(review, "reviewFirstButton")
+        var previous = findChild(review, "reviewPreviousButton")
+        verify(!first.enabled && !previous.enabled)
+        review.currentIndex = 1
+        verify(first.enabled && previous.enabled)
+        click(previous)
+        compare(review.currentIndex, 0)
+        review.currentIndex = 1
+        click(first)
+        compare(review.currentIndex, 0)
+    }
+
+    // Explore names the move a line grew from and counts the line's moves.
+    function test_theLineOriginNamesItsMoveAndCountsTheLine() {
+        var review = openTwoMoveGame()
+        review.currentIndex = 1
+        review.beginExploration()
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: e4, fen: e4, legal_moves: [{from: "c7", to: "c5"}]})
+        var origin = findChild(review, "reviewExploreOrigin")
+        verify(origin.visible)
+        compare(origin.text, "Line from 1. e4")
+        var lineStart = findChild(review, "variationLineStartButton")
+        verify(!lineStart.enabled)
+        verify(review.requestExplorationMove("c7", "c5"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId, from_fen: e4,
+                        san: "c5", fen: c5, legal_moves: [{from: "g1", to: "f3"}]})
+        compare(origin.text, "Line from 1. e4 · 1 move")
+        verify(lineStart.enabled)
+        verify(review.requestExplorationMove("g1", "f3"))
+        var afterNf3 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId, from_fen: c5,
+                        san: "Nf3", fen: afterNf3, legal_moves: []})
+        compare(origin.text, "Line from 1. e4 · 2 moves")
+    }
+
+    // Outside Explore the panel shows the game's score and no line origin;
+    // in Explore the origin shows only where no judgment speaks for the move.
+    function test_thePanelSwapsTheScoreForTheLineOrigin() {
+        var review = openTwoMoveGame({}, {analysis: [{eval_cp: 30, judgment: "Inaccuracy",
+                                                      judgment_comment: "Inaccuracy. d4 was best.", best: "d2d4"}]})
+        var score = findChild(review, "reviewArchiveEval")
+        var origin = findChild(review, "reviewExploreOrigin")
+        review.currentIndex = 1
+        verify(score.visible)
+        verify(!origin.visible)
+        review.currentIndex = 2
+        verify(!origin.visible)
+        review.beginExploration()
+        verify(!score.visible)
+        verify(origin.visible)
+        review.currentIndex = 1
+        verify(!origin.visible, "the judged move's own row speaks for it")
+    }
+
+    // Explore waits for saved lines and says so on its button.
+    function test_exploreSaysLoadingUntilSavedLinesArrive() {
+        screen.item.selectGameForReview({game_id: "loading-lines", opponent_name: "Owl"})
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: requestId, moves: ["e4"], fens: [startFen, e4],
+                        variation_storage: true})
+        var review = screen.item
+        var explore = findChild(review, "beginExplorationButton")
+        compare(explore.text, "Loading…")
+        verify(!explore.enabled)
+        endpoint.reply({type: "ReviewVariations", review_id: requestId, variations: {positions: []}})
+        compare(explore.text, "Explore")
+        verify(explore.enabled)
+    }
+
+    // Trouble with saved lines is told in Explore, where lines are drawn.
+    function test_savedLineTroubleShowsInExplore() {
+        screen.item.selectGameForReview({game_id: "unreadable-lines", opponent_name: "Owl"})
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "GameMoves", request_id: requestId, moves: ["e4"], fens: [startFen, e4],
+                        variation_storage: true})
+        var review = screen.item
+        endpoint.reply({type: "ReviewVariationsLoadFailed", review_id: requestId, message: "Saved lines could not be read."})
+        var status = findChild(review, "reviewVariationStorageStatus")
+        verify(review.variationStorageError.length > 0)
+        verify(!status.visible)
+        review.beginExploration()
+        verify(status.visible)
+        compare(status.text, review.variationStorageError)
+    }
+
+    // The result and your rating change wear the outcome's ink, as on History.
+    function test_theHeaderInksTheResultAndRatingChange_data() {
+        return [
+            {tag: "win", result: "win", diff: 8, resultColor: "#256b2a", diffColor: "#256b2a"},
+            {tag: "loss", result: "loss", diff: -8, resultColor: "#a03030", diffColor: "#a03030"},
+            {tag: "draw", result: "draw", diff: 0, resultColor: "#4a453b", diffColor: "#4a453b"},
+            {tag: "one point", result: "win", diff: 1, resultColor: "#256b2a", diffColor: "#256b2a"},
+            {tag: "one point lost", result: "loss", diff: -1, resultColor: "#a03030", diffColor: "#a03030"}
+        ]
+    }
+
+    function test_theHeaderInksTheResultAndRatingChange(data) {
+        var review = openTwoMoveGame({result: data.result, rating_diff: data.diff, rated: true})
+        compare(String(findChild(review, "reviewResult").color), data.resultColor)
+        var change = findChild(review, "reviewRatingChange")
+        verify(change.visible)
+        compare(String(change.color), data.diffColor)
+    }
+
+    // The glyph after the shown move is drawn in its judgment's ink.
+    function test_theJudgmentGlyphWearsItsJudgmentsInk_data() {
+        return [
+            {tag: "blunder", judgment: "Blunder", glyph: "??", ink: "#a03030"},
+            {tag: "mistake", judgment: "Mistake", glyph: "?", ink: "#8f5200"},
+            {tag: "inaccuracy", judgment: "Inaccuracy", glyph: "?!", ink: "#2a6487"}
+        ]
+    }
+
+    function test_theJudgmentGlyphWearsItsJudgmentsInk(data) {
+        var review = openTwoMoveGame({}, {analysis: [{eval_cp: 30, judgment: data.judgment,
+                                                      judgment_comment: data.judgment + ". d4 was best.", best: "d2d4"}]})
+        review.currentIndex = 1
+        var glyph = findChild(review, "reviewPositionGlyph")
+        verify(glyph.visible)
+        compare(glyph.text, data.glyph)
+        compare(String(glyph.color), data.ink)
+    }
+
+    // A cached evaluation stays shown, best move and all, while a later
+    // lookup's wait holds the cloud back; a failed lookup reads in the error ink.
+    function test_aCachedEvaluationOutlastsACloudPause() {
+        var review = openTwoMoveGame()
+        review.requestCloudEvaluation()
+        var cached = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "CloudEvaluation", request_id: cached.request_id, requested_fen: startFen,
+                        evaluation: {depth: 24, knodes: 50, eval_cp: 10, best_line: ["e4", "e5"]}})
+        compare(review.cloudEvaluationLabel(), "Cloud +0.1 · depth 24 · best 1. e4")
+        var detail = findChild(review, "cloudSlotDetail")
+        compare(detail.text, "best 1. e4")
+        review.currentIndex = 1
+        review.requestCloudEvaluation()
+        var limited = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(String(detail.color), "#4a453b")
+        endpoint.reply({type: "CloudEvaluationFailed", request_id: limited.request_id, requested_fen: e4,
+                        message: "Lichess is limiting cloud evaluations.", retry_after_ms: 5000000})
+        var notice = findChild(review, "reviewCloudNotice")
+        compare(notice.text, "Lichess is limiting cloud evaluations.")
+        compare(String(notice.color), "#a03030")
+        review.currentIndex = 0
+        compare(review.cloudEvaluationLabel(), "Cloud +0.1 · depth 24 · best 1. e4")
+        verify(!notice.visible)
+    }
+
+    // A failed lookup that may be tried again leaves the cloud slot live.
+    function test_aFailedCloudLookupCanBeTriedAgain() {
+        var review = openTwoMoveGame()
+        review.requestCloudEvaluation()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        var detail = findChild(review, "cloudSlotDetail")
+        compare(detail.text, "loading…")
+        compare(String(detail.color), "#4a453b")
+        endpoint.reply({type: "CloudEvaluationFailed", request_id: request.request_id, requested_fen: startFen,
+                        message: "Cloud evaluation failed."})
+        compare(detail.text, "try again")
+        verify(findChild(review, "cloudEvaluationShortcut").enabled)
+        compare(String(detail.color), "#1f1d19")
+    }
+
+    // A label with nothing to say takes no row.
+    function test_emptyLabelsTakeNoRow() {
+        var names = ["reviewOpponentRating", "reviewGameDetails", "reviewPositionGlyph", "reviewMoveJudgment",
+                     "reviewOpeningName", "reviewCloudNotice", "variationRecoveryNotice", "variationSetAsideNotice",
+                     "reviewVariationStorageStatus", "cloudSlotDetail", "reviewMenuDetails",
+                     "reviewPlayerAnalysis", "reviewOpponentAnalysis"]
+        function check(review, when) {
+            for (var i = 0; i < names.length; i++) {
+                var label = findChild(review, names[i])
+                if (label && label.visible) verify(label.text.length > 0, names[i] + " " + when)
+            }
+        }
+        var review = openReview({game_id: "bare", opponent_name: "Owl"}, {moves: ["e4", "e5"], fens: [startFen, e4, e5]})
+        check(review, "at the start")
+        review.showReviewOptions = true
+        verify(waitForRendering(review))
+        check(review, "in the options")
+        review.showReviewOptions = false
+        review.currentIndex = 1
+        check(review, "after a move")
+        review.beginExploration()
+        check(review, "in Explore")
+    }
+
+    // The board's squares alternate as on a real board: a1 dark, h1 light.
+    function test_theBoardSquaresAlternateFromADarkA1() {
+        var review = openTwoMoveGame()
+        var light = {a1: false, h1: true, a8: true, h8: false, e4: true, d4: false, e5: false, b2: false, c2: true}
+        for (var square in light) compare(findChild(review, "boardSquare-" + square).isLight, light[square], square)
+    }
+
+    // A best line of a single move still opens in its dialog.
+    function test_aOneMoveCloudLineOpens() {
+        var review = openTwoMoveGame()
+        review.requestCloudEvaluation()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "CloudEvaluation", request_id: request.request_id, requested_fen: startFen,
+                        evaluation: {depth: 30, knodes: 900, eval_cp: 20, best_line: ["e4"]}})
+        var button = findChild(review, "cloudBestLineButton")
+        verify(button.visible)
+        button.clicked()
+        tryVerify(function() { return findChild(review, "cloudBestLineDialog") !== null })
+    }
+
+    function sheetText(review, wanted) {
+        var found = null
+        function walk(item) {
+            if (found) return
+            if (item.text === wanted && item.hasOwnProperty("font")) { found = item; return }
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i])
+        }
+        walk(findChild(review, "reviewMoveList"))
+        return found
+    }
+
+    // A one-move line already heads the sheet as "Candidate line", over "Game moves".
+    function test_aOneMoveLineHeadsTheSheet() {
+        var review = openTwoMoveGame()
+        var candidate = sheetText(review, "Candidate line")
+        var game = sheetText(review, "Game moves")
+        verify(candidate && game)
+        verify(!candidate.visible && !game.visible)
+        review.currentIndex = 1
+        review.beginExploration()
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: e4, fen: e4, legal_moves: [{from: "c7", to: "c5"}]})
+        verify(!candidate.visible && !game.visible)
+        verify(review.requestExplorationMove("c7", "c5"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId, from_fen: e4,
+                        san: "c5", fen: c5, legal_moves: []})
+        verify(candidate.visible)
+        verify(game.visible)
+    }
+
+    // A game of no moves has no "Game moves" under its line.
+    function test_aLineFromAMovelessGameHasNoGameMovesHeading() {
+        var review = openReview({game_id: "no-moves", opponent_name: "Owl"}, {moves: [], fens: [startFen]})
+        review.beginExploration()
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: startFen, fen: startFen, legal_moves: [{from: "e2", to: "e4"}]})
+        verify(review.requestExplorationMove("e2", "e4"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId, from_fen: startFen,
+                        san: "e4", fen: e4, legal_moves: []})
+        verify(sheetText(review, "Candidate line").visible)
+        verify(!sheetText(review, "Game moves").visible)
+    }
+
+    // Each move shown is on the sheet's page, whichever side played it; a
+    // one-move line from a later page turns the sheet back to the line.
+    function test_theSheetShowsEachShownMove() {
+        var blackToMove = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 1 1"
+        var moves = []
+        var fens = [startFen]
+        for (var i = 0; i < 60; i++) {
+            moves.push(["Nf3", "Nf6", "Ng1", "Ng8"][i % 4])
+            fens.push(i % 2 === 0 ? blackToMove : startFen)
+        }
+        var review = openReview({game_id: "every-move", opponent_name: "Owl"}, {moves: moves, fens: fens})
+        var pager = findChild(review, "reviewMoveList")
+        verify(pager.pageCount > 2)
+        function currentShown() {
+            var found = rows(review, "archiveMoveRow").filter(function(row) {
+                return findChild(row, "whiteMoveCell").isCurrent || findChild(row, "blackMoveCell").isCurrent
+            })
+            return found.length === 1 && shownHeight(found[0]) === found[0].height
+        }
+        for (var index = 1; index <= 60; index++) {
+            review.currentIndex = index
+            // The reveal runs once layout settles; look after it.
+            wait(0)
+            verify(currentShown(), "move " + index + " on the shown page")
+        }
+        review.currentIndex = 40
+        tryVerify(function() { return pager.currentPage > 1 })
+        review.beginExploration()
+        endpoint.reply({type: "AnalysisPosition", request_id: review.pendingAnalysisRequestId,
+                        requested_fen: review.exploreFen, fen: review.exploreFen, legal_moves: [{from: "e2", to: "e4"}]})
+        verify(review.requestExplorationMove("e2", "e4"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId, from_fen: review.exploreFen,
+                        san: "e4", fen: e4, legal_moves: []})
+        compare(review.variationMoves, ["e4"])
+        tryCompare(pager, "currentPage", 1)
+    }
+
+    // The best line's node count is in the largest whole unit it reaches,
+    // to one decimal.
+    function test_theBestLineCountsItsNodes_data() {
+        return [{tag: "999k", knodes: 999, text: "999k nodes"},
+                {tag: "1.0M", knodes: 1000, text: "1.0M nodes"},
+                {tag: "1.1M", knodes: 1051, text: "1.1M nodes"},
+                {tag: "1.0B", knodes: 1000000, text: "1.0B nodes"},
+                {tag: "1.1B", knodes: 1050001, text: "1.1B nodes"}]
+    }
+
+    function test_theBestLineCountsItsNodes(data) {
+        var review = openReview({game_id: "nodes", opponent_name: "Owl"}, {moves: ["e4"], fens: [startFen, e4]})
+        click(findChild(review, "cloudEvaluationShortcut"))
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "RequestCloudEvaluation")
+        endpoint.reply({type: "CloudEvaluation", request_id: request.request_id, requested_fen: startFen,
+                        evaluation: {depth: 40, knodes: data.knodes, eval_cp: 18, best_line: ["e4"]}})
+        click(findChild(review, "cloudBestLineButton"))
+        var dialog = findChild(review, "cloudBestLineDialog")
+        verify(dialog.visible)
+        compare(findChild(dialog, "cloudBestLineDetails").text, "+0.2 · depth 40 · " + data.text)
+    }
+
+    // Choosing a Review option closes the options; the explorer it opens
+    // closes when dismissed.
+    function test_choosingAReviewOptionClosesTheOptions() {
+        var review = openReview({game_id: "options", opponent_name: "Owl"}, {moves: ["e4"], fens: [startFen, e4]})
+        var menu = findChild(review, "reviewMenuButton")
+        click(menu)
+        verify(review.showReviewOptions)
+        click(findChild(review, "openOpeningExplorerButton"))
+        verify(!review.showReviewOptions)
+        verify(review.showOpeningExplorer)
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "RequestOpeningExplorer")
+        findChild(review, "openingExplorerDialog").dismissed()
+        verify(!review.showOpeningExplorer)
+
+        click(menu)
+        verify(review.showReviewOptions)
+        click(findChild(review, "requestCloudEvaluationButton"))
+        verify(!review.showReviewOptions)
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "RequestCloudEvaluation")
+
+        click(menu)
+        verify(review.showReviewOptions)
+        click(findChild(review, "flipBoardButton"))
+        verify(!review.showReviewOptions)
+        verify(review.manualFlip)
+
+        click(menu)
+        verify(review.showReviewOptions)
+        click(findChild(review, "openPgnExportButton"))
+        verify(!review.showReviewOptions)
+        compare(screen.item, review)
+    }
+
     function test_scoreSheetPairsMovesAndKeepsTouchTargetRows() {
         var review = openReview({game_id: "sheet", opponent_name: "Owl"}, longGame(40))
         var sheet = rows(review, "archiveMoveRow")
@@ -311,6 +672,11 @@ TestCase {
         compare(origin.y, theme.spacingXs)
         verify(boardBottom <= review.height)
         verify(a8.width * 8 > review.stackedBoardRoom)
+        // It takes the whole room beside the panel's narrowest width, in
+        // whole-pixel squares.
+        var room = Math.min(review.height - 2 * theme.spacingXs,
+                            review.width - 3 * theme.pageSideMargin - theme.reviewSidePanelMinWidth)
+        verify(a8.width * 8 > room - 8, "board " + a8.width * 8 + " in a room of " + room)
         verify(a8.coordinateFontSize >= theme.fontSmall)
 
         var pager = findChild(review, "reviewMoveList")

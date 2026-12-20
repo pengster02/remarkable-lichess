@@ -78,6 +78,8 @@ TestCase {
 
     function cleanup() {
         ReviewMemory.reset()
+        width = 954
+        height = 1696
     }
 
     function openReview(game, packet) {
@@ -453,6 +455,86 @@ TestCase {
         verify(near(end.x, to.x + to.width / 2) && near(end.y, to.y + to.height / 2))
     }
 
+    // On the larger canvases the disc grows with the square, a set share of
+    // it, above the floor that keeps it legible on the smaller ones.
+    function test_theBadgeDiscGrowsWithTheSquare() {
+        width = 1620
+        height = 2160
+        var review = openSample("white")
+        review.currentIndex = 18
+        verify(waitForRendering(review))
+        var badge = findChild(review, "reviewJudgmentBadge")
+        var square = squareRect(review, "b8")
+        verify(square.width * 0.46 > 52, "square " + square.width + " puts the disc above its floor")
+        compare(badge.width, Math.round(square.width * 0.46))
+        compare(badge.height, badge.width)
+    }
+
+    // A long diagonal's halo takes in the squares on both sides of its
+    // shaft, so the arrow's going redraws them as well as the ones it
+    // crosses.
+    function test_aDiagonalArrowsHaloTakesInBothSides() {
+        var analysis = sampleAnalysis()
+        analysis[4] = {eval_cp: 24, best: "f1c4"}
+        var review = openReview({game_id: "judged", opponent_name: "Owl", result: "win", your_color: "white"},
+                                {moves: sans, fens: fens, analysis: analysis})
+        review.currentIndex = 5
+        compare(review.overlayArrows, [{from: "f1", to: "c4"}])
+        compare(review.overlaySquareList.slice().sort(),
+                ["c3", "c4", "d2", "d3", "d4", "e1", "e2", "e3", "f1", "f2"])
+    }
+
+    // The badge disc reaches over its square's top-right corner into the
+    // squares beside and above it; every square under it is redrawn with
+    // the overlay.
+    function test_everySquareUnderTheBadgeJoinsTheOverlay() {
+        var analysis = sampleAnalysis()
+        analysis[5] = {eval_cp: 60, judgment: "Mistake", judgment_comment: "Mistake. a5 was best.", best: "a7a5"}
+        var review = openReview({game_id: "judged", opponent_name: "Owl", result: "win", your_color: "white"},
+                                {moves: sans, fens: fens, analysis: analysis})
+        review.currentIndex = 6
+        verify(waitForRendering(review))
+        var badge = findChild(review, "reviewJudgmentBadge")
+        var disc = badge.mapToItem(findChild(review, "reviewBoardArrows"), 0, 0)
+        var covered = []
+        for (var file of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
+            for (var rank = 1; rank <= 8; rank++) {
+                var square = squareRect(review, file + rank)
+                if (disc.x < square.x + square.width && square.x < disc.x + badge.width &&
+                        disc.y < square.y + square.height && square.y < disc.y + badge.height)
+                    covered.push(file + rank)
+            }
+        }
+        compare(covered.sort(), ["a6", "a7", "b6", "b7"])
+        compare(review.overlaySquareList.slice().sort(), ["a5", "a6", "a7", "b6", "b7"])
+    }
+
+    // The disc's centre sits reviewBadgeInset (0.3) of its diameter inside
+    // its square's top-right corner; on the top rank it is kept flush with
+    // the board's edge.
+    function test_theBadgeSitsOverItsSquaresCorner() {
+        var analysis = sampleAnalysis()
+        analysis[5] = {eval_cp: 60, judgment: "Mistake", judgment_comment: "Mistake. a5 was best.", best: "a7a5"}
+        var review = openReview({game_id: "judged", opponent_name: "Owl", result: "win", your_color: "white"},
+                                {moves: sans, fens: fens, analysis: analysis})
+        var badge = findChild(review, "reviewJudgmentBadge")
+        var arrows = findChild(review, "reviewBoardArrows")
+        review.currentIndex = 6
+        verify(waitForRendering(review))
+        var size = badge.width
+        var square = squareRect(review, "a6")
+        var disc = badge.mapToItem(arrows, 0, 0)
+        verify(near(disc.x + size / 2, square.x + square.width - 0.3 * size), "x " + disc.x)
+        verify(near(disc.y + size / 2, square.y + 0.3 * size), "y " + disc.y)
+        review.currentIndex = 18
+        verify(waitForRendering(review))
+        compare(badge.square, "b8")
+        square = squareRect(review, "b8")
+        disc = badge.mapToItem(arrows, 0, 0)
+        verify(near(disc.x + size / 2, square.x + square.width - 0.3 * size), "x " + disc.x)
+        verify(Math.abs(disc.y - square.y) < 0.5, "top " + disc.y + " against " + square.y)
+    }
+
     // Positions with no better move on either side have no overlay.
     function test_unjudgedMovesAndTheStartHaveNoOverlay() {
         var review = openSample("white")
@@ -611,6 +693,45 @@ TestCase {
         // Neither position has an overlay: only the two moves' marks pulse.
         review.currentIndex = 13
         compare(review.flashSquares.slice().sort(), ["a4", "b3", "d6", "d7"])
+    }
+
+    // The a-file is the board's first column: an arrow and badge there pulse
+    // with the step that takes them away like any other square.
+    function test_anAFileOverlayPulsesWhenItGoes() {
+        var analysis = sampleAnalysis()
+        analysis[5] = {eval_cp: 60, judgment: "Mistake", judgment_comment: "Mistake. a5 was best.", best: "a7a5"}
+        var review = openReview({game_id: "judged", opponent_name: "Owl", result: "win", your_color: "white"},
+                                {moves: sans, fens: fens, analysis: analysis})
+        review.currentIndex = 6
+        compare(review.overlayArrows, [{from: "a7", to: "a5"}])
+        compare(findChild(review, "reviewJudgmentBadge").square, "a6")
+        for (var square of ["a7", "a6", "a5"]) verify(review.overlaySquareList.indexOf(square) >= 0, square)
+        tryVerify(function() { return review.flashSquares.length === 0 })
+        // 4. Ba4 leaves a5 as it was; only the arrow's going marks it.
+        review.currentIndex = 7
+        verify(review.flashSquares.indexOf("a5") >= 0)
+    }
+
+    // Each square shows its piece, White's in white and Black's in black.
+    function test_theBoardDrawsEachPieceInItsColour() {
+        var review = openSample("white")
+        review.currentIndex = 1
+        var expected = {e4: "wP", e2: "", e7: "bP", d1: "wQ", e8: "bK", g8: "bN", a1: "wR", e5: ""}
+        for (var square in expected) compare(findChild(review, "boardSquare-" + square).pieceCode, expected[square], square)
+        review.currentIndex = 18
+        compare(findChild(review, "boardSquare-b8").pieceCode, "bN")
+        compare(findChild(review, "boardSquare-g1").pieceCode, "wK")
+    }
+
+    // Exploring from a judged position keeps its overlay as it was: nothing
+    // on the board changes, so nothing pulses.
+    function test_exploringFromAJudgedPositionPulsesNothing() {
+        var review = openSample("white")
+        review.currentIndex = 18
+        tryVerify(function() { return review.flashSquares.length === 0 })
+        review.beginExploration()
+        compare(review.overlayArrows, [{from: "c8", to: "b7"}])
+        compare(review.flashSquares, [])
     }
 
     function test_overlayStaysOffACandidateLine() {

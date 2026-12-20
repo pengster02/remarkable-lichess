@@ -91,6 +91,322 @@ TestCase {
         return dialog
     }
 
+    // A tap on another piece of the side to move picks it instead; a tap on
+    // a square the picked piece cannot reach is no move.
+    function test_aTapOnAnotherPiecePicksItInstead() {
+        openReview("pick-again", ["e4"], [startFen, e4])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}, {from: "e2", to: "e3"}, {from: "d2", to: "d4"}])
+        review.onExplorationGesture("e2", "e2")
+        compare(review.selectedSquare, "e2")
+        verify(!review.requestExplorationMove("e2", "e5"))
+        compare(review.pendingAnalysisRequestId, 0)
+        review.onExplorationGesture("d2", "d2")
+        compare(review.selectedSquare, "d2")
+        // An empty square it cannot reach lets the piece go.
+        review.onExplorationGesture("h5", "h5")
+        compare(review.selectedSquare, "")
+        compare(review.pendingAnalysisRequestId, 0)
+    }
+
+    // The promotion choices are every piece Lichess allows, whatever order
+    // its legal moves list them in.
+    function test_thePromotionChoiceOffersEveryAllowedPiece() {
+        var fen = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+        openReview("promote-choice", [], [fen])
+        review.beginExploration()
+        position(fen, [{from: "a7", to: "a8", promotion: "q"}, {from: "a7", to: "a8", promotion: "r"},
+                       {from: "a7", to: "a8", promotion: "b"}, {from: "a7", to: "a8", promotion: "n"},
+                       {from: "e1", to: "d1"}])
+        review.onExplorationGesture("a7", "a8")
+        verify(review.pendingPromotion)
+        compare(review.pendingPromotion.options.slice().sort(), ["b", "n", "q", "r"])
+        compare(review.pendingAnalysisRequestId, 0)
+    }
+
+    // A move whose reply leaves the check out still shows the checked king,
+    // read from the move's own "+".
+    function test_aCheckingMoveMarksTheKingWithoutTheRepliesCheck() {
+        var fen = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1"
+        openReview("check-from-san", [], [fen])
+        review.beginExploration()
+        position(fen, [{from: "a1", to: "a8"}])
+        move("a1", "a8", "Ra8+", "R3k3/8/8/8/8/8/8/4K3 b - - 1 1", [{from: "e8", to: "e7"}])
+        compare(review.variationMoves, ["Ra8+"])
+        compare(review.checkedSquare, "e8")
+    }
+
+    // An opening move can be tried only once saved lines have loaded and no
+    // explore request is out.
+    function test_openingMovesWaitForSavedLinesAndTheExploreReply() {
+        screen.item.selectGameForReview({game_id: "opening-wait", opponent_name: "opening-wait"})
+        var reviewId = lastSent().request_id
+        endpoint.reply({type: "GameMoves", request_id: reviewId, moves: ["e4"], fens: [startFen, e4],
+                        variation_storage: true})
+        review = screen.item
+        compare(review.variationStoreState, "loading")
+        compare(review.pendingAnalysisRequestId, 0)
+        verify(!review.canTryOpeningMove)
+        endpoint.reply({type: "ReviewVariations", review_id: reviewId, variations: {positions: []}})
+        verify(review.canTryOpeningMove)
+        review.beginExploration()
+        verify(review.pendingAnalysisRequestId !== 0)
+        verify(!review.canTryOpeningMove)
+        position(startFen, [{from: "e2", to: "e4"}])
+        verify(review.canTryOpeningMove)
+    }
+
+    // The backend keeps a snapshot of exactly its byte limit, so one that
+    // size is still sent; a byte more is full.
+    function test_aSnapshotAtTheSizeLimitIsStillSaved() {
+        var snapshot = {positions: [{ply: 1, fen: e4, nodes: [{parent: null, san: "c5", fen: c5}]}]}
+        VariationTree.maximumSavedBytes = JSON.stringify(snapshot).length
+        openReview("at-the-limit", ["e4", "e5"], [startFen, e4, e5])
+        review.currentIndex = 1
+        review.beginExploration()
+        position(e4, [{from: "c7", to: "c5"}, {from: "e7", to: "e5"}])
+        var saves = sentOfType("SaveReviewVariations").length
+        move("c7", "c5", "c5", c5)
+        compare(JSON.stringify(review.reviewVariations).length, VariationTree.maximumSavedBytes)
+        compare(sentOfType("SaveReviewVariations").length, saves + 1)
+        compare(lastSent().variations, snapshot)
+        verify(!review.variationSnapshotFull)
+    }
+
+    // Lines saved without trouble offer no retry.
+    function test_savedLinesWithoutTroubleOfferNoRetry() {
+        var saved = [{ply: 1, fen: e4, nodes: [{parent: null, san: "c5", fen: c5}]}]
+        openReview("no-retry", ["e4", "e5"], [startFen, e4, e5], saved)
+        review.currentIndex = 1
+        review.beginExploration()
+        position(e4, [{from: "c7", to: "c5"}])
+        var dialog = openLines()
+        compare(review.variationSaveError, "")
+        verify(!findChild(dialog, "retrySavingVariationsButton").visible)
+    }
+
+    // A reply to an earlier position request is not the answer to the move
+    // now being applied.
+    function test_aStalePositionReplyIsIgnored() {
+        openReview("stale-position", ["e4", "e5"], [startFen, e4, e5])
+        review.currentIndex = 1
+        review.beginExploration()
+        var first = lastSent()
+        position(e4, [{from: "c7", to: "c5"}])
+        verify(review.requestExplorationMove("c7", "c5"))
+        var pending = review.pendingAnalysisRequestId
+        verify(pending !== first.request_id)
+        endpoint.reply({type: "AnalysisPosition", request_id: first.request_id, requested_fen: e4,
+                        fen: e4, legal_moves: [{from: "d7", to: "d5"}], status: "playing"})
+        compare(review.pendingAnalysisRequestId, pending)
+        compare(review.exploreLegalMoves, [{from: "c7", to: "c5"}])
+        endpoint.reply({type: "AnalysisPosition", request_id: pending, requested_fen: c5,
+                        fen: c5, legal_moves: [], status: "playing"})
+        compare(review.pendingAnalysisRequestId, pending)
+    }
+
+    // Replaying the move stepped back over keeps the rest of that line
+    // ahead, even where another line branched first.
+    function test_replayingTheSteppedBackMoveKeepsItsLineAhead() {
+        openReview("keep-ahead", ["e4", "e5"], [startFen, e4, e5])
+        review.currentIndex = 1
+        review.beginExploration()
+        var nf3 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        var nc3 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/2N5/PPPP1PPP/R1BQKBNR b KQkq - 1 2"
+        position(e4, [{from: "c7", to: "c5"}])
+        move("c7", "c5", "c5", c5, [{from: "g1", to: "f3"}, {from: "b1", to: "c3"}])
+        move("g1", "f3", "Nf3", nf3)
+        review.undoExplorationMove()
+        position(c5, [{from: "g1", to: "f3"}, {from: "b1", to: "c3"}])
+        move("b1", "c3", "Nc3", nc3)
+        compare(review.variationMoves, ["c5", "Nc3"])
+        review.undoExplorationMove()
+        position(c5, [{from: "g1", to: "f3"}, {from: "b1", to: "c3"}])
+        review.undoExplorationMove()
+        position(e4, [{from: "c7", to: "c5"}])
+        compare(review.variationMoves, [])
+        move("c7", "c5", "c5", c5, [{from: "g1", to: "f3"}, {from: "b1", to: "c3"}])
+        compare(review.variationMoves, ["c5"])
+        verify(review.canExploreNext)
+        review.redoExplorationMove()
+        compare(review.variationMoves, ["c5", "Nc3"])
+    }
+
+    // Taps reach the corner squares on both sides of the board.
+    function test_theCornerSquaresTakeATap() {
+        openReview("corners", ["e4"], [startFen, e4])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}])
+        click(findChild(review, "boardSquare-a1"))
+        compare(review.selectedSquare, "a1")
+        click(findChild(review, "boardSquare-h1"))
+        compare(review.selectedSquare, "h1")
+        review.stopExploration()
+        review.currentIndex = 1
+        review.beginExploration()
+        position(e4, [{from: "e7", to: "e5"}])
+        click(findChild(review, "boardSquare-a8"))
+        compare(review.selectedSquare, "a8")
+        click(findChild(review, "boardSquare-h8"))
+        compare(review.selectedSquare, "h8")
+    }
+
+    // A drag that ends off the board, on any side, is no gesture: the
+    // piece picked before it stays picked and nothing is sent.
+    function test_aDragEndingOffTheBoardChangesNothing() {
+        openReview("off-board", ["e4"], [startFen, e4])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}, {from: "d2", to: "d4"}])
+        click(findChild(review, "boardSquare-e2"))
+        compare(review.selectedSquare, "e2")
+        var start = findChild(review, "boardSquare-d2")
+        var sent = endpoint.sentMessages.length
+        var ends = [{side: "right", square: "h4", x: 1, dx: 2, y: 0.5, dy: 0},
+                    {side: "bottom", square: "d1", x: 0.5, dx: 0, y: 1, dy: 2},
+                    {side: "left", square: "a4", x: 0, dx: -2, y: 0.5, dy: 0},
+                    {side: "top", square: "d8", x: 0.5, dx: 0, y: 0, dy: -2}]
+        for (var end of ends) {
+            var square = findChild(review, "boardSquare-" + end.square)
+            mousePress(start, start.width / 2, start.height / 2)
+            mouseRelease(square, square.width * end.x + end.dx, square.height * end.y + end.dy)
+            compare(review.selectedSquare, "e2", end.side)
+            compare(endpoint.sentMessages.length, sent, end.side)
+        }
+    }
+
+    // Explore asks for a move, or for a reply once the move gives check.
+    function test_explorePromptsAMoveOrAReplyToCheck() {
+        var fen = "4k3/8/8/8/8/8/8/R3K3 w - - 0 1"
+        openReview("prompt", [], [fen])
+        review.beginExploration()
+        position(fen, [{from: "a1", to: "a8"}])
+        var status = findChild(review, "reviewPositionStatus")
+        compare(status.text, "Tap or drag to explore.")
+        verify(review.requestExplorationMove("a1", "a8"))
+        endpoint.reply({type: "AnalysisMove", request_id: review.pendingAnalysisRequestId, from_fen: fen,
+                        san: "Ra8+", fen: "R3k3/8/8/8/8/8/8/4K3 b - - 1 1",
+                        legal_moves: [{from: "e8", to: "e7"}], status: "check"})
+        compare(status.text, "Check — choose a legal reply.")
+    }
+
+    // The promotion choice shows the promoting side's own pieces.
+    function test_thePromotionChoiceShowsTheMoversPieces_data() {
+        return [{tag: "white", fen: "7k/P7/8/8/8/8/8/4K3 w - - 0 1", from: "a7", to: "a8", code: "wQ"},
+                {tag: "black", fen: "4k3/8/8/8/8/8/p7/4K3 b - - 0 1", from: "a2", to: "a1", code: "bQ"}]
+    }
+
+    function test_thePromotionChoiceShowsTheMoversPieces(data) {
+        openReview("promote-" + data.tag, [], [data.fen])
+        review.beginExploration()
+        position(data.fen, [{from: data.from, to: data.to, promotion: "q"},
+                            {from: data.from, to: data.to, promotion: "n"}])
+        review.onExplorationGesture(data.from, data.to)
+        var queen = findChild(review, "promotionOption-q")
+        verify(queen && queen.visible)
+        var source = String(queen.children[0].source)
+        verify(source.endsWith("/" + data.code + ".png"), source)
+    }
+
+    // Leaving Explore closes its Lines and drops the position it was
+    // waiting for, so the explorer's moves can be tried from the game again.
+    function test_leavingExploreClosesLinesAndItsWait() {
+        openReview("leave", ["e4"], [startFen, e4])
+        review.beginExploration()
+        verify(!review.canTryOpeningMove)
+        click(findChild(review, "stopExplorationButton"))
+        verify(!review.exploreMode)
+        verify(!review.showVariations)
+        verify(!findChild(review, "variationDialog").visible)
+        verify(review.canTryOpeningMove)
+    }
+
+    // An explorer failure says what the backend said.
+    function test_anExplorerFailureSaysWhy() {
+        openReview("explorer-fails", ["e4"], [startFen, e4])
+        findChild(review, "openOpeningExplorerButton").clicked()
+        var request = lastSent()
+        compare(request.type, "RequestOpeningExplorer")
+        endpoint.reply({type: "OpeningExplorerFailed", request_id: request.request_id, review_id: request.review_id,
+                        database: request.database, fen: request.fen, message: "The opening explorer is busy."})
+        var dialog = findChild(review, "openingExplorerDialog")
+        compare(findChild(dialog, "openingExplorerStatus").text, "The opening explorer is busy.")
+    }
+
+    // An explorer move that promotes is tried with its piece.
+    function test_anExplorerPromotionIsTriedWithItsPiece() {
+        var fen = "7k/P7/8/8/8/8/8/4K3 w - - 0 1"
+        openReview("explorer-promotes", [], [fen])
+        review.beginExploration()
+        position(fen, [{from: "a7", to: "a8", promotion: "q"}, {from: "a7", to: "a8", promotion: "n"}])
+        findChild(review, "openOpeningExplorerButton").clicked()
+        var request = lastSent()
+        compare(request.type, "RequestOpeningExplorer")
+        endpoint.reply({type: "OpeningExplorer", request_id: request.request_id, review_id: request.review_id,
+                        database: request.database, fen: request.fen,
+                        data: {white: 1, draws: 0, black: 0, opening: null, moves: [
+                            {uci: "a7a8q", san: "a8=Q+", white: 1, draws: 0, black: 0}]}})
+        click(findChild(findChild(review, "openingExplorerDialog"), "openingMove-a7a8q"))
+        var tried = lastSent()
+        compare(tried.type, "MakeAnalysisMove")
+        compare([tried.from, tried.to, tried.promotion], ["a7", "a8", "q"])
+    }
+
+    // A second tap on the picked piece lets it go; a tap on a square it can
+    // reach moves it there.
+    function test_aSecondTapMovesOrLetsGo() {
+        openReview("tap-tap", ["e4"], [startFen, e4])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}, {from: "d2", to: "d4"}])
+        click(findChild(review, "boardSquare-e2"))
+        compare(review.selectedSquare, "e2")
+        click(findChild(review, "boardSquare-e2"))
+        compare(review.selectedSquare, "")
+        click(findChild(review, "boardSquare-d2"))
+        compare(review.selectedSquare, "d2")
+        click(findChild(review, "boardSquare-d4"))
+        compare(review.selectedSquare, "")
+        var tried = lastSent()
+        compare(tried.type, "MakeAnalysisMove")
+        compare([tried.from, tried.to], ["d2", "d4"])
+    }
+
+    // With saved lines unreadable, Lines stays open even with no line to
+    // list: it is where the retry is.
+    function test_anUnreadableStoreStillOffersLines() {
+        openUnreadableReview("unreadable-lines")
+        review.beginExploration()
+        verify(!review.hasSavedLines)
+        var dialog = openLines()
+        verify(findChild(dialog, "retryLoadingVariationsButton").visible)
+    }
+
+    // With the move stepped back over waiting at a branch, line end and
+    // Next both take that move, not the branch's first line.
+    function test_theSteppedBackBranchLeadsLineEndAndNext() {
+        openReview("branch-ahead", ["e4", "e5"], [startFen, e4, e5])
+        review.currentIndex = 1
+        review.beginExploration()
+        var nf3 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2"
+        var nc3 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/2N5/PPPP1PPP/R1BQKBNR b KQkq - 1 2"
+        var replies = [{from: "g1", to: "f3"}, {from: "b1", to: "c3"}]
+        position(e4, [{from: "c7", to: "c5"}])
+        move("c7", "c5", "c5", c5, replies)
+        move("g1", "f3", "Nf3", nf3)
+        review.undoExplorationMove()
+        position(c5, replies)
+        move("b1", "c3", "Nc3", nc3)
+        review.undoExplorationMove()
+        position(c5, replies)
+        verify(review.canExploreNext)
+        review.exploreLineEnd()
+        compare(review.variationMoves, ["c5", "Nc3"])
+        position(nc3, [])
+        review.undoExplorationMove()
+        position(c5, replies)
+        review.redoExplorationMove()
+        compare(review.variationMoves, ["c5", "Nc3"])
+    }
+
     function test_playingTheGameMoveFollowsTheGameInsteadOfSavingACopy() {
         var reviewId = openReview("follow-game", ["e4", "e5"], [startFen, e4, e5])
         review.beginExploration()
