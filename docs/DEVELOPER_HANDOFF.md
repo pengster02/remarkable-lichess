@@ -641,6 +641,15 @@ in `/tmp/cov-BoardScreen.unmapped`, for `LINES=` runs of
 `scripts/mutation-sweep.py`. The coverage run fails if the marked copy
 fails a test or prints a script error, so a bad mark cannot pass silently.
 
+A slice runs only the test functions the coverage run saw enter it, so
+a test written after that run takes no part in the sweep, and a change it
+catches reads as unnoticed. Before reading a sweep's survivors, run their
+lines again with `LINES=` against the tests written since, one
+`path@Case::test_a Case::test_b` spec per argument (the sweep refuses a
+function its file does not list). A data row whose tag holds brackets
+("9… Nb8? (Black's mistake)") once dropped its whole test from the
+coverage map; the marker pattern now reads such tags.
+
 A sweep of the helper scripts and HistoryFormat added tests for:
 - Explore reusing a move only from the same parent;
 - roots keyed by ply and position;
@@ -1159,6 +1168,90 @@ the app reaches:
 - clock-length checks on clocks that are always longer;
 - AppDialog's row list for the two dialogs, which repeats the pager's own
   block plan (a probe showed the same page stops with it on and off).
+
+main.qml, BoardScreen and GameReviewScreen were then swept in slices
+(scripts/qml-block-coverage.py and scripts/sliced-sweep.py, above). The
+sweep caught 1249 of main.qml's 1479 changes, 1920 of BoardScreen's 2517
+and 648 of GameReviewScreen's 984. Tests written for the gaps (149 new
+test functions, with rows and checks added to others, mostly in
+tst_app_message_routing.qml, tst_board_prompts.qml and the three Review
+files) catch 61 of main.qml's rest, 215 of BoardScreen's and 121 of
+GameReviewScreen's, each counted by running those changes again against
+the new tests. They pin, among others:
+- the top bar's buttons, filled as well as compact, and the draft chooser
+  over the bar, closing with its last game or when a live game starts;
+- account events reaching older cached Home rows, a sign-in reply while
+  signed in, settings replies against newer edits, and a save made before
+  settings load;
+- what a board's final packet, its rated flag and its rating change bring
+  to an open Review, a board restored from a rejected Review, a kept PGN
+  export and a bare draft's outcome;
+- the game actions Lichess gates (draw, takeback, give time, abort,
+  Berserk) offered only where it allows them;
+- a takeback offered from Game actions: its decline said, Cancel live once
+  its board shows, a lost cancel offered again; and Game actions closing
+  once an action is sent;
+- waits of one millisecond (a takeback's, a gift's, a held move's, a
+  limited reconnect's) and of none (a takeback's, a held move's, a
+  reconnect's);
+- gestures with an end off the board or on an empty square, a drag while
+  a move waits for Confirm, and a failed premove drag;
+- Black's premoves promoting only on the first rank, and the promotion
+  picker drawing the mover's pieces and every option, the first listed
+  included;
+- a premove landing with or after its move's reply, and a queued premove
+  marking only its own squares;
+- an open move list on its last page following new moves, and a line made
+  whole asking again at its next gap;
+- on Review: the judgment badge's disc, the squares under it and a
+  diagonal arrow's halo, all redrawn on e-ink; taps on the corner squares
+  and drags that end off the board in Explore; the promotion choice in the
+  mover's colours; a stale position reply ignored; the best line's node
+  counts (999k, 1.0M, 1.1B); a cached evaluation outlasting a cloud pause;
+  and each Review option closing the options.
+Three defects turned up and are fixed:
+- the backend gives a takeback's wait in whole milliseconds, rounded
+  down, so its last fraction of a millisecond comes as 0 with
+  can_offer_takeback false; the board started no timer for 0 and kept
+  Offer takeback hidden until the next board. A 0 wait now ends at once
+  (the backend could round up instead: session.rs's
+  takeback_available_in_ms);
+- a game opened while exploring flashed the old game's live position
+  against the next game's board, not the explored position the screen
+  showed, so the squares Explore had changed were redrawn without a flash
+  (e-ink ghosting); the appearance is now read before Explore is left;
+- an account switch saved a chat or action wait's time left read a
+  millisecond after the time saved beside it, so a tick between the two
+  lost a millisecond per switch (a flake of
+  test_theChatAndActionWaitsAreEachAccountsOwn under load);
+  RequestCooldown.knownLeft takes the caller's time.
+BoardScreen's unused `pageOverlayOpen` is gone.
+A method note: several hand checks of new tests passed many specs as one
+argument ("file@Case::a file@Case::b"). The sweep takes one spec per
+argument, so qmltestrunner was asked for functions it could not find,
+failed every copy, and with BASELINE=0 every change read as caught. The
+sliced sweep itself was not affected. Run again one spec per file, three
+claimed pins did not hold and got tests (a legacy board append past a
+skipped position id; an older seek post failing while New game sends
+another; a legacy save failure with no save on its way), and two turned out
+to change nothing. scripts/mutation-sweep.py now refuses a function its
+file does not list.
+The 766 left (main.qml 169, BoardScreen 382, GameReviewScreen 215) were
+read one by one. Most change nothing the app reaches:
+- `> 1` on texts that are never one character (positions, moves, game
+  ids, squares, stream errors, status parts, usernames);
+- timer intervals of 0 or 1 ms, 1 ms boundaries and one-pixel edges;
+- guards a caller has already checked (input allowed, no move pending, no
+  request out, a piece on the square);
+- promotion options, which are four or none, and move-number comparisons
+  that keep their order;
+- replies main.qml drops for any game but the shown one, with request ids
+  unique for the app's run;
+- defaults that every board or reply sets before they are read;
+- the explorer's rows, which exist only for ready data and are disabled
+  while a move is out.
+The others change only looks no test fixes (margins, spacing, bold
+weights, z order, label widths, a radius) and are left as they are.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
