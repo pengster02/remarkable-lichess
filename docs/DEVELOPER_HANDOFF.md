@@ -1387,6 +1387,33 @@ lost-move watch, the board's own Explore, rematch terms, judgment
 stepping, the opening explorer's try-move and a few of Review's layout
 values; they stay as read in rounds 136 and 137.
 
+A second pass ran the move monkey, with its fuller fingerprint, over
+601 of the 606 that matched in the first pass, those its seeds reach
+(the other 5 only the tap monkey reaches). 4 were flagged: 3 were gaps in the tests, now pinned by two
+tests, and 1 is the same in practice:
+- the board's clock counts time passed, not repaint ticks: a clock that
+  gained 1 ms per tick showed a correspondence clock's 1d 20h as 1d 19h
+  when its hourly tick fired with the time left on an exact hour
+  (`test_theClockCountsTimeNotTicks` in tst_app_message_routing.qml);
+- Flip board and Draw on board (one change each) split their row edge to
+  edge: at a third each, a tap over the right of Game actions hit
+  nothing where it hit Draw on board (`test_pairedToolsSplitTheirRow` in
+  tst_live_layout.qml, which checks Clear drawings and Refresh screen
+  too);
+- Review taking its lines as restored from a draft when it had none
+  took a request id and wrote an empty draft, which drops nothing; only
+  the ids of later messages differed.
+The same gap stood in two pairs no run reached: Confirm and Cancel under
+a parked move (`test_confirmAndCancelSplitTheirRow`) and the Moves
+page's Return to live and Close while an earlier move shows
+(`test_movesFooterSplitsEdgeToEdge`); the suite clicked each button's
+middle, which a third-width button still has. Every other split row in
+the app (History's filter footer, speed grid and card actions, New
+game's steppers, Home's challenge actions, sign-in's code actions, the
+score sheet's columns, the toolbar's thirds) already failed a test at a
+third. The other layout rows of the 731 are a pixel's fallback, a score
+sheet rule's thickness and the loading text's side margin, left as read.
+
 On Qt 6.12.1 under load the QR pixel tests failed 1 run in 25
 (`paintedMismatches` in tst_qr_code.qml). Those tests make a second code
 where the first lies, and right after `waitForRendering` the window still
@@ -1396,7 +1423,7 @@ light-corner wait can pass on the older code's painting. The app is not
 at fault; the helper is a judge file and is left as it is. Making each
 code where none lies, or waiting until the mismatches are none, would
 close it.
-The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3432);
+The full suite passed at the round's end on Qt 6.4.2 and 6.12.1 (3436);
 an earlier 6.12.1 run, beside the monkey's load, had the QR failure above.
 
 RequestCooldown against
