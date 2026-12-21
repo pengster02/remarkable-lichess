@@ -309,6 +309,9 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
   file labels reach the 30 px floor like the live board's; the capture waits
   for the result card's one-second `TapGuard` to lift before checking its
   buttons.
+- **At e81d884** (21 December, after the text-bounds rounds and the README
+  refresh): 51 states, 0 findings, and all 13 self-test checks fire. The
+  extra state against the 50 above is the Auto-queen chooser in dark mode.
 - **Landscape canvas** (1696×954, for xochitl turned by a Type Folio; set
   `width`, `height`, `canvasW` and `canvasH` in a scratch copy of
   `tst_audit.qml`).
