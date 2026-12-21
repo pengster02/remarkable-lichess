@@ -295,6 +295,19 @@ drew the game, the cached-list note, the ratings and the challenge 19 ms
 after the tap, the fresh read replaced them at about 0.5 s, "Loading your
 games…" never showed and nothing was logged.
 
+Round 167 played a 120-ply game in the AppLoad emulator: the app sent
+White's 60 moves through the real backend, the stand-in answered with
+Black's (`OPPONENT_MOVES`), the app resigned, and History opened the game in
+Review. The stand-in's export carries no `clocks` or `analysis`, which lila
+sends for a timed, analysed game, so a scratch wrapper (not committed) added
+both. Review built its 60 score-sheet lines once at round 163's head and
+three times (180 builds) at round 161's, and its first frame came 199–209 ms
+after the tap against 284–313 (three runs each). Both showed the same sheet,
+matching python-chess's moves (the first line "b3" at 10:00, the fourth ply
+"Nf6" marked ?! at 9:57, the last "Ra7" at 8:30). Stepping (6–13 ms to the
+frame) and Back to History (41–58 ms) were the same in both, and nothing was
+logged.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
