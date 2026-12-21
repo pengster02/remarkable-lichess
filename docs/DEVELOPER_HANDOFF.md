@@ -28,7 +28,7 @@ The current UI supports:
 - clickable move notation, first/previous/next/last, board flip, annotations,
   locally saved branches in Explore, on-demand opening statistics, and cached
   Lichess cloud evaluation with a SAN best line;
-- e-ink-focused sizing, a dark-first high-contrast palette, minimal animation,
+- e-ink-focused sizing, high-contrast paper and dark palettes, minimal animation,
   four board palettes, three common piece sets, a live settings preview, drag
   hysteresis, fast clock refresh regions, and changed-square-only board clearing.
 
@@ -742,6 +742,35 @@ messages AnalysisFailed never carries, so both are unchanged. New tests in
 canvases, the six shorter ones beside the landscape board, draw and
 takeback) and `test_aReviewErrorWithNoBoardShowsWhole` (six canvases).
 Full suites: 4,249 of 4,249 on Qt 6.4.2 and 6.12.1.
+
+Round 198 checked the README against the code. Its layout named
+`settings.rs` for the token (`credentials.rs` saves it) and `stream.rs`
+for the held-open streams (it parses NDJSON lines; `client.rs` opens the
+streams and `backend_app.rs` keeps them), and it left out a dozen backend
+files, the router test, `frontend/stress` and `screenshots`,
+`docker/tablet-rcc` and most scripts; it lists them now. "Dark-first"
+became a high-contrast theme with a dark mode (the app starts in light
+mode), "per-user toggles" became toggles (one `settings.json` per tablet),
+Chess960 games are named among the replayable ones, and the live status is
+a band, not one line. The README's images all dated from 5 December,
+before the board's top bar gave the account's room to the title, Resign's
+cancel became Keep playing, the actions card was pinned to the top, New
+game gained Standard and Chess960, evaluations dropped a trailing zero and
+dark mode's switches gained an outline. Sixteen are replaced from
+`scripts/ui-screenshots.sh` (which writes to `ui-screenshots/` whatever
+`OUT` says), downscaled to 600 px wide and saved as 256-colour PNGs like
+the old ones; the four Settings and sign-in images were unchanged. Each
+README image and its capture: cloud-eval review-04-cloud, explore
+review-07-explore, game-history history-01-page1, game-over
+live-40-game-over-rematch, home home-00-games, live-actions
+live-22-actions, live-board live-01-your-move, live-moves live-24-moves,
+live-play live-03-selected, new-game seek-31-rating-range,
+new-game-challenges seek-06-challenge, resign-confirm
+live-35-resign-armed, review review-02-mid-judgment, review-menu
+review-09-menu, settings 12-settings, settings-dark 13-settings-dark,
+settings-gameplay settings-confirm-moves, settings-themes
+settings-board-green-dark, sign-in login-06-qr, sign-in-token
+login-14-token.
 
 ## Run locally
 

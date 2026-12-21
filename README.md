@@ -84,14 +84,14 @@ days.
 
 | Home | New game | Challenges and computer |
 | --- | --- | --- |
-| <img src="docs/images/home.png" width="250" alt="Home screen with New game, History and Settings, ongoing games with board thumbnails, and ratings"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with mode, time controls including correspondence Days, your rating for that speed, an opponent rating range, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge a friend by username, with the Send challenge button docked at the bottom"> |
+| <img src="docs/images/home.png" width="250" alt="Home screen with New game, History and Settings, ongoing games with board thumbnails, and ratings"> | <img src="docs/images/new-game.png" width="250" alt="New game screen with mode, time controls including correspondence Days, your rating for that speed, an opponent rating range, Standard or Chess960, rated/casual, and color"> | <img src="docs/images/new-game-challenges.png" width="250" alt="Challenge a friend by username, with the Send challenge button docked at the bottom"> |
 
 ### Live play
 
 Both players' names, titles, ratings, provisional markers, and clocks sit above
 and below the board. A single non-blocking profile lookup enriches the bars with
 presence, streaming, patron, and flair labels; it never polls during play. Turn,
-submission, check, premove, and connection status share one compact line that
+submission, check, premove, and connection status share one compact band that
 refreshes on its own so the rest of the screen stays still; a draw or takeback
 offer appears there with one-tap Accept and Decline. The rated/casual, speed,
 starting minutes, and increment description stays in the top bar. Move
@@ -117,7 +117,7 @@ and the clocks stay live.
 
 | Move list | Confirming a resignation | Game over |
 | --- | --- | --- |
-| <img src="docs/images/live-moves.png" width="250" alt="Moves overlay showing the score sheet during a live game"> | <img src="docs/images/resign-confirm.png" width="250" alt="Resign armed into Confirm resignation and Cancel resignation"> | <img src="docs/images/game-over.png" width="250" alt="Game over card under the board offering Review game, Rematch, New game, Show board, New opponent, and Home, with Good game, Well played and Thank you chat presets above the board"> |
+| <img src="docs/images/live-moves.png" width="250" alt="Moves overlay showing the score sheet during a live game"> | <img src="docs/images/resign-confirm.png" width="250" alt="Game actions with Resign armed into Confirm resignation and Keep playing"> | <img src="docs/images/game-over.png" width="250" alt="Game over card under the board offering Review game, Rematch, New game, Show board, New opponent, and Home, with Good game, Well played and Thank you chat presets above the board"> |
 
 Destructive actions arm into an explicit confirm/cancel pair rather than firing
 on one tap. Abort only appears through the first ply; after both players move it
@@ -144,7 +144,8 @@ have no chat.
 
 ### Review and analysis
 
-Finished standard games and games started from a custom position are replayable.
+Finished standard and Chess960 games, and games started from a custom position,
+are replayable.
 Tap the score sheet to jump to a move. The board and move list stay in sync, and
 network analysis runs on request. On an analysed game, each of your
 inaccuracies, mistakes and blunders gets a `?!`, `?` or `??` badge on its
@@ -203,7 +204,7 @@ same renderer as gameplay, so what you see in Settings is exactly what you get.
 | <img src="docs/images/settings.png" width="200" alt="Settings with dark mode toggle, board palettes, piece sets, and a live board preview"> | <img src="docs/images/settings-gameplay.png" width="200" alt="Board display and gameplay toggles"> | <img src="docs/images/settings-dark.png" width="200" alt="Settings in dark mode"> | <img src="docs/images/settings-themes.png" width="200" alt="The green board palette previewed in dark mode"> |
 
 Four board palettes (brown, blue, green, mono), three piece sets (cburnett,
-merida, chessnut), a dark-first high-contrast theme, and per-user toggles for
+merida, chessnut), a high-contrast theme with a dark mode, and toggles for
 coordinates, captured pieces, last-move highlighting, minimal highlights,
 premoves (on by default, as on Lichess), the live clock, and an extra
 resign/abort guard. Two settings are choices, as on Lichess:
@@ -276,7 +277,7 @@ Settings already saved on the tablet are never replaced.
   name, and the board of each replay concerned says so)
 
 **Built for the device**
-- Dark-first high-contrast palette, e-ink-focused sizing, minimal animation
+- High-contrast paper and dark themes, e-ink-focused sizing, minimal animation
 - Changed-square-only board clearing instead of full-board black flashes
 - Fast-refresh regions for clocks and status, `Content` refresh for the
   settled position
@@ -835,18 +836,34 @@ emulator smoke test for changes that touch live play.
 
 ```
 backend/src/
-  protocol.rs        Every frontend/backend JSON message
-  backend_app.rs     Request and event router
-  settings.rs        Token and user settings persistence
+  protocol.rs          Every frontend/backend JSON message
+  backend_app.rs       Request and event router; holds the event and game
+                       streams open and reconnects them
+  settings.rs          The tablet's settings (settings.json)
+  credentials.rs       The saved Lichess token
+  chat.rs              Chat presets and the opponent's lines
+  variations.rs        Review lines saved per game
+  pgn_export.rs        PGN files written to the exports folder
+  lost_challenges.rs   Real-time challenges still to withdraw
+  qr.rs                QR codes for sign-in and challenge links
+  boot_clock.rs        Receipt times that count the tablet's sleep
+  wake_timer.rs        Waits that count the tablet's sleep
+  storage.rs           Atomic file replacement
+  appload_socket.rs    The AppLoad socket's send buffer
   game/
-    session.rs       Lichess game stream and authoritative board state
-    rules.rs         Legal moves and move generation
-    replay.rs        PGN replay for review
+    session.rs         Lichess game stream and authoritative board state
+    session_scenarios.rs  Random-game backtests of the session
+    rules.rs           Legal moves and move generation
+    outcome.rs         Endings only the final position can tell
+    replay.rs          PGN replay for review
   lichess/
-    client.rs        HTTP endpoints and response parsing
-    stream.rs        Held-open event and game streams
-    oauth.rs         PKCE sign-in
-    models.rs        API types
+    client.rs          HTTP endpoints, streams and response parsing
+    stream.rs          NDJSON line parsing
+    oauth.rs           PKCE sign-in
+    models.rs          API types
+backend/tests/
+  appload_router.rs    The router driven as the tablet drives it, against a
+                       mock Lichess
 
 frontend/
   ui/
@@ -860,6 +877,8 @@ frontend/
     MoveRequestGate.qml    Move submission gating
     ...                    Shared controls and dialogs
   tests/                   QML interaction tests
+  stress/                  Random-play, memory-soak and takeback-race runs
+  screenshots/             Screen captures and the UI audit
   assets/                  Piece sets, the Inter UI font and the icon font
 
 scripts/
@@ -867,10 +886,23 @@ scripts/
   run-local.sh         Start the emulator
   standin-lichess.py   Stand in for Lichess in the emulator's signed-in screens
   build-rm.sh          Cross-compile and stage dist/
+  tablet-package.py    Swap a finished build into dist/ and copy it for
+                       deploy.sh
   arm-smoke.py         Run the aarch64 backend under qemu before deploying
   deploy.sh            Stage-and-swap deploy over SSH
+  qml-tests.sh         The QML tests, failing on script errors too
+  newer-qt-tests.sh    The QML tests under another Qt release
+  ui-screenshots.sh    Capture every screen at the device canvas
+  ui-audit.sh          Automated UI audit of every screen
+  monkey.sh, screen-soak.sh, takeback-race.sh
+                       The frontend/stress runs
+  mutation-sweep.py, qml-block-coverage.py, sliced-sweep.py
+                       How much of a UI file its tests pin down
+  build-icon-font.py   Rebuild the icon font subset
+  tests/               Tests of the scripts and the bundled fonts
 
 docker/local-pc/       The emulator image
+docker/tablet-rcc/     The image build-rm.sh compiles the QML resources in
 docs/                  Design notes, audits, and the developer handoff
 ```
 
