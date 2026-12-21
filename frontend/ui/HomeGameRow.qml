@@ -20,6 +20,13 @@ Rectangle {
     property string boardTheme: "brown"
     property string pieceSet: "cburnett"
     property bool highlightLastMove: true
+    // Home's word that the thumbnail's squares and pieces are due (see
+    // HomeScreen.boardsByPage). Once built they stay, even if the row moves
+    // to a page not shown since.
+    property bool boardDue: true
+    property bool boardBuilt: false
+    onBoardDueChanged: if (boardDue) boardBuilt = true
+    Component.onCompleted: if (boardDue) boardBuilt = true
     // Remaining correspondence time for this game in ms, or null when Lichess
     // gave no deadline (opponent's turn, real-time game, older payload).
     property var correspondenceMs: null
@@ -102,6 +109,7 @@ Rectangle {
         boardTheme: gameRow.boardTheme
         pieceSet: gameRow.pieceSet
         highlightLastMove: gameRow.highlightLastMove
+        drawn: gameRow.boardDue || gameRow.boardBuilt
         fen: gameRow.modelData.fen || ""
         lastMove: gameRow.modelData.last_move || ""
         orientation: gameRow.modelData.color || "white"

@@ -125,6 +125,19 @@ Rectangle {
     // starts from; a cached list says neither, so leaves them as they are.
     property bool moreGamesOnLichess: false
     property int unlistedMyTurn: 0
+    // A game row's thumbnail squares and pieces, three quarters of the row's
+    // cost, are built only once the row reaches the page shown (and then
+    // kept, see HomeGameRow.boardBuilt): a list of 50 games (Lichess's most)
+    // fills in about what its first page costs, a read and a Home opened
+    // again alike (that one builds its rows before its first frame, see
+    // restoreReadWaits), and a page turn builds what it shows. An unbuilt
+    // thumbnail keeps its size, so no page moves when one is built. As many
+    // rows as a page could hold are built with the row; the others wait for
+    // their place (a new row sits at 0 until its column places it). False
+    // builds every board with its row.
+    property bool boardsByPage: true
+    readonly property real boardsDueThrough: boardsByPage ? homePager.contentY + homePager.pageHeight : Infinity
+    readonly property int boardsOnAPage: Math.ceil(homePager.pageHeight / (theme.homeMiniBoardSize + theme.spacingXs * 3)) + 1
     readonly property string unlistedGamesText: unlistedMyTurn > 0
         ? "Lichess lists " + lichessPlayingLimit + " games at a time: " + unlistedMyTurn +
           (unlistedMyTurn === 1 ? " more game on your move is" : " more games on your move are") + " not shown."
@@ -954,6 +967,8 @@ Rectangle {
                     model: gameCardIds
                     HomeGameRow {
                         modelData: gameCardIds.rowsById.get(cardId) || ({})
+                        boardDue: !homeScreen.boardsByPage || index < homeScreen.boardsOnAPage ||
+                            (y > 0 && gamesSection.y + y < homeScreen.boardsDueThrough)
                         darkMode: homeScreen.darkMode
                         boardTheme: homeScreen.boardTheme
                         pieceSet: homeScreen.pieceSet

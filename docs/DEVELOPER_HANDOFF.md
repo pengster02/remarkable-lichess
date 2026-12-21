@@ -153,10 +153,8 @@ quarters of it the mini board (1.15 ms: 0.3 for the 32 squares' Repeater,
 0.55–0.65 for the pieces, half of that the Repeater itself). The leanest
 mini board that keeps the items `tst_home_layout.qml` reads (32 dark
 squares, one image per piece) saves about 0.2 ms a board, some 10 ms of 50
-games, so it was left as it is. If a 50-game Home is slow on the tablet
-(every return to Home builds it again), the lever is building only the
-shown page's rows, at the price of the page count changing after the
-first frame, which costs e-ink a second refresh.
+games, so it was left as it is. Round 160 builds the mini boards page by
+page instead (below).
 
 Back to Home now draws its games, ratings and challenges in its first frame
 (round 159). Each return built a new Home whose first frame said "Loading
@@ -190,6 +188,26 @@ account; 27 of 28 mutations failed it, and so does seeding the in-flight
 challenge. The survivor stops trimming the finished list to
 the games a read still lists, which only bounds the list; its 128-game cap
 already does that.
+
+Home builds a game row's mini board only once the row reaches the page
+shown (round 160). The board's squares and pieces are three quarters of a
+row's cost (round 158), and round 159 moved the rows of a returning Home
+before its first frame: with 50 games, Back to Home took 110–120 ms to
+build the screen, then the frame. `MiniBoard.drawn` leaves the squares,
+pieces and last-move outline unbuilt while the thumbnail keeps its size
+and its word on whether the position can be drawn, so the row lays out as
+it will and no page moves when a board is built (the page stops matched
+those with every board built at 12, 30 and 50 games). A row's board is
+due when the row is one of the first rows a page could hold, or once its
+column has placed it above the shown page's bottom; `HomeGameRow` keeps a
+board once built, and a page turn builds the boards it shows in the
+change that shows them. Back to 50 games now takes 49–59 ms before its
+frame (30 games 36–42 ms, 12 games 26–28 ms), and a first read of 50
+games 49–50 ms rather than 79–99, on Qt 6.4.2 and 6.12.1; turning to the
+second page of the 954×1696 canvas built four boards.
+`tst_home_boards.qml` (9 tests) covers the first page, page turns, a
+returning Home, rows a read adds, a row pushed down, sections above the
+games and an undrawable position; all 15 mutations of the change fail it.
 
 ## Run locally
 
@@ -4459,9 +4477,10 @@ On the same pass, go back to Home from a game: the panel should change once
 to Home with its games, ratings and any challenge, marked "Showing the last
 loaded games.", and once more when the read lands (the mark goes), never
 to "Loading your games…" first. With many games, note how long Back takes
-to show Home: the rows are now built before its first frame (about 1.5 ms
-a row here, so some 75 ms for 50 games before the tablet's own factor),
-where before that first frame came at once and the rows followed.
+to show Home: the rows are now built before its first frame, their mini
+boards only for the first page (some 50 ms for 50 games here, before the
+tablet's own factor). Then turn the page: its boards should be drawn in
+the same refresh as the page, not a moment after it.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both

@@ -21,6 +21,10 @@ Item {
     // "black" draws Black at the bottom; anything else is White's view.
     property string orientation: "white"
     property bool highlightLastMove: true
+    // False leaves the squares and pieces unbuilt (Home's rows on pages not
+    // shown yet, see HomeScreen.boardsByPage). The thumbnail keeps its size
+    // and its validity, so its row lays out as it will once they are built.
+    property bool drawn: true
 
     // 64 piece codes from a8 to h1 ("wK", "bP": the PNG names; "" for
     // empty), or null when the placement cannot be drawn.
@@ -32,13 +36,13 @@ Item {
     readonly property int boardSize: miniBoard.squareSize * 8
     readonly property var pieces: {
         var placed = []
-        if (!miniBoard.valid) return placed
+        if (!miniBoard.valid || !miniBoard.drawn) return placed
         for (var index = 0; index < 64; ++index) {
             if (miniBoard.squares[index]) placed.push({index: index, code: miniBoard.squares[index]})
         }
         return placed
     }
-    readonly property var lastMoveIndexes: miniBoard.highlightLastMove && miniBoard.valid
+    readonly property var lastMoveIndexes: miniBoard.highlightLastMove && miniBoard.valid && miniBoard.drawn
         ? miniBoard.moveSquares(miniBoard.lastMove) : []
     // Source art carries ~8% transparent padding, as on the live board.
     readonly property int pieceSize: Math.max(1, Math.round(miniBoard.squareSize * 0.94))
@@ -98,7 +102,7 @@ Item {
     Item {
         id: board
         objectName: "miniBoardSquares"
-        visible: miniBoard.valid
+        visible: miniBoard.valid && miniBoard.drawn
         x: Math.round((miniBoard.width - miniBoard.boardSize) / 2)
         y: Math.round((miniBoard.height - miniBoard.boardSize) / 2)
         width: miniBoard.boardSize
@@ -110,7 +114,7 @@ Item {
         }
 
         Repeater {
-            model: 32
+            model: miniBoard.drawn ? 32 : 0
             Rectangle {
                 required property int index
                 readonly property int row: Math.floor(index / 4)
