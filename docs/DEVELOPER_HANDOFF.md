@@ -339,6 +339,19 @@ Refreshing on round numbers instead (0:25, 0:20, 0:15) would change the
 cadence cases `tst_app_message_routing` and `tst_top_corner_layout` pin, so
 it is left to the owner.
 
+Review's jumps to judged moves (round 171, AppLoad emulator, the same
+120-ply game against the stand-in with `ANALYSIS=1`) went where lila's
+next-move rule puts them. Review options listed "Next inaccuracy ?! (6)",
+"Next mistake ? (9)" and "Next blunder ?? (15)", the counts in the History
+card's summary from Lichess; the opponent's caption gave 7, 9 and 15. From
+the start, each row and then the panel's "Next ›" stepped through the
+player's moves of that kind and wrapped back to the first, and "Next ›" on
+an opponent's blunder stepped through the opponent's 15 and round again:
+53 jumps, each to lila's next move of that kind by that side, each closing
+Review options and leaving the move's line on the shown page of the score
+sheet. Every judgment line ("Blunder. Best: 7… fxg6") matched the best move
+python-chess names for that position, with the right move number.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
