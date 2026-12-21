@@ -516,6 +516,77 @@ TestCase {
         })
     }
 
+    // The selection frame, premove dashes and capture wedges are drawn over
+    // the corners where the coordinates sit, so they hide the coordinates
+    // rather than leave scraps of them; the move dot, the check disc and the
+    // last-move outline leave them shown.
+    function test_marksOverTheCornersHideTheCoordinates() {
+        square.rankLabel = "1"
+        square.fileLabel = "a"
+        var rank = mark("rankLabel")
+        var file = mark("fileLabel")
+        // At rest the selection frame would run through both labels.
+        verify(square.selectionWidth > rank.x, "frame " + square.selectionWidth + " past the label at " + rank.x)
+        verify(square.width - square.selectionWidth < file.x + file.width)
+        var states = [
+            ["selection", function(on) { square.pieceCode = on ? "wR" : ""; square.isSelected = on; square.isHighlighted = on }],
+            ["capture", function(on) { square.pieceCode = on ? "bN" : ""; square.isLegalDestination = on }],
+            ["premove source", function(on) { square.isPremoveSource = on }],
+            ["premove destination", function(on) { square.isPremoveDestination = on }]
+        ]
+        for (var i = 0; i < states.length; i++) {
+            states[i][1](true)
+            verify(!rank.visible && !file.visible, states[i][0] + " leaves the coordinates under it")
+            states[i][1](false)
+            verify(rank.visible && file.visible, states[i][0] + " keeps the coordinates hidden after it")
+        }
+        square.isLegalDestination = true
+        verify(shown("moveDot"))
+        verify(rank.visible && file.visible, "move dot")
+        square.isLegalDestination = false
+        square.isCheckSquare = true
+        verify(rank.visible && file.visible, "check disc")
+        square.isCheckSquare = false
+        square.isLastMove = true
+        verify(rank.visible && file.visible, "last-move outline")
+    }
+
+    // A king in check on an edge square puts the coordinate's inner strokes
+    // on the red disc, so the label keeps 4.5:1 against the disc as well as
+    // the square and the disc's paper ring.
+    function test_coordinatesOnACheckSquareContrastWithTheDisc() {
+        square.rankLabel = "1"
+        square.fileLabel = "g"
+        square.isCheckSquare = true
+        forEachPaletteAndShade(function(label) {
+            var rank = mark("rankLabel")
+            verify(contrast(rank.color, square.checkSquareColor) >= 4.5,
+                   label + " on the disc: " + contrast(rank.color, square.checkSquareColor))
+            verify(contrast(rank.color, square.color) >= 4.5, label + " on the square: " + contrast(rank.color, square.color))
+            verify(contrast(rank.color, square.haloColor) >= 4.5, label + " on the ring: " + contrast(rank.color, square.haloColor))
+            verify(Qt.colorEqual(mark("fileLabel").color, rank.color), label)
+        })
+        // The labels do reach the disc: each one's box comes nearer the
+        // centre than the disc's edge, here and on a small square.
+        for (var size of [100, 60]) {
+            square.width = size
+            square.height = size
+            var disc = mark("checkMark")
+            verify(disc.visible)
+            for (var name of ["rankLabel", "fileLabel"]) {
+                var text = mark(name)
+                var nearX = Math.max(text.x, Math.min(size / 2, text.x + text.contentWidth))
+                var nearY = Math.max(text.y, Math.min(size / 2, text.y + text.contentHeight))
+                verify(Math.sqrt(Math.pow(nearX - size / 2, 2) + Math.pow(nearY - size / 2, 2)) < disc.width / 2,
+                       name + " clear of the disc on a " + size + " px square")
+            }
+        }
+        // Out of check, the light square keeps the palette's deep tone.
+        square.isCheckSquare = false
+        square.isLight = true
+        verify(!Qt.colorEqual(mark("rankLabel").color, "#000000"))
+    }
+
     function test_pieceIsDecodedAtItsWholePixelSize() {
         square.width = 98.25
         square.height = 98.25

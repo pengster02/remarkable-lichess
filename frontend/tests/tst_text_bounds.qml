@@ -169,6 +169,90 @@ TestCase {
         return false
     }
 
+    function luminance(c) {
+        function channel(v) { return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+    }
+
+    function contrast(a, b) {
+        var la = luminance(a), lb = luminance(b)
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+    }
+
+    function shownOpacity(item) {
+        var opacity = 1
+        for (var a = item; a; a = a.parent) opacity *= a.opacity
+        return opacity
+    }
+
+    function opaqueFill(item) {
+        return item.color !== undefined && item.radius !== undefined && item.color.a >= 1 && shownOpacity(item) >= 1
+    }
+
+    // The shown items under the app's point (x, y), from the top of the
+    // paint order down.
+    function paintedAt(item, x, y, stack) {
+        if (!item || !item.visible || item.opacity === 0) return
+        var p = item.mapFromItem(app, x, y)
+        var within = p.x >= 0 && p.y >= 0 && p.x < item.width && p.y < item.height
+        if (item.clip && !within) return
+        var kids = []
+        for (var i = 0; i < item.children.length; i++) kids.push(item.children[i])
+        kids.sort(function(a, b) { return paintOrder(b) - paintOrder(a) })
+        for (var k = 0; k < kids.length; k++) paintedAt(kids[k], x, y, stack)
+        if (within) stack.push(item)
+    }
+
+    // Shown texts whose colour, as drawn (through their own and their
+    // ancestors' opacity), comes under `limit`:1 against the first opaque
+    // fill painted under the middle of their text, or the paper where there
+    // is none. Each text measured is kept in textsChecked.
+    function textsBelowContrast(limit) {
+        var texts = []
+        function walk(item) {
+            if (!item || !item.visible || item.opacity === 0) return
+            if (item.text !== undefined && item.lineCount !== undefined && item.elide !== undefined &&
+                    item.color !== undefined && String(item.text).trim().length > 0 && item.width > 0 && item.height > 0)
+                texts.push(item)
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i])
+        }
+        walk(app)
+        var found = []
+        var measured = []
+        for (var t = 0; t < texts.length; t++) {
+            var text = texts[t]
+            var w = Math.min(text.contentWidth, text.width), h = Math.min(text.contentHeight, text.height)
+            var x = w / 2, y = h / 2
+            if (text.horizontalAlignment === Text.AlignRight) x += text.width - w
+            else if (text.horizontalAlignment === Text.AlignHCenter) x += (text.width - w) / 2
+            if (text.verticalAlignment === Text.AlignBottom) y += text.height - h
+            else if (text.verticalAlignment === Text.AlignVCenter) y += (text.height - h) / 2
+            var middle = text.mapToItem(app, x, y)
+            if (middle.x < 0 || middle.y < 0 || middle.x >= host.width || middle.y >= host.height) continue
+            var stack = []
+            paintedAt(app, middle.x, middle.y, stack)
+            var at = stack.indexOf(text)
+            if (at < 0) continue // clipped away there
+            var covered = false
+            for (var u = 0; u < at && !covered; u++)
+                covered = opaqueFill(stack[u]) && ancestry(text).indexOf(stack[u]) < 0
+            if (covered) continue // under a dialog's card, say
+            measured.push(text)
+            var under = null
+            for (var s = at + 1; s < stack.length && !under; s++) if (opaqueFill(stack[s])) under = stack[s]
+            var paper = under ? under.color : Qt.rgba(1, 1, 1, 1)
+            var alpha = shownOpacity(text) * text.color.a
+            var ink = Qt.rgba(paper.r + (text.color.r - paper.r) * alpha, paper.g + (text.color.g - paper.g) * alpha,
+                              paper.b + (text.color.b - paper.b) * alpha, 1)
+            var ratio = contrast(ink, paper)
+            if (ratio < limit)
+                found.push(name(text) + " '" + String(text.text).slice(0, 40) + "' " + ratio.toFixed(2) + ":1 on " +
+                           (under ? name(under) : "the paper"))
+        }
+        textsChecked = measured
+        return found
+    }
+
     function name(item) {
         var path = []
         for (var a = item; a && a !== app && path.length < 4; a = a.parent)
@@ -394,5 +478,25 @@ TestCase {
         settle()
         compare(overlappingTexts(), [], "after turning")
         verify(checked(expected[1]), expected[1] + " not among the texts measured after turning")
+    }
+
+    // Every shown text keeps 4.5:1 against what is painted under it, in
+    // paper and in dark mode: e-ink has sixteen greys, and a muted or dimmed
+    // text that falls below this is lost on the panel.
+    function test_everyTextContrastsWithWhatIsUnderIt_data() {
+        var rows = []
+        for (var screenName in screens) for (var dark of [false, true])
+            rows.push({tag: screenName + (dark ? " in dark mode" : " on paper"), screen: screenName, dark: dark})
+        return rows
+    }
+
+    function test_everyTextContrastsWithWhatIsUnderIt(data) {
+        app.darkMode = data.dark
+        screens[data.screen]()
+        settle()
+        var expected = opened[data.screen]
+        verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
+        compare(textsBelowContrast(4.5), [])
+        verify(textsChecked.length > 0, "no text measured")
     }
 }

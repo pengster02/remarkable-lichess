@@ -502,6 +502,36 @@ long-values monkey, four on each Qt, about 2,950 steps each (round 187).
 They found no overlap and no stray touch area. The only reports were the
 touch areas the monkey itself lays over texts to see that they are drawn.
 
+`tst_theme_contrast.qml` holds the theme's colour pairs to 4.5:1. Round 188
+measured the screens themselves. It took each shown text's colour as drawn,
+through its own and its ancestors' opacity, against the first opaque fill
+painted under the middle of its text. That covered the same 24 screens, on
+paper and in dark mode. Everything was at least 4.84:1, the lowest being
+black coordinates on dark-mode brown squares. `tst_text_bounds.qml`'s
+`test_everyTextContrastsWithWhatIsUnderIt` keeps this. It caught a muted
+colour lightened to 2.2:1 and a History line dimmed to 45%.
+
+One case is not on those screens: a king in check on an edge square. Its
+square's coordinate then lies partly on the red check disc: about a tenth of
+the glyph on a live square, up to two fifths on a 60 px one. On a light
+square the coordinate's deep tone of the palette's dark shade falls to 2.5:1
+against that red. A square in check now draws its coordinates in black,
+4.6:1 on the disc (4.8:1 in dark mode) and more on the square and the
+disc's paper ring. Out of check, the light squares keep the deep tone.
+`tst_board_square_marks.qml` checks every palette and shade, and that the
+labels do reach the disc on 100 and 60 px squares.
+
+A render of the marks over a labelled corner square showed three more
+cases. The selection frame, the premove dashes and the capture wedges are
+drawn over the corners, deeper than a label can step in without running into
+the piece. They left only scraps of the labels, such as a stray stroke of
+the "1" and the top of the "a". A square now hides its coordinates while one
+of those marks shows, and shows them again when the mark goes. The move dot,
+the check disc and the last-move outline keep them; the labels still step
+inside the outline. `test_marksOverTheCornersHideTheCoordinates` covers each
+mark and its clearing. Full suites with the round's tests: 3,916 of 3,916 on
+Qt 6.4.2 and 6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

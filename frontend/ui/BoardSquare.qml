@@ -72,8 +72,11 @@ Rectangle {
     // dark squares light enough for black): a deep tone of the palette's dark
     // shade on light squares and black on dark ones. A light label on a dark
     // square, as chessground draws it, cannot reach 4.5:1 while black pieces
-    // keep 4.5:1 on the same square.
-    readonly property color coordinateColor: isLight ? Qt.darker(darkSquareColor, 2.2) : "#000000"
+    // keep 4.5:1 on the same square. On a square in check the label's inner
+    // strokes lie on the red disc too (a tenth of the glyph on a live square,
+    // up to two fifths on a 60 px one), where the deep tone falls to about
+    // 2.5:1, so it is black there: 4.6:1 on the disc, more on the rest.
+    readonly property color coordinateColor: isLight && !isCheckSquare ? Qt.darker(darkSquareColor, 2.2) : "#000000"
     readonly property color refreshFlashColor: darkMode ? "#fffdf7" : "#111111"
     readonly property bool fastRefresh: flashRefresh || (fastMarks && (isHighlighted || isSelected ||
         isLegalDestination || isPremoveSource || isPremoveDestination))
@@ -95,6 +98,13 @@ Rectangle {
     // outline never runs through a label.
     readonly property int coordinatePadding: (isLastMove ? lastMoveBand : haloWidth) +
         Math.max(1, Math.round(unit * 0.02))
+    // The selection frame, the premove dashes and the capture wedges are
+    // drawn over the corners, deeper than a label can step without going
+    // under the piece art, and would leave only scraps of it ("ı", "ɐ"), so
+    // the square shows no coordinates while one of them is drawn. They come
+    // back with the square's rest.
+    readonly property bool marksCoverCoordinates: showsSelectionMark || showsCaptureMark ||
+        isPremoveSource || isPremoveDestination
     // 30 px (Theme.fontSmall) on a ~107 px live square; never below
     // `coordinateMinimumSize`. The live and Review boards set that to
     // Theme.fontSmall beside a landscape panel, so the smaller squares there
@@ -152,7 +162,7 @@ Rectangle {
         x: square.coordinatePadding
         y: Math.max(0, square.coordinatePadding - Math.round(square.coordinateFontSize * 0.22))
         text: square.rankLabel
-        visible: text.length > 0
+        visible: text.length > 0 && !square.marksCoverCoordinates
         color: square.coordinateColor
         font.pixelSize: square.coordinateFontSize
         font.bold: true
@@ -165,7 +175,7 @@ Rectangle {
         anchors.rightMargin: square.coordinatePadding
         anchors.bottomMargin: Math.max(0, square.coordinatePadding - Math.round(square.coordinateFontSize * 0.12))
         text: square.fileLabel
-        visible: text.length > 0
+        visible: text.length > 0 && !square.marksCoverCoordinates
         color: square.coordinateColor
         font.pixelSize: square.coordinateFontSize
         font.bold: true
