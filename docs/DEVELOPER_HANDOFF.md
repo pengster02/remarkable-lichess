@@ -466,7 +466,8 @@ opening name) and checks, on the six canvases and after turning, that no
 shown text runs past its own width or the screen: it found only this menu.
 A scratch copy of the monkey that gave half its replies these longest
 values and ran the same check after every step found the menu on the old
-code in two seeds of 3,000 steps, and nothing on the new. Full suites:
+code in two seeds of 3,000 steps, and nothing on the new, nor in eight more
+seeds at 5f1a775, four on Qt 6.12.1 and four on 6.4.2. Full suites:
 3,570 of 3,570 at f74e212 on Qt 6.5.3, 6.8.3 and 6.9.3; 3,722 of 3,722 with
 this change on 6.4.2 and 6.12.1.
 
