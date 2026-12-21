@@ -444,6 +444,11 @@ panel, though, let Qt elide them inside a word ("…London Sy…") on every
 canvas. It now cuts them between words as History does (the shared
 `ChessDisplay.fitAtWordBoundary`), and Review options still show the whole
 name; `tst_game_review_layout.qml` checks this on the Move's two canvases.
+The opening explorer wraps the same name, with its ECO code, to three lines
+and pages the rest: with twelve moves listed, Close stayed on screen and
+every move was reached in one to four pages on each canvas (round 181).
+Four monkey seeds of about 2,950 steps each passed on Qt 6.12.1 after the
+change.
 
 ## Run locally
 
