@@ -497,6 +497,10 @@ they are meant to take the tap:
 - a control under an opaque panel.
 
 Full suites with the two tests: 3,866 of 3,866 on Qt 6.4.2 and 6.12.1.
+Both probes then ran on every frame through eight seeds of the scratch
+long-values monkey, four on each Qt, about 2,950 steps each (round 187).
+They found no overlap and no stray touch area. The only reports were the
+touch areas the monkey itself lays over texts to see that they are drawn.
 
 ## Run locally
 
