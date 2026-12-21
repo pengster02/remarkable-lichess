@@ -213,6 +213,18 @@ History needed no such change: its cards are appended as pages arrive
 (`historyCardIndices`), not rebuilt, so each 20-game page (the backend's
 `HISTORY_PAGE_SIZE`) cost 22–34 ms to handle and 3–23 ms to draw whether
 it was the first page or the sixth (120 games), on Qt 6.4.2 and 6.12.1.
+Back from Review to History rebuilds every loaded card, as the visit
+History hands Review keeps its games and position rather than the screen:
+before its frame that took 43 ms with 20 games, 104–117 with 60, 191–218
+with 120 and 309–342 with 200 (Qt 6.4.2; about 1.5 ms a card, then a 28–55
+ms frame). Two fifths of a card is its Retry review and Export PGN buttons,
+built hidden on every card for the rare replay that falls back to PGN: 120
+cards took 150 ms with them and 87 without (round 164). They stay, because
+the suite reads them on cards that do not show them
+(`tst_game_history_screen`, `tst_app_message_routing`), so building them
+only when shown would change those tests, which is the owner's call;
+trimming `AppButton` itself (its e-ink refresh area and icon loader) saved
+about 0.03 ms a button, not worth a change to every screen's control.
 
 Review builds its score sheet once when a replay opens (round 162). A
 random game of 80, 160, 300 or 600 plies, analysed and with clocks, took
