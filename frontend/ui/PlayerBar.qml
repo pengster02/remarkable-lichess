@@ -224,6 +224,14 @@ Item {
                     height: parent.height
                     verticalAlignment: Text.AlignVCenter
                     text: playerBar.playerName
+                    // A 20-character name (Lichess's longest) is 370-436 px
+                    // at the body size, more than the card leaves it beside
+                    // a title and a rating (359 px in portrait, 265-350 px
+                    // beside the landscape board). It steps down to the
+                    // caption size before it elides. implicitWidth stays the
+                    // full-size width, so the cap above is unchanged.
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: theme.fontCaption
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontBody
                     font.bold: playerBar.opponent

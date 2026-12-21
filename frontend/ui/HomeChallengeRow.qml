@@ -119,6 +119,12 @@ Rectangle {
                 text: challengeRow.nameLabel
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
+                // Withdraw sits beside a sent challenge's text, which leaves
+                // the name 406 px on the 954 px portrait canvas: "GM" and a
+                // 20-character name are 520-620 px at this size. It steps
+                // down to the caption size before it elides.
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: theme.fontCaption
                 font.family: theme.fontFamily
                 font.pixelSize: theme.fontLarge
                 font.bold: true

@@ -693,6 +693,28 @@ code before this round: `tst_board_prompts.qml`'s
 `test_theUnavailableFinishNoticeShowsWhole`. Full suites: 4,135 of 4,135
 on Qt 6.4.2 and 6.12.1.
 
+Round 196 measured names against their slots. Lichess names run to 20
+characters, and realistic ones that long (Alexander_Petrovich7,
+MagnusCarlsenFan2024) are 370-436 px at the board's body size. A player
+card leaves its name 359 px in portrait beside a title and a rating, and
+265-350 px beside the landscape board, so each was cut there; a sent
+challenge's Withdraw leaves its name 406 px on the 954 px canvas, where
+"GM" and such a name are 558-618 px at the heading size. Both names now
+step down to the caption size before they elide, as the top bar's title
+does. Over two such names, title and rating on every screen and canvas,
+the board cards cut 56 times before and 36 after, the sent row twice
+before and once after. What stays cut is a titled opponent's name beside
+the landscape board (265-273 px against 323 px or more at the caption
+size) and the widest names elsewhere. History, Review and Home's game rows
+already show such names whole at full size, and their tests pin eliding
+for names past Lichess's limit, so they are unchanged. New tests in
+`tst_text_bounds.qml`, failing five rows on the code before this round:
+`test_aLongNameStepsDownOnAPlayerCard` and
+`test_aLongNameStepsDownOnASentChallenge`, on all six canvases. Each
+measures the name at full and caption size against its room and expects it
+whole at full size, whole and smaller, or elided at the caption size. Full
+suites: 4,147 of 4,147 on Qt 6.4.2 and 6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

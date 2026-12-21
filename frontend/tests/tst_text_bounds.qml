@@ -657,4 +657,107 @@ TestCase {
         settle()
         compare(textsSmallerThan(floor).found, [], "after turning")
     }
+
+    // A 20-character name, Lichess's longest, steps down to the caption
+    // size before it elides (round 196). On a player card it is 370-436 px
+    // at the body size, and the card leaves it 359 px in portrait beside a
+    // title and a rating, 265-350 px beside the landscape board; Withdraw
+    // leaves a sent challenge's name 406 px on the 954 px canvas, where
+    // "GM" and the name are 558 px at the heading size. A name that fits at
+    // full size keeps it; one that fits at the caption size shows whole, no
+    // smaller than that; one that does not elides at the caption size.
+    TextMetrics { id: nameMetrics; font.family: captionTheme.fontFamily }
+
+    function nameWidth(text, bold, pixelSize) {
+        nameMetrics.font.bold = bold
+        nameMetrics.font.pixelSize = pixelSize
+        nameMetrics.text = text
+        return Math.ceil(nameMetrics.advanceWidth)
+    }
+
+    // Checks one name against its room and says whether it stepped down.
+    // Widths within 2 px of the room are left to the layout's rounding.
+    function checkNameFits(item, room, label) {
+        var base = item.font.pixelSize
+        var floor = captionTheme.fontCaption
+        var full = nameWidth(item.text, item.font.bold, base)
+        var caption = nameWidth(item.text, item.font.bold, floor)
+        verify(item.fontInfo.pixelSize >= floor, label + " drawn at " + item.fontInfo.pixelSize + " px")
+        if (full <= room - 2) {
+            verify(!item.truncated, label + " fits at full size but was cut")
+            compare(item.fontInfo.pixelSize, base, label + " fits at full size")
+            return false
+        }
+        if (full > room + 2 && caption <= room - 2) {
+            verify(!item.truncated, label + " fits at " + floor + " px in " + Math.round(room) + " px but was cut")
+            verify(item.fontInfo.pixelSize < base, label + " kept its full size")
+            return true
+        }
+        if (caption > room + 2) {
+            verify(item.truncated, label + " cannot fit in " + Math.round(room) + " px")
+            compare(item.fontInfo.pixelSize, floor, label + " elided above the caption size")
+        }
+        return false
+    }
+
+    readonly property var nameCanvases: [[954, 1696], [1404, 1872], [1620, 2160], [1696, 954], [1872, 1404], [2160, 1620]]
+
+    // steps: how many of the two cards' names step down on that canvas.
+    function test_aLongNameStepsDownOnAPlayerCard_data() {
+        var steps = [1, 0, 0, 0, 1, 1]
+        return nameCanvases.map(function(c, i) {
+            return {tag: c[0] + "x" + c[1], w: c[0], h: c[1], steps: steps[i]}
+        })
+    }
+
+    function test_aLongNameStepsDownOnAPlayerCard(data) {
+        host.width = data.w
+        host.height = data.h
+        signIn()
+        var shown = board({your_player: {id: "player", name: "Alexander_Petrovich7", rating: 1500},
+                           opponent_player: {id: "rival", name: "Alexander_Petrovich7", title: "GM", rating: 2650}})
+        settle()
+        var stepped = 0
+        var bars = ["topPlayerBar", "bottomPlayerBar"]
+        for (var i = 0; i < bars.length; ++i) {
+            var bar = findChild(shown, bars[i])
+            verify(bar && bar.visible, bars[i])
+            var name = findChild(bar, "playerNameText")
+            compare(name.text, "Alexander_Petrovich7")
+            var row = name.parent
+            var room = row.width
+            for (var j = 0; j < row.children.length; ++j) {
+                var sibling = row.children[j]
+                if (sibling !== name && sibling.visible && sibling.width > 0) room -= sibling.width + row.spacing
+            }
+            if (checkNameFits(name, room, bars[i])) stepped++
+        }
+        compare(stepped, data.steps)
+    }
+
+    function test_aLongNameStepsDownOnASentChallenge_data() {
+        var steps = [1, 0, 0, 0, 0, 0]
+        return nameCanvases.map(function(c, i) {
+            return {tag: c[0] + "x" + c[1], w: c[0], h: c[1], steps: steps[i]}
+        })
+    }
+
+    function test_aLongNameStepsDownOnASentChallenge(data) {
+        host.width = data.w
+        host.height = data.h
+        home()
+        endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: [
+            {id: "s1", opponent: "Alexander_Petrovich7", opponent_title: "GM", opponent_rating: 2650,
+             your_color: "random", time_control: "clock", limit_seconds: 600, increment_seconds: 5,
+             variant: "standard", rated: true}]})
+        settle()
+        var row = findChild(screen.item, "homeSentChallengeRow")
+        verify(row && row.visible)
+        var name = findChild(row, "homeChallengeName")
+        compare(name.text, "GM Alexander_Petrovich7")
+        var rating = findChild(row, "homeChallengeRating")
+        verify(rating.visible)
+        var room = name.parent.width - rating.width - name.parent.spacing
+        compare(checkNameFits(name, room, "sent challenge") ? 1 : 0, data.steps)
+    }
 }
