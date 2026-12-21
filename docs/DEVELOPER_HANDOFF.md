@@ -4298,6 +4298,16 @@ in the app's own typeface, as on the emulator. Emoji are not in the bundle
 face, and otherwise as boxes or nothing. So do other scripts (Arabic, Hebrew,
 Hindi, CJK). If they show as boxes, widening the subset for them is not an
 option, as Inter does not draw them; that would need a second bundled font.
+What is known of the firmware's fonts without a tablet: 3.x ships Noto (13
+files in `/usr/share/fonts/ttf/noto`, used "for most text") and EB Garamond
+(https://remarkable.jms1.info/info/fonts.html), and its fonts have no CJK
+glyphs, so Chinese, Japanese and Korean show as boxes unless the owner adds
+a font under `/home/root/.local/share/fonts`
+(https://github.com/chenhunghan/remarkable-cjk-fonts). The same page shows
+Hebrew drawn on stock firmware, and a report it quotes saw emoji drawn in
+grey. So before round 155 an opponent's Russian or Greek line most likely
+drew in Noto Sans beside Inter's Latin, not as boxes; the bundle now keeps
+it in one face. `fc-list` on the tablet would settle the rest.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both
