@@ -74,6 +74,101 @@ TestCase {
         return found
     }
 
+    // Pairs of shown texts whose painted text (inside clipping ancestors)
+    // overlaps by more than 2 px each way, unless an opaque fill painted
+    // between them hides the lower one: a dialog's card over the screen
+    // under it, say. Each text measured is kept in textsChecked.
+    function overlappingTexts() {
+        var texts = []
+        function walk(item, clip) {
+            if (!item || !item.visible || item.opacity === 0) return
+            var shown = clip
+            if (item.clip) {
+                shown = rectOf(item)
+                if (clip) shown = intersection(clip, shown)
+                if (!shown) return
+            }
+            if (item.text !== undefined && item.lineCount !== undefined && item.elide !== undefined &&
+                    item.contentWidth !== undefined && String(item.text).trim().length > 0 && item.width > 0) {
+                var corner = item.mapToItem(app, 0, 0)
+                var w = Math.min(item.contentWidth, item.width)
+                var h = item.height > 0 ? Math.min(item.contentHeight, item.height) : item.contentHeight
+                var x = corner.x, y = corner.y
+                if (item.horizontalAlignment === Text.AlignRight) x += item.width - w
+                else if (item.horizontalAlignment === Text.AlignHCenter) x += (item.width - w) / 2
+                if (item.verticalAlignment === Text.AlignBottom) y += item.height - h
+                else if (item.verticalAlignment === Text.AlignVCenter) y += (item.height - h) / 2
+                var painted = {x: x, y: y, w: w, h: h}
+                if (shown) painted = intersection(shown, painted)
+                if (painted) texts.push({item: item, rect: painted})
+            }
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i], shown)
+        }
+        walk(app, null)
+        textsChecked = texts.map(function(text) { return text.item })
+        var found = []
+        for (var a = 0; a < texts.length; a++) for (var b = a + 1; b < texts.length; b++) {
+            var overlap = intersection(texts[a].rect, texts[b].rect)
+            if (!overlap || overlap.w <= 2 || overlap.h <= 2) continue
+            if (hiddenBetween(texts[a].item, texts[b].item, overlap)) continue
+            found.push(name(texts[a].item) + " '" + String(texts[a].item.text).slice(0, 40) + "' over " +
+                       name(texts[b].item) + " '" + String(texts[b].item.text).slice(0, 40) + "'")
+        }
+        return found
+    }
+
+    function rectOf(item) {
+        var corner = item.mapToItem(app, 0, 0)
+        return {x: corner.x, y: corner.y, w: item.width, h: item.height}
+    }
+
+    function intersection(r, s) {
+        var x = Math.max(r.x, s.x), y = Math.max(r.y, s.y)
+        var right = Math.min(r.x + r.w, s.x + s.w), bottom = Math.min(r.y + r.h, s.y + s.h)
+        return right > x && bottom > y ? {x: x, y: y, w: right - x, h: bottom - y} : null
+    }
+
+    function ancestry(item) {
+        var chain = []
+        for (var a = item; a; a = a.parent) chain.push(a)
+        return chain
+    }
+
+    // Where `child` comes in its parent's paint order: by z, then order.
+    function paintOrder(child) {
+        var siblings = child.parent.children
+        for (var i = 0; i < siblings.length; i++) if (siblings[i] === child) return child.z * 100000 + i
+        return child.z * 100000
+    }
+
+    // Whether an opaque fill on the upper text's side of their nearest
+    // common ancestor (one of its ancestors, or a sibling painted before one
+    // of them) covers the whole overlap, hiding the lower text there.
+    function hiddenBetween(a, b, overlap) {
+        var chainA = ancestry(a), chainB = ancestry(b)
+        var common = chainA.filter(function(item) { return chainB.indexOf(item) >= 0 })[0]
+        var belowA = chainA.indexOf(common), belowB = chainB.indexOf(common)
+        if (belowA === 0 || belowB === 0) return true // one text inside the other
+        var upper = paintOrder(chainA[belowA - 1]) > paintOrder(chainB[belowB - 1])
+            ? chainA.slice(0, belowA) : chainB.slice(0, belowB)
+        for (var j = 0; j < upper.length; j++) {
+            var fills = [upper[j]]
+            var parent = upper[j].parent
+            if (parent !== common) for (var k = 0; k < parent.children.length; k++) {
+                var sibling = parent.children[k]
+                if (sibling !== upper[j] && sibling.visible && paintOrder(sibling) < paintOrder(upper[j])) fills.push(sibling)
+            }
+            for (var m = 0; m < fills.length; m++) {
+                var fill = fills[m]
+                if (fill.color === undefined || fill.radius === undefined || !fill.visible ||
+                        fill.opacity < 1 || fill.color.a < 1) continue
+                var covered = intersection(rectOf(fill), overlap)
+                if (covered && covered.w >= overlap.w - 0.5 && covered.h >= overlap.h - 0.5) return true
+            }
+        }
+        return false
+    }
+
     function name(item) {
         var path = []
         for (var a = item; a && a !== app && path.length < 4; a = a.parent)
@@ -271,6 +366,33 @@ TestCase {
         host.height = data.w
         settle()
         compare(overflowingTexts(), [], "after turning")
+        verify(checked(expected[1]), expected[1] + " not among the texts measured after turning")
+    }
+
+    // No shown text is painted over another: two lines pushed into each
+    // other would leave neither readable. The same screens, each on three
+    // canvases and turned onto the other three.
+    function test_noTextDrawnOverAnother_data() {
+        var canvases = [[954, 1696], [1620, 2160], [1872, 1404]]
+        var rows = []
+        for (var screenName in screens) for (var c of canvases)
+            rows.push({tag: screenName + " on " + c[0] + "x" + c[1], screen: screenName, w: c[0], h: c[1]})
+        return rows
+    }
+
+    function test_noTextDrawnOverAnother(data) {
+        host.width = data.w
+        host.height = data.h
+        screens[data.screen]()
+        settle()
+        var expected = opened[data.screen]
+        verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
+        compare(overlappingTexts(), [], "as opened")
+        verify(checked(expected[1]), expected[1] + " not among " + checkedNames())
+        host.width = data.h
+        host.height = data.w
+        settle()
+        compare(overlappingTexts(), [], "after turning")
         verify(checked(expected[1]), expected[1] + " not among the texts measured after turning")
     }
 }

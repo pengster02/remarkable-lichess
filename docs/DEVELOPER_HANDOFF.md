@@ -471,6 +471,33 @@ seeds at 5f1a775, four on Qt 6.12.1 and four on 6.4.2. Full suites:
 3,570 of 3,570 at f74e212 on Qt 6.5.3, 6.8.3 and 6.9.3; 3,722 of 3,722 with
 this change on 6.4.2 and 6.12.1.
 
+Three more layout checks followed, each first as a probe in a scratch
+copy of `main.qml` that looked at every frame Qt drew while the whole suite
+ran, on the six canvases. No shown text ran past its own width or the
+screen, on Qt 6.4.2 or 6.12.1 (round 184; the same probe caught the menu
+above on the old code). No shown text was painted over another unless an
+opaque card lay between them (round 185). The only reports came from five
+double-tap tests that emit `frameSwapped` by hand straight after opening
+Settings, before Qt has laid it out; they are not frames Qt drew. And a
+tap on the middle of every shown control reached that control, not some
+other touch area painted over it (round 186). Two
+new tests keep these, on the screens `tst_text_bounds.qml` and
+`tst_touch_bounds.qml` open, on three canvases and turned onto the other
+three: `test_noTextDrawnOverAnother` caught a dialog title moved onto the
+dialog's first line and a History card's details moved onto its meta line,
+and `test_aTapOnAControlReachesIt` caught a stray touch area left over the
+board's toolbar. Some touch areas are left out of the tap check, because
+they are meant to take the tap:
+
+- a touch area of a quarter of the screen or more (a dialog's backdrop
+  means the dialog is open over the control);
+- the result card's tap guards, which hold its buttons for a moment on
+  purpose;
+- a panel's own background touch area, under the panel's contents;
+- a control under an opaque panel.
+
+Full suites with the two tests: 3,866 of 3,866 on Qt 6.4.2 and 6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

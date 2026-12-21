@@ -96,6 +96,103 @@ TestCase {
         return found
     }
 
+    // Children of `item` from the top of the paint order down.
+    function topFirst(item) {
+        var kids = []
+        for (var i = 0; i < item.children.length; i++) kids.push({child: item.children[i], order: i})
+        kids.sort(function(a, b) { return (b.child.z - a.child.z) || (b.order - a.order) })
+        return kids.map(function(kid) { return kid.child })
+    }
+
+    function inside(item, ancestor) {
+        for (var a = item.parent; a; a = a.parent) if (a === ancestor) return true
+        return false
+    }
+
+    function opaque(item) {
+        return item.color !== undefined && item.radius !== undefined && item.visible !== false &&
+            item.opacity >= 1 && item.color.a >= 1
+    }
+
+    function contains(item, x, y) {
+        var p = item.mapFromItem(app, x, y)
+        return p.x >= 0 && p.y >= 0 && p.x < item.width && p.y < item.height
+    }
+
+    // What a tap at (x, y) on the app reaches first, from the top of the
+    // paint order down: `target` itself, another touch area, or nothing.
+    // `state.covered` says an opaque fill was met on the way, hiding the
+    // point from sight.
+    function tapReaches(item, x, y, target, state) {
+        if (!item || item.visible === false || item.opacity === 0 || state.reached) return
+        var within = contains(item, x, y)
+        if (item.clip && !within) return
+        var kids = topFirst(item)
+        for (var i = 0; i < kids.length && !state.reached; i++) tapReaches(kids[i], x, y, target, state)
+        if (state.reached || !within) return
+        if (item === target || (takesTouches(item) && item.width > 0 && item.height > 0)) {
+            state.reached = item
+            return
+        }
+        if (opaque(item) && !inside(target, item) && !inside(item, target)) state.covered = true
+    }
+
+    // "<control> -> <touch area>" for each shown control whose middle, as
+    // far as it shows, a tap would give to another touch area painted over
+    // it while nothing hides the control. Left out: a touch area the size of
+    // a quarter of the screen or more (a dialog's backdrop: the dialog is
+    // open over the control), the result card's deliberate tap guards, a
+    // panel's own background touch area under the panel's contents, and a
+    // control under an opaque panel. tappedControls holds those tried.
+    property var tappedControls: []
+
+    function tapsTakenByAnother() {
+        var found = []
+        var controls = []
+        var screenArea = host.width * host.height
+        var walk = function(item, shown) {
+            if (!item || item.visible === false || item.opacity === 0) return
+            var corner = item.mapToItem(app, 0, 0)
+            var part = shown
+            if (item.clip) {
+                part = {x1: Math.max(corner.x, shown.x1), y1: Math.max(corner.y, shown.y1),
+                        x2: Math.min(corner.x + item.width, shown.x2), y2: Math.min(corner.y + item.height, shown.y2)}
+                if (part.x2 <= part.x1 || part.y2 <= part.y1) return
+            }
+            if (item.width > 0 && item.height > 0 && takesTouches(item) && item.flicking === undefined &&
+                    item.width * item.height < screenArea / 4) {
+                var x1 = Math.max(corner.x, part.x1), y1 = Math.max(corner.y, part.y1)
+                var x2 = Math.min(corner.x + item.width, part.x2), y2 = Math.min(corner.y + item.height, part.y2)
+                if (x2 - x1 >= 4 && y2 - y1 >= 4) controls.push({item: item, x: (x1 + x2) / 2, y: (y1 + y2) / 2})
+            }
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i], part)
+        }
+        walk(app, {x1: 0, y1: 0, x2: host.width, y2: host.height})
+        tappedControls = controls.map(function(control) { return control.item })
+        for (var c = 0; c < controls.length; c++) {
+            var control = controls[c]
+            var state = {reached: null, covered: false}
+            tapReaches(app, control.x, control.y, control.item, state)
+            var other = state.reached
+            if (!other || other === control.item || inside(other, control.item) || state.covered) continue
+            if (other.width * other.height >= screenArea / 4) continue
+            if (/TapGuard$/.test(other.objectName || "")) continue
+            if (control.item.acceptedButtons !== undefined && inside(other, control.item.parent)) continue
+            var seen = true
+            for (var a = other.parent; a && a !== app && !inside(control.item, a); a = a.parent)
+                if (opaque(a) && contains(a, control.x, control.y)) { seen = false; break }
+            if (seen) found.push(name(control.item) + " -> " + name(other))
+        }
+        return found
+    }
+
+    function tapped(part) {
+        return tappedControls.some(function(area) {
+            for (var a = area; a && a !== app; a = a.parent) if (a.objectName === part) return true
+            return false
+        })
+    }
+
     function name(item) {
         var path = []
         for (var a = item; a && a !== app && path.length < 4; a = a.parent)
@@ -291,5 +388,36 @@ TestCase {
         settle()
         compare(touchAreasPastAncestors(), [], "after turning")
         verify(measured(expected[1]), expected[1] + " not among " + measuredNames() + " after turning")
+    }
+
+    // A tap on the middle of any shown control reaches that control, not a
+    // touch area left over it unseen: a stray or oversized touch area would
+    // take the tap for something else. The same screens, each on three
+    // canvases and turned onto the other three.
+    function test_aTapOnAControlReachesIt_data() {
+        var canvases = [[954, 1696], [1620, 2160], [1872, 1404]]
+        var rows = []
+        for (var screenName in screens) for (var c of canvases)
+            rows.push({tag: screenName + " on " + c[0] + "x" + c[1], screen: screenName, w: c[0], h: c[1]})
+        return rows
+    }
+
+    function test_aTapOnAControlReachesIt(data) {
+        host.width = data.w
+        host.height = data.h
+        screens[data.screen]()
+        settle()
+        var expected = opened[data.screen]
+        verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
+        // The board takes more than a quarter of the screen, so it is no
+        // control here; its toolbar stands for the live board.
+        var part = data.screen === "live board" ? "boardGameActionsButton" : expected[1]
+        compare(tapsTakenByAnother(), [], "as opened")
+        verify(tapped(part), part + " not among " + tappedControls.map(name).join(", "))
+        host.width = data.h
+        host.height = data.w
+        settle()
+        compare(tapsTakenByAnother(), [], "after turning")
+        verify(tapped(part), part + " not among the controls tried after turning")
     }
 }
