@@ -668,7 +668,9 @@ on the tablet between taps, and no collection is forced. It reads the
 process's resident memory every 50 rounds and fails if it grows more than
 `GROWTH` megabytes (default 16) past round 50. On Qt 6.4.2 it holds at
 118–127 MB over 800 rounds; a planted leak of 200 KB a round fails it within
-300, on 6.12.1 too. On 6.12.1 it holds at 131–134 MB over 2400 rounds. It used
+300, on 6.12.1 too. On 6.12.1 it holds at 131–134 MB over 2400 rounds. With
+the screens compiled ahead and held (rounds 156–157) it held at 125–131 MB
+on 6.4.2 and 136–137 on 6.12.1 over 800 rounds. It used
 to creep there (141 MB at round 50, 192 at 2400; 6.8.3 much the same), and a
 soak of Review alone found why: 4000 openings went from 87 to 255 MB, about 40
 KB each, with no sign of levelling off. The functions main.qml handed Review
