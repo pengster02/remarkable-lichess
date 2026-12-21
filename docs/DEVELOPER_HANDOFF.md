@@ -772,6 +772,14 @@ settings-gameplay settings-confirm-moves, settings-themes
 settings-board-green-dark, sign-in login-06-qr, sign-in-token
 login-14-token.
 
+Round 199 backtested head (e81d884) after rounds 195-198. The UI audit
+(`scripts/ui-audit.sh`) visits 51 states with 0 findings, and its
+self-test sees all 13 checks fire. All 67 files in `frontend/ui` pass
+qmllint with the suite's settings. The monkey ran four new seeds (197-200,
+about 2,950 steps each) on a fresh harvest of the suite's replies (90
+message types, 1,567 messages): no failure and no warning on Qt 6.12.1 or
+6.4.2.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
