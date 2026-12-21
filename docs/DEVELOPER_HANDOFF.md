@@ -583,6 +583,23 @@ check's sample point 4 px below the chip lands on that rule. Against the
 page on its other three sides the chip is 6.1:1 on paper and 7.8:1 in dark
 mode.
 
+Round 192 put both checks into a scratch copy of `main.qml` as a probe
+that measured every frame Qt drew while the whole suite ran, once as the
+tests set it and once with dark mode forced on (10,482 frames, 5,919
+distinct states, both modes together). That reaches the passing states the screen tests
+don't open: confirmations, notices, held and failed chat presets, the
+draft and challenge chips. No text came under 4.5:1. The only control
+readings were the same divider sample: the "Unsaved variations" and
+challenge chips also sit above it in portrait, at 2.2:1 on paper and
+2.6:1 in dark mode against the 2 px rule. Eight seeds of the long-values
+monkey on Qt 6.12.1 (about 2,950 steps each, four forced dark, turning
+across the six canvases) gave only that reading. A planted muted text of
+3.2:1 and the old dark accent edge were caught on 342 dark-mode readings
+of one test file. With the probe in place, one existing check,
+`verify(waitForRendering(title))` in `test_statusStripMarksWhoActs`,
+times out. The probe reads each text's layout on every frame, so no
+frame is left to draw. The test passes without the probe.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
