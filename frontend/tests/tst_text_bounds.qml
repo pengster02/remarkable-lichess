@@ -760,4 +760,101 @@ TestCase {
         var room = name.parent.width - rating.width - name.parent.spacing
         compare(checkNameFits(name, room, "sent challenge") ? 1 : 0, data.steps)
     }
+
+    // A failure beside an open offer is named after the offer, so Accept
+    // never reads as an answer to it, and Accept and Decline keep the right
+    // of the band (round 197). At 220 px each they left the status 364 px in
+    // portrait and 270-280 px beside the landscape board, and 66 of these
+    // 120 rows lost the failure's end; at 160 px all of them show whole in
+    // portrait. Beside the landscape board the four longest (55-63
+    // characters) still need a fourth line, so there only the six shorter
+    // reasons are checked.
+    readonly property var offerFailures: [
+        "Lichess is having trouble. Try again shortly.",
+        "The connection to Lichess failed. Try again.",
+        "Couldn't reach Lichess. Check the connection.",
+        "Lichess didn't answer in time. Try again.",
+        "Lichess refused this request (HTTP 400).",
+        "Not your turn, or game already over",
+        "Lichess is limiting requests. Wait before trying again.",
+        "Lichess sent a reply this app couldn't read. Try again shortly.",
+        "Wait for the board to show whether your takeback was accepted.",
+        "Wait for the board to show whether your move was played."]
+
+    function test_aFailureBesideAnOfferShowsWhole_data() {
+        var rows = []
+        for (var c of nameCanvases) {
+            var count = c[0] < c[1] ? offerFailures.length : 6
+            for (var i = 0; i < count; ++i) for (var kind of ["draw", "takeback"])
+                rows.push({tag: c[0] + "x" + c[1] + " " + kind + ": " + offerFailures[i], w: c[0], h: c[1],
+                           kind: kind, message: offerFailures[i]})
+        }
+        return rows
+    }
+
+    function test_aFailureBesideAnOfferShowsWhole(data) {
+        host.width = data.w
+        host.height = data.h
+        signIn()
+        var extra = {position_id: 42}
+        extra[data.kind + "_offered_by_opponent"] = true
+        var shown = board(extra)
+        settle()
+        shown.showGameActions = true
+        var decline = findChild(shown, data.kind === "draw" ? "declineDrawButton" : "declineTakebackButton")
+        verify(decline && decline.visible)
+        var count = endpoint.sentMessages.length
+        decline.clicked()
+        var request = endpoint.sentMessages[count]
+        compare(request.offer_intent, "decline")
+        endpoint.reply({type: "GameActionFailed", game_id: "bounds", action: data.kind === "draw" ? "Draw" : "Takeback",
+                        request_id: request.request_id, message: data.message})
+        shown.showGameActions = false
+        settle()
+        verify(findChild(shown, "offerResponse").visible)
+        var status = findChild(findChild(shown, "topPlayerBar"), "playerStatusText")
+        compare(status.text, (data.kind === "draw" ? "Draw offered" : "Takeback offered") + " · " + data.message)
+        verify(!status.truncated, "cut short in " + Math.round(status.width) + " px")
+        verify(status.fontInfo.pixelSize >= captionTheme.fontCaption)
+        verify(status.contentHeight <= status.height, status.contentHeight + " > " + status.height)
+    }
+
+    // Retrying Review of a game still waiting for its final position can
+    // fail with Lichess's longest reason (round 197): "Lichess runs two game
+    // downloads at a time per account, and two are running. Try again
+    // shortly." needs three lines of the 660 px column. With no board drawn
+    // yet nothing gives way to a third line, so it shows whole.
+    function test_aReviewErrorWithNoBoardShowsWhole_data() {
+        return nameCanvases.map(function(c) { return {tag: c[0] + "x" + c[1], w: c[0], h: c[1]} })
+    }
+
+    function test_aReviewErrorWithNoBoardShowsWhole(data) {
+        host.width = data.w
+        host.height = data.h
+        signIn()
+        app.openGame("finished")
+        var shown = screen.item
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        settle()
+        verify(findChild(shown, "boardLoadingStatus").visible)
+        var retry = findChild(shown, "reviewWaitingGameButton")
+        verify(retry && retry.visible)
+        retry.clicked()
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        var reason = "Lichess runs two game downloads at a time per account, and two are running. Try again shortly."
+        endpoint.reply({type: "GameMovesFailed", request_id: request.request_id, message: reason})
+        settle()
+        var errors = []
+        function walk(item) {
+            if (!item) return
+            if (item.objectName === "finishedReviewError" && item.visible) errors.push(item)
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i])
+        }
+        walk(shown)
+        compare(errors.length, 1)
+        compare(errors[0].text, reason)
+        verify(errors[0].lineCount >= 3, errors[0].lineCount + " lines in " + errors[0].width + " px")
+        verify(!errors[0].truncated)
+        compare(overflowingTexts(), [])
+    }
 }

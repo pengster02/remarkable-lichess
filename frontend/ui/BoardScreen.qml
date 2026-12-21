@@ -2924,8 +2924,15 @@ Rectangle {
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             wrapMode: Text.Wrap
-            maximumLineCount: finishedAction.pairActions ? 2 : 2147483647
-            elide: finishedAction.pairActions ? Text.ElideRight : Text.ElideNone
+            // Docked under a frozen board, each line comes out of the board's
+            // room, so two lines stay. With no board drawn yet ("Game ended ·
+            // waiting for the final position") nothing gives way, and a
+            // longer reason shows whole: Lichess's "Lichess runs two game
+            // downloads at a time per account, and two are running. Try
+            // again shortly." needs three lines of the 660 px column.
+            readonly property bool capped: finishedAction.pairActions && !boardScreen.awaitingBoard
+            maximumLineCount: capped ? 2 : 2147483647
+            elide: capped ? Text.ElideRight : Text.ElideNone
             textFormat: Text.PlainText
         }
         // Stacking both waiting actions can leave no room for the frozen board.

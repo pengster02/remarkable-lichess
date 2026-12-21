@@ -715,6 +715,34 @@ measures the name at full and caption size against its room and expects it
 whole at full size, whole and smaller, or elided at the caption size. Full
 suites: 4,147 of 4,147 on Qt 6.4.2 and 6.12.1.
 
+Round 197 put the backend's longest messages in every slot that shows one.
+A probe swapped each message the suite's replies carry for the longest the
+backend sends (100 characters of its own, and Lichess's reasons passed
+through up to 240) and noted every text that came out cut. Of 28 slots,
+four cut. A game action's failure beside an open offer sat in the room
+Accept and Decline left it: 220 px each, though their labels are 101-106
+px at the caption size, left the status 364 px in portrait and 270-280 px
+beside the landscape board. Over ten realistic reasons, both offers and
+the six canvases, 66 of 120 statuses lost their ends ("Takeback offered ·
+Lichess is having trouble. Try again shortly."). The buttons are now 160
+px; the status gets 484 px on the 954 px canvas and 390-400 px in
+landscape, and 16 stay cut: the four longest reasons (55-63 characters)
+beside the landscape board. The offer's name stays in front of the reason,
+so Accept never reads as an answer to the notice, and that cut stays. The
+waiting-review pair's error was held to two lines even with no board drawn
+yet ("Game ended · waiting for the final position"), where nothing gives
+way for a third. Lichess's "Lichess runs two game downloads at a time per
+account, and two are running. Try again shortly." needs three lines of the
+660 px column and lost its end on every canvas; with no board it now shows
+whole, and under a frozen board it stays at two. Chat presets' caption cut
+only past realistic chat lengths, and Review's position status only for
+messages AnalysisFailed never carries, so both are unchanged. New tests in
+`tst_text_bounds.qml`, failing 48 rows on the code before this round:
+`test_aFailureBesideAnOfferShowsWhole` (ten reasons on the portrait
+canvases, the six shorter ones beside the landscape board, draw and
+takeback) and `test_aReviewErrorWithNoBoardShowsWhole` (six canvases).
+Full suites: 4,249 of 4,249 on Qt 6.4.2 and 6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

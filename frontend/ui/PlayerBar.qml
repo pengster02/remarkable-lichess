@@ -446,11 +446,12 @@ Item {
             fontSizeMode: twoLines ? Text.Fit : Text.HorizontalFit
             minimumPixelSize: theme.fontSmall
             // Three caption-size lines are 111 px and the band 108, so a
-            // notice beside an open offer's Accept and Decline ("Draw offered
-            // · The connection to Lichess failed. Try again.", 364 px wide)
-            // lost "Try again.". A status that needs three lines at the
-            // caption size draws them a few percent closer; one that fits in
-            // two keeps its size and spacing.
+            // failure beside an open offer's Accept and Decline ("Takeback
+            // offered · Lichess sent a reply this app couldn't read. Try
+            // again shortly.", 484 px wide in portrait) lost its last words.
+            // A status that needs three lines at the caption size draws them
+            // a few percent closer; one that fits in two keeps its size and
+            // spacing.
             lineHeight: twoLines && captionWrap.lineCount > 2
                 ? Math.max(0.95, Math.min(1, (height - 1.5) / (3 * captionWrap.contentHeight / captionWrap.lineCount))) : 1
             elide: Text.ElideRight

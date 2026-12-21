@@ -288,7 +288,12 @@ QtObject {
     // Accept/Decline pair, so an incoming offer never moves or shrinks the
     // board; growing it on demand would repaint every square twice per offer.
     readonly property int liveStatusBandHeight: touchTarget + spacingXs
-    readonly property int liveOfferButtonWidth: 220
+    // Accept and Decline are 101-106 px at the caption size. At 220 px each
+    // they left the status beside them 364 px in portrait and 270-280 px
+    // beside the landscape board, where a failure named after the offer
+    // ("Takeback offered · Lichess is having trouble. Try again shortly.")
+    // lost its end; at 160 px the status has 484 and 390-400 px.
+    readonly property int liveOfferButtonWidth: 160
     // Tallest promotion tile: with the band above, a four-piece picker still
     // docks under the board (its glyph stays larger than a board piece).
     readonly property int livePromotionTileMax: 144
