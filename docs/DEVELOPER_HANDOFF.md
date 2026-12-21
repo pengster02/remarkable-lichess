@@ -323,6 +323,22 @@ throughout); the backend's averaged 18.05 MB, then 18.16, 18.22, 18.26 and
 soak's allocator settling does, with 15 open files and 5 threads from start
 to end. No round stalled and nothing was logged.
 
+At rest the packaged app draws nothing (round 170, AppLoad emulator, frames
+counted while each screen sat untouched): Home, a board before the first
+move, a board whose opponent thinks before the clocks start, a finished
+game, History, Review, Settings and New game each drew 0 frames in 12–20
+s. A running 10-minute clock drew 2 frames in 20 s on the player's turn and
+1 in 17 s on the opponent's, the 10-second cadence above a minute. On a
+30-second game left to run out, the player's clock drew 0:26, 0:21 and
+0:16 five seconds apart, then each second from 0:14 to 0:01, "<1s" and 0:00
+at the flag, one frame each. Within a band the refreshes keep the clock's
+own phase (whole-second crossings counted from the last time Lichess sent),
+so the numbers shown are not round, and the main clock goes from 0:16 to
+0:14, as the band of one-second refreshes begins at the 15.0 s crossing.
+Refreshing on round numbers instead (0:25, 0:20, 0:15) would change the
+cadence cases `tst_app_message_routing` and `tst_top_corner_layout` pin, so
+it is left to the owner.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
