@@ -30,6 +30,21 @@ Rectangle {
     readonly property real trailingEdge: actionsShown
         ? actionRow.x - theme.spacingSmall : width - theme.pageSideMargin
     readonly property Text statusLabel: accountLabel.visible ? accountLabel : connectivityLabel
+    // Back gives up its label, keeping the chevron, when the title would not
+    // fit whole beside it even at the caption size: beside the "Unsaved
+    // variations · Reopen" chip on the 954 px portrait bar, "History" had 94
+    // px and needs 107. Where you are matters more than the name of where
+    // Back goes, which the chevron still marks (iOS's back button gives way
+    // the same way). Measured without the title's own layout, so no loop;
+    // the chevron's width is ReviewNavIcon's for "previous" (an id inside
+    // Back's content would defeat its deferral).
+    readonly property real labelledBackWidth: Math.max(theme.touchTarget, backButton.leftPadding +
+        theme.navIconSize * 1.4 / 2 + theme.navIconStroke + theme.spacingXs +
+        backLabelMetrics.advanceWidth + backButton.rightPadding)
+    readonly property real labelledTitleRoom:
+        statusDot.x - theme.spacingSmall - (backButton.x + labelledBackWidth + theme.spacingXs)
+    readonly property bool backChevronOnly: backButton.visible && !offline && title.length > 0 &&
+        Math.ceil(captionTitleMetrics.advanceWidth) > labelledTitleRoom
     signal backClicked()
 
     height: theme.topBarHeight
@@ -79,6 +94,7 @@ Rectangle {
             Text {
                 objectName: "topBarBackLabel"
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !topBar.backChevronOnly
                 text: backButton.text
                 textFormat: Text.PlainText
                 font.family: theme.fontFamily
@@ -86,6 +102,20 @@ Rectangle {
                 color: backButton.ink
             }
         }
+    }
+
+    TextMetrics {
+        id: backLabelMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontLabel
+        text: topBar.backLabel
+    }
+    TextMetrics {
+        id: captionTitleMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontCaption
+        font.bold: true
+        text: topBar.title
     }
 
     Text {

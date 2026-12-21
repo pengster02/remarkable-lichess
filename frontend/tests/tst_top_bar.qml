@@ -559,4 +559,71 @@ TestCase {
         mouseClick(back, back.width / 2, back.height / 2)
         verify(String(screen.source).endsWith("HomeScreen.qml"))
     }
+
+    Component {
+        id: chipBarComponent
+        TopBar {
+            id: chipBar
+            width: 954
+            backLabel: "Home"
+            account: "beezy93"
+            connectivityKnown: true
+            online: true
+            property string chipText: ""
+            actionsShown: chip.visible
+            onBackClicked: testCase.backClicks += 1
+
+            AppButton {
+                id: chip
+                objectName: "barChip"
+                compact: true
+                highlighted: true
+                topInset: theme.spacingXs / 2
+                bottomInset: theme.spacingXs / 2
+                visible: text.length > 0
+                text: chipBar.chipText
+            }
+        }
+    }
+
+    // Beside a long chip ("Unsaved variations · Reopen") a short title had
+    // 94 px of a 954 px bar, too little for "History" even at the caption
+    // size. Back then shows only its chevron, still a full touch target that
+    // goes to the same place, so the title stays whole; where the title
+    // fits beside the label, the label stays.
+    function test_backGivesUpItsLabelBeforeTheTitleIsCut_data() {
+        return [
+            {tag: "history, reopen chip", title: "History", chip: "Unsaved variations · Reopen", labelled: false},
+            {tag: "settings, retry chip", title: "Settings", chip: "Draft retry available shortly", labelled: false},
+            {tag: "review, reopen chip", title: "Review", chip: "Unsaved variations · Reopen", labelled: false},
+            {tag: "history, count chip", title: "History", chip: "Unsaved variations (3)", labelled: true},
+            {tag: "game, reopen chip", title: "Game", chip: "Unsaved variations · Reopen", labelled: true},
+            {tag: "history, no chip", title: "History", chip: "", labelled: true}
+        ]
+    }
+
+    function test_backGivesUpItsLabelBeforeTheTitleIsCut(data) {
+        backClicks = 0
+        var bar = createTemporaryObject(chipBarComponent, testCase, {title: data.title, chipText: data.chip})
+        verify(bar && waitForRendering(bar))
+        var back = findChild(bar, "topBarBackButton")
+        var label = findChild(bar, "topBarBackLabel")
+        var title = findChild(bar, "topBarTitle")
+        verify(back.visible)
+        compare(back.text, "Home")
+        compare(label.visible, data.labelled)
+        verify(title.visible)
+        compare(title.text, data.title)
+        verify(!title.truncated, data.title + " is cut short in " + title.width + " px")
+        verify(title.x >= rightOf(back))
+        verify(back.width >= theme.touchTarget && back.height >= theme.touchTarget)
+        mouseClick(back, back.width / 2, back.height / 2)
+        compare(backClicks, 1)
+
+        // Without the chip the label comes back.
+        bar.chipText = ""
+        verify(label.visible)
+        verify(!title.truncated)
+        verify(title.x >= rightOf(back))
+    }
 }

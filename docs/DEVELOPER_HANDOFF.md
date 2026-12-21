@@ -646,6 +646,26 @@ entry is the From Position description above with Back shown, now cut at
 666 px rather than 549. Full suites: 4,126 of 4,126 on Qt 6.4.2 and
 6.12.1.
 
+Round 194 took up the short titles. Tests pin the chip's labels, so the
+title side gives way: Back shows only its chevron when the title would not
+fit whole beside its label even at the caption size, the way iOS's back
+button gives way to the title. Back stays a 96 px touch target going to
+the same place, and its label returns once the chip goes. On the 954×1696
+canvas, "History", "Settings", "New game" and "Review" beside "Unsaved
+variations · Reopen" or "Draft retry available shortly" now have 185–205
+px and show whole. Beside shorter chips, and on the other canvases, Back
+keeps its label. The decision uses Back's labelled width and the title's
+width at the caption size, both measured apart from the title's own
+layout, so it sets up no binding loop. A scratch check over 170 bars (four
+widths × seven titles × six chips) found the measured width equal to
+Back's real one in every row where the label showed. Finished games gain
+from it too: with Back shown at 954×1696, 2 of the 11 descriptions are
+still cut rather than 3. The From Position and King of the Hill
+descriptions would need 27–28 px. `tst_top_bar.qml`'s
+`test_backGivesUpItsLabelBeforeTheTitleIsCut` fails its three long-chip
+rows on the previous code. Full suites: 4,132 of 4,132 on Qt 6.4.2 and
+6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
