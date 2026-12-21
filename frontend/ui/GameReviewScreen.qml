@@ -1608,11 +1608,23 @@ Rectangle {
 
                 // At the start there is no move to describe, so the panel
                 // summarizes the game instead: opening, then your accuracy.
+                // Lichess's longest names run past the line; they are cut
+                // between words, as History's cards cut them ("Accelerated
+                // London System…", not "London Sy…"). Review options show the
+                // whole name.
                 Text {
+                    id: reviewOpeningName
                     objectName: "reviewOpeningName"
                     visible: positionPanel.atStart && text.length > 0
-                    text: gameReviewScreen.game && gameReviewScreen.game.opening_name
-                        ? gameReviewScreen.game.opening_name : ""
+                    text: {
+                        var name = gameReviewScreen.game && gameReviewScreen.game.opening_name
+                            ? String(gameReviewScreen.game.opening_name) : ""
+                        // advanceWidth() is a call, so name the font to re-fit when it changes.
+                        var metricsFont = judgmentMetrics.font
+                        return chessDisplay.fitAtWordBoundary(name, function(candidate) {
+                            return judgmentMetrics.advanceWidth(candidate) <= reviewOpeningName.width
+                        })
+                    }
                     textFormat: Text.PlainText
                     font.family: theme.fontFamily
                     font.pixelSize: theme.fontSmall

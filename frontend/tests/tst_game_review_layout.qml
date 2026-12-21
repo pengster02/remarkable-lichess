@@ -717,6 +717,37 @@ TestCase {
         compare(pager.mapToItem(review, 0, 0).y, sheetTop)
     }
 
+    // Lichess's longest opening names (chess-openings, 99 characters) run
+    // past the panel's line on every canvas. The line is cut between words,
+    // as History's cards cut it, never inside one; Review options keep the
+    // whole name.
+    function test_aLongOpeningIsCutBetweenWords_data() {
+        return [
+            {tag: "Paper Pro Move", width: 954, height: 1696},
+            {tag: "Paper Pro Move turned", width: 1696, height: 954}
+        ]
+    }
+
+    function test_aLongOpeningIsCutBetweenWords(data) {
+        width = data.width
+        height = data.height
+        var name = "Queen's Pawn Game: Accelerated London System, Steinitz Countergambit, Morris Countergambit Accepted"
+        var review = openReview({game_id: "opening", opponent_name: "Owl", opening_name: name}, longGame(4))
+        var line = findChild(review, "reviewOpeningName")
+        verify(line.visible)
+        verify(line.text !== name)
+        compare(line.text.charAt(line.text.length - 1), "\u2026")
+        var kept = line.text.slice(0, -1)
+        compare(name.indexOf(kept), 0)
+        verify(/[ ,]/.test(name.charAt(kept.length)), "cut at a word's end: " + line.text)
+        verify(!line.truncated, "fits without Qt's own elide: " + line.text)
+        compare(line.lineCount, 1)
+        review.showReviewOptions = true
+        var details = findChild(review, "reviewMenuDetails")
+        verify(details.visible)
+        verify(details.text.indexOf(name) !== -1)
+    }
+
     // A landscape surface (the reMarkable UI turns with a Type Folio) puts
     // the board at the left and the header, navigation, position panel and
     // score sheet in a panel beside it; the sheet still pages whole lines.

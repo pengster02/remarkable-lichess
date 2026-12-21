@@ -117,27 +117,9 @@ QtObject {
         return true
     }
 
-    // The longest start of `text` that `fits`, cut between words and closed
-    // with an ellipsis. A cut inside a word reads as a different opening
-    // ("Orth…"), so the dangling separator goes too ("Defense,…" -> "Defense…").
-    // Returns the text unchanged when it fits or no word boundary does.
+    // Cut between words, as Review's opening line is (ChessDisplay).
     function fitAtWordBoundary(text, fits) {
-        if (!text || fits(text)) return text
-        var words = String(text).split(" ")
-        var cut = function(count) {
-            return words.slice(0, count).join(" ").replace(/[\s,;:·–—-]+$/, "")
-        }
-        // Prefixes only grow, so the fitting ones form a run from the start.
-        var low = 0
-        var high = words.length - 1
-        while (low < high) {
-            var middle = Math.ceil((low + high) / 2)
-            var candidate = cut(middle)
-            if (candidate && fits(candidate + "…")) low = middle
-            else high = middle - 1
-        }
-        var best = cut(low)
-        return best ? best + "…" : text
+        return chessDisplay.fitAtWordBoundary(text, fits)
     }
 
     function startOfDay(date) {

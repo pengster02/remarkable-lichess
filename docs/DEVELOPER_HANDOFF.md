@@ -435,6 +435,16 @@ thousands of screens in one loop needs `wait(0)` between them: the old
 screens are deleted on the event loop, and without it this run ran out of
 memory, where with it it stayed near 250 MB.
 
+Lichess's longest opening names (round 180, the 3,177 names of
+lichess-org/chess-openings, up to 99 characters such as "Queen's Pawn Game:
+Accelerated London System, Steinitz Countergambit, Morris Countergambit
+Accepted") fit History's cards on the six canvases: two lines at most, cut
+between words where they run over, never past the edge. Review's start
+panel, though, let Qt elide them inside a word ("…London Sy…") on every
+canvas. It now cuts them between words as History does (the shared
+`ChessDisplay.fitAtWordBoundary`), and Review options still show the whole
+name; `tst_game_review_layout.qml` checks this on the Move's two canvases.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
