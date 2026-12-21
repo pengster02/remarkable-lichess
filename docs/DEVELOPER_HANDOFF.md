@@ -373,6 +373,17 @@ and Abort gone. The takeback, once Opp accepted, put the board back at the
 starting position with no moves, "Your move", Abort offered again and
 Takeback not, and the game went on from there to a resignation.
 
+Explore in Review from that position (round 176, the 81-ply game above,
+from its first position): three moves made on the board read "17. … Nf6"
+and "18. Ng5 d5" in the line, and the position after them was
+python-chess's (`r1bqkb1r/ppp2ppp/2n2n2/3pp1N1/2B1P3/8/PPPP1PPP/RNBQK2R w
+KQkq - 0 19`). The opening explorer was asked
+with the game's starting position and the moves played from it
+(`fen=…+b+KQkq+-+3+17&play=g8f6,f3g5,d7d5`), as lila's explorer takes them,
+and the cloud with the position reached; its best line read "best 19.
+Bxd5". The stand-in lists no games that deep, so the explorer's table was
+empty.
+
 At round 163's head the full suite passed (3566) on Qt 6.4.2 and 6.12.1
 (round 173). A second, independent review of round 163's change (round 175)
 found no bugs: the fresh read's turns follow the account list's rule, the
