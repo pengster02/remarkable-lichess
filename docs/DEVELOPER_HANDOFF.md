@@ -64,6 +64,13 @@ Runtime flow:
 
 Add or rename messages in `protocol.rs` first, then update both routing sides.
 
+The two halves live and die together, so the frontend needs no "backend
+gone" state. When the backend's socket closes (a crash, or it exits), AppLoad
+ends its read loop and force-closes the app's frontend (rm-appload
+`src/management.cpp`: `terminate`, then `closeUIInstance(id, true)`), and
+the backend exits when its frontend closes, so opening the app again starts
+both afresh.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -2793,6 +2800,21 @@ Minimum emulator smoke test:
   `Qt.locale()`, `toLocaleDateString()` or `toLocaleString()` without one.
   `Qt.locale("C")` drops the group separators. Running the suite with
   `LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8` checks this.
+- Dates are the tablet's own calendar days in its time zone. History's ages
+  ("Yesterday", "3 days ago") count local midnights between the game and now,
+  rounded, so a day of 23 or 25 hours across a clock change still counts as
+  one. Keep both ends in local time (`new Date(y, m, d)`), never UTC fields,
+  and write tests in local times too, so they hold in any zone. Round 154
+  compared `HistoryFormat.dateLabel` with a Python `zoneinfo` reference on
+  19,160 random pairs of times around every clock change of 2025–2027 and
+  through 2026, in 12 zones on Qt 6.4.2 and in three of them again on 6.8.3
+  and 6.12.1, and Review's full date ("Sunday, 3 May 2026") in four zones:
+  no difference. The zones included ones whose midnight does not exist on
+  change day (Santiago, Havana, Gaza), Lord Howe's half-hour change,
+  Kiritimati at UTC+14 and St John's at UTC−3:30. The five test files that
+  build dates pass in six zones, and the full suite passes (3510) with
+  `TZ=Pacific/Kiritimati`, where the local date differs from UTC's for 14
+  hours of each day. Running it with that zone checks this.
 - Overlays use `AppDialog`, promotion uses `PromotionDialog`, and live/review
   notation uses `MoveListRow`. Extend these components instead of creating
   screen-local popup or button styles.
