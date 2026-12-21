@@ -265,7 +265,7 @@ costs what it did). `tst_home_last_games.qml` (5 tests) covers both turns, both 
 of finish and the look, and fails on the code before; all 12 mutations of
 the change fail it or `tst_app_message_routing`, including one that lets
 every turn seen outrank a read. Round 162 also passed the monkey on Qt
-6.4.2 (seeds 1 to 8, about 2,950 steps each).
+6.4.2 (seeds 1 to 8, about 2,950 steps each), and round 163 on 6.12.1.
 
 ## Run locally
 
