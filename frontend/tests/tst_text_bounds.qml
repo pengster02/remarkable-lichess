@@ -1,0 +1,276 @@
+import QtQuick 2.5
+import QtTest 1.2
+
+// No shown text runs past its own width or off the screen. A text that
+// does paints over its card's border, or loses its end at the screen's edge
+// (round 182: the Game actions menu printed "Rated Classical • From
+// Position • 180 min + 180 sec/move" on one line, 28 px wider than the
+// card). Texts that elide or wrap fit by construction; this finds the ones
+// that do neither. Every screen is filled with the longest values the
+// backend sends: 20-character names of the widest letters, a title and a
+// provisional 2999, the longest game description and Lichess's longest
+// opening name. It runs on each of the six canvases and again after the
+// tablet turns, as the touch-bounds test does.
+TestCase {
+    id: testCase
+    name: "TextBounds"
+    when: windowShown
+    visible: true
+    // Room for the largest canvas; the app fills `host`, which turns.
+    width: 2160
+    height: 2160
+
+    Item { id: host; width: 954; height: 1696 }
+
+    readonly property string start: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    readonly property string afterE4: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    readonly property string afterE5: "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+
+    property var app
+    property var endpoint
+    property var screen
+
+    function init() {
+        host.width = 954
+        host.height = 1696
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        app = createTemporaryObject(component, host)
+        verify(app)
+        endpoint = findChild(app, "testAppLoadEndpoint")
+        screen = findChild(app, "screenLoader")
+    }
+
+    function signIn() {
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+    }
+
+    property var textsChecked: []
+    // Shown Text items whose laid-out text runs more than a pixel past their
+    // own width, or past the app's edges. Each one measured is kept in
+    // textsChecked.
+    function overflowingTexts() {
+        var found = []
+        var checked = []
+        function walk(item) {
+            if (!item || !item.visible || item.opacity === 0) return
+            if (item.text !== undefined && item.lineCount !== undefined && item.elide !== undefined &&
+                    item.contentWidth !== undefined && String(item.text).length > 0 && item.width > 0) {
+                checked.push(item)
+                var left = item.mapToItem(app, 0, 0).x
+                var content = item.contentWidth
+                var textLeft = left
+                if (item.horizontalAlignment === Text.AlignRight) textLeft = left + item.width - content
+                else if (item.horizontalAlignment === Text.AlignHCenter) textLeft = left + (item.width - content) / 2
+                var problem = ""
+                if (content > item.width + 1) problem += " over own width " + Math.round(content) + ">" + Math.round(item.width)
+                if (textLeft < -1 || textLeft + content > app.width + 1) problem += " past app " + Math.round(textLeft) + ".." + Math.round(textLeft + content)
+                if (problem) found.push(name(item) + " '" + String(item.text).slice(0, 60) + "'" + problem)
+            }
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i])
+        }
+        walk(app)
+        textsChecked = checked
+        return found
+    }
+
+    function name(item) {
+        var path = []
+        for (var a = item; a && a !== app && path.length < 4; a = a.parent)
+            path.push(a.objectName || String(a).split("(")[0].replace(/_QML(TYPE)?_[0-9]+/g, ""))
+        return path.join(" < ")
+    }
+
+    // Lets the positioners and anchors lay out what changed.
+    function settle() {
+        for (var round = 0; round < 5; round++) wait(20)
+    }
+
+    function board(extra) {
+        app.openGame("bounds")
+        var state = {
+            type: "BoardState", game_id: "bounds", fen: afterE5, turn: "white", your_color: "white",
+            white_time_ms: 300000, black_time_ms: 300000, initial_clock_ms: 300000,
+            legal_moves: [{from: "g1", to: "f3", promotion: null}, {from: "b1", to: "c3", promotion: null}],
+            position_history: [start, afterE4, afterE5], move_history: ["e4", "e5"],
+            last_move: ["e7", "e5"], rated: true, game_details: "Classical • From Position • 180 min + 180 sec/move",
+            game_description: "Rated Classical • From Position • 180 min + 180 sec/move",
+            your_player: {id: "player", name: "WWWWWWWWWWWWWWWWWWWW", rating: 2999, provisional: true},
+            opponent_player: {id: "rival", name: "MMMMMMMMMMMMMMMMMMMM", title: "GM", rating: 2999, provisional: true}
+        }
+        for (var key in extra || {}) state[key] = extra[key]
+        endpoint.reply(state)
+        return screen.item
+    }
+
+    function historyGames() {
+        return [{game_id: "game0001", opponent_name: "MMMMMMMMMMMMMMMMMMMM", opponent_rating: 2999, result: "win",
+                 speed: "classical", rated: true, variant: "fromPosition", clock_initial_seconds: 10350, clock_increment_seconds: 180,
+                 opening_name: "Queen's Pawn Game: Accelerated London System, Steinitz Countergambit, Morris Countergambit Accepted",
+                 termination: "outoftime", created_at_ms: 1766000000000, your_color: "white"},
+                {game_id: "game0002", opponent_name: "Stockfish level 3", result: "loss", speed: "blitz"},
+                {game_id: "var00001", opponent_name: "VariantPlayer", variant: "crazyhouse",
+                 review_supported: false}]
+    }
+
+    function signInCode() {
+        endpoint.reply({type: "AuthenticationRequired"})
+        endpoint.reply({type: "LoginChallenge", authorize_url: "https://lichess.org/oauth?response_type=code",
+                        qr_size: 73, qr_rows: qrRows(73), expires_in_secs: 300, request_id: screen.item.signInRequestId})
+        return screen.item
+    }
+
+    function home() {
+        signIn()
+        endpoint.reply({type: "HomeState", request_id: screen.item.homeRequestId, ongoing_games: [
+            {game_id: "mine", opponent_name: "MMMMMMMMMMMMMMMMMMMM", opponent_rating: 2999, opponent_title: "GM", is_my_turn: true,
+             correspondence_seconds_left: 90061},
+            {game_id: "theirs", opponent_name: "Stockfish level 3", is_my_turn: false}]})
+        return screen.item
+    }
+
+    function review() {
+        signIn()
+        app.navigateTo("GameHistoryScreen.qml")
+        endpoint.reply({type: "GameHistory", request_id: screen.item.pendingHistoryRequest, games: historyGames()})
+        screen.item.selectGameForReview(historyGames()[0])
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        var moves = [], fens = [start], clocks = []
+        for (var i = 0; i < 40; i++) {
+            moves.push(["Nf3", "Nf6", "Ng1", "Ng8"][i % 4])
+            fens.push(start)
+            clocks.push(600000 - i * 1000)
+        }
+        endpoint.reply({type: "GameMoves", request_id: request.request_id, moves: moves, fens: fens, clock_ms: clocks})
+        return screen.item
+    }
+
+    function newGame(mode) {
+        signIn()
+        app.navigateTo("SeekScreen.qml")
+        if (mode) screen.item.mode = mode
+        return screen.item
+    }
+
+    readonly property var correspondence: ({
+        initial_clock_ms: null, correspondence_time_ms: 172800000,
+        white_time_ms: 259200000, black_time_ms: 259200000, game_description: "Casual Correspondence"
+    })
+
+    readonly property var screens: ({
+        "sign-in code": function() { signInCode() },
+        "sign-in link": function() { signInCode().linkRequested = true },
+        "sign-in token entry": function() { endpoint.reply({type: "AuthenticationRequired"})
+            screen.item.manualEntry = true },
+        "Home": function() { home() },
+        "Home, invitations": function() { home()
+            endpoint.reply({type: "PendingChallenges", challenges: [
+                {id: "c1", challenger: "EndgameStudy", challenger_rating: 1950, time_control: "correspondence",
+                 days_per_turn: 3, variant: "standard", rated: true, board_supported: true},
+                {id: "c2", challenger: "AnExceptionallyLongUsername", challenger_title: "IM", time_control: "clock",
+                 limit_seconds: 600, increment_seconds: 5, variant: "chess960", rated: false, board_supported: true}]}) },
+        "Home, sent challenges": function() { home()
+            endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: [
+                {id: "s1", opponent: "AnExceptionallyLongUsername", opponent_title: "GM", opponent_rating: 2650,
+                 your_color: "random", time_control: "correspondence", days_per_turn: 14, variant: "fromPosition",
+                 initial_placement: "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR", rated: false}]}) },
+        "History": function() { signIn(); app.navigateTo("GameHistoryScreen.qml")
+            endpoint.reply({type: "GameHistory", request_id: screen.item.pendingHistoryRequest, games: historyGames()}) },
+        "New game": function() { newGame() },
+        "New game, custom clock": function() { newGame().customClock = true },
+        "New game, challenge": function() { newGame("challenge") },
+        "New game, computer": function() { newGame("computer") },
+        "New game, open link": function() { newGame("open") },
+        "Settings": function() { signIn(); app.navigateTo("SettingsScreen.qml") },
+        "live board": function() { signIn(); board() },
+        "live board, Actions": function() { signIn(); board().showGameActions = true },
+        "live board, Moves": function() { signIn(); board().showMoves = true },
+        "live board, result": function() { signIn(); board()
+            endpoint.finishGame("bounds", "white", "Resignation") },
+        "live board, offers": function() { signIn()
+            board({draw_offered_by_opponent: true, takeback_offered_by_opponent: true}) },
+        "live board, Explore": function() { signIn(); board(correspondence).startExploring() },
+        "Review": function() { review() },
+        "Review, menu": function() { review().showReviewOptions = true },
+        "Review, Explore": function() { review().beginExploration() },
+        "Review, opening explorer": function() { review().showOpeningExplorer = true },
+        "Review, PGN export": function() { review(); app.openPgnExport("game0001") }
+    })
+
+    // The screen each opener reaches, and a text of what it opened (the
+    // long value where there is one) that must be among those measured: so
+    // the test never passes on a screen that showed nothing.
+    readonly property var opened: ({
+        "sign-in code": ["LoginScreen.qml", "loginStepDetail"],
+        "sign-in link": ["LoginScreen.qml", "authorizeUrlText"],
+        "sign-in token entry": ["LoginScreen.qml", "tokenLinkText"],
+        "Home": ["HomeScreen.qml", "homeGameOpponent"],
+        "Home, invitations": ["HomeScreen.qml", "homeChallengeDetails"],
+        "Home, sent challenges": ["HomeScreen.qml", "homeChallengeDetails"],
+        "History": ["GameHistoryScreen.qml", "historyGameDetails"],
+        "New game": ["SeekScreen.qml", "seekRatingRangeNote"],
+        "New game, custom clock": ["SeekScreen.qml", "customClockEditor"],
+        "New game, challenge": ["SeekScreen.qml", "usernameField"],
+        "New game, computer": ["SeekScreen.qml", "computerLevelControl"],
+        "New game, open link": ["SeekScreen.qml", "openChallengeButton"],
+        "Settings": ["SettingsScreen.qml", "settingsToggleDescription"],
+        "live board": ["BoardScreen.qml", "playerNameText"],
+        "live board, Actions": ["BoardScreen.qml", "gameActionsDescription"],
+        "live board, Moves": ["BoardScreen.qml", "historyCloseButton"],
+        "live board, result": ["BoardScreen.qml", "gameOverSummary"],
+        "live board, offers": ["BoardScreen.qml", "offerAcceptButton"],
+        "live board, Explore": ["BoardScreen.qml", "boardBackToGameButton"],
+        "Review": ["GameReviewScreen.qml", "reviewOpeningName"],
+        "Review, menu": ["GameReviewScreen.qml", "reviewMenuDetails"],
+        "Review, Explore": ["GameReviewScreen.qml", "reviewExploreOrigin"],
+        "Review, opening explorer": ["GameReviewScreen.qml", "openingExplorerDialog"],
+        "Review, PGN export": ["GameReviewScreen.qml", "pgnExportDetail"]
+    })
+
+    // Whether a measured text is the item named `part` or inside it.
+    function checked(part) {
+        return textsChecked.some(function(text) {
+            for (var a = text; a && a !== app; a = a.parent) if (a.objectName === part) return true
+            return false
+        })
+    }
+
+    function checkedNames() {
+        return textsChecked.map(function(text) { return text.objectName || name(text) }).join(", ")
+    }
+
+    function qrRows(size) {
+        var rows = []
+        for (var y = 0; y < size; ++y) {
+            var row = ""
+            for (var x = 0; x < size; ++x) row += ((x * 7 + y * 3) % 5 < 2) ? "1" : "0"
+            rows.push(row)
+        }
+        return rows
+    }
+
+    function test_noTextOverflows_data() {
+        var canvases = [[954, 1696], [1404, 1872], [1620, 2160], [1696, 954], [1872, 1404], [2160, 1620]]
+        var rows = []
+        for (var screenName in screens) for (var c of canvases)
+            rows.push({tag: screenName + " on " + c[0] + "x" + c[1], screen: screenName, w: c[0], h: c[1]})
+        return rows
+    }
+
+    function test_noTextOverflows(data) {
+        host.width = data.w
+        host.height = data.h
+        screens[data.screen]()
+        settle()
+        var expected = opened[data.screen]
+        verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
+        compare(overflowingTexts(), [], "as opened")
+        verify(checked(expected[1]), expected[1] + " not among " + checkedNames())
+        // The tablet turns with the screen open.
+        host.width = data.h
+        host.height = data.w
+        settle()
+        compare(overflowingTexts(), [], "after turning")
+        verify(checked(expected[1]), expected[1] + " not among the texts measured after turning")
+    }
+}

@@ -392,6 +392,37 @@ QtObject {
         return result
     }
 
+    // The width to give each line of `text` so that word wrap breaks it only
+    // between its `separator`-joined parts, the mark ending the line: "Rated
+    // Classical • From Position •" / "180 min + 180 sec/move", not a clock
+    // split as "180 min + 180" / "sec/move". Each width falls between the
+    // line and the line plus the next word, so the font's rounding cannot
+    // move the break. A part wider than `width` wraps between its words from
+    // there on. The last line needs no width. `measure(string)` gives a single
+    // line's advance.
+    function partLineWidths(text, separator, width, measure) {
+        var parts = String(text).split(separator)
+        var mark = separator.replace(/\s+$/, "")
+        var gap = separator.slice(mark.length)
+        var widths = []
+        var line = ""
+        for (var index = 0; index < parts.length; index++) {
+            var piece = parts[index] + (index < parts.length - 1 ? mark : "")
+            var next = line ? line + gap + piece : piece
+            if (measure(next) <= width) {
+                line = next
+                continue
+            }
+            if (line) {
+                var nextWord = parts[index].split(" ")[0]
+                widths.push((measure(line) + measure(line + gap + nextWord)) / 2)
+            }
+            if (measure(piece) > width) return widths
+            line = piece
+        }
+        return widths
+    }
+
     // The longest start of `text` that `fits`, cut between words and closed
     // with an ellipsis. A cut inside a word reads as a different opening
     // ("Orth…"), so the dangling separator goes too ("Defense,…" -> "Defense…").

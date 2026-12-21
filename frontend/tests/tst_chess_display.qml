@@ -544,4 +544,21 @@ TestCase {
         compare(display.opponentLabel({your_color: "black"}), "vs Opponent")
         compare(display.opponentLabel({your_color: "white", opponent_name: "Fox"}), "vs Fox")
     }
+
+    // Widths that make word wrap break only between " • " parts. With one
+    // unit a character, each width falls between the line and the line plus
+    // the next part's first word; a part wider than the line ends the list,
+    // so word wrap takes it from there.
+    function test_partLineWidthsBreakOnlyBetweenParts() {
+        var text = "Rated Classical • From Position • 180 min + 180 sec/move"
+        var count = function(candidate) { return candidate.length }
+        compare(display.partLineWidths(text, " • ", 100, count), [])
+        compare(display.partLineWidths("Blitz", " • ", 3, count), [])
+        // "Rated Classical • From Position •" (33) / "180 min + 180 sec/move".
+        compare(display.partLineWidths(text, " • ", 40, count), [(33 + 37) / 2])
+        // "Rated Classical •" (17) / "From Position •" (15), then the clock,
+        // wider than 20, wraps between its own words.
+        compare(display.partLineWidths(text, " • ", 20, count), [(17 + 22) / 2, (15 + 19) / 2])
+        compare(display.partLineWidths("", " • ", 20, count), [])
+    }
 }

@@ -450,6 +450,26 @@ every move was reached in one to four pages on each canvas (round 181).
 Four monkey seeds of about 2,950 steps each passed on Qt 6.12.1 after the
 change.
 
+The board's Game actions menu repeats the top bar's description in full,
+and on one line: the longest the backend writes, "Rated Classical • From
+Position • 180 min + 180 sec/move", was 28 px wider than the card on every
+canvas, and printed over its border (round 182). It now wraps, and only
+between the parts ("Rated Classical • From Position •" / "180 min + 180
+sec/move"): `ChessDisplay.partLineWidths` gives each line the width of the
+whole parts that fit, which `onLineLaidOut` applies, so the text itself
+stays the top bar's. A part wider than the card wraps between its words.
+`tst_live_layout.qml` checks the breaks on four canvases and after a turn,
+and `tst_chess_display.qml` the widths. The new `tst_text_bounds.qml` then
+fills every screen with the longest values (20-character names of the
+widest letters, a titled provisional 2999, this description, the longest
+opening name) and checks, on the six canvases and after turning, that no
+shown text runs past its own width or the screen: it found only this menu.
+A scratch copy of the monkey that gave half its replies these longest
+values and ran the same check after every step found the menu on the old
+code in two seeds of 3,000 steps, and nothing on the new. Full suites:
+3,570 of 3,570 at f74e212 on Qt 6.5.3, 6.8.3 and 6.9.3; 3,722 of 3,722 with
+this change on 6.4.2 and 6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

@@ -515,6 +515,68 @@ TestCase {
         checkPair("clearDrawingsButton", "refreshScreenButton")
     }
 
+    // The menu repeats the top bar's description in full, and the longest
+    // the backend writes is wider than the card: it wraps, and only between
+    // its parts ("Rated Classical • From Position •" / "180 min + 180
+    // sec/move"), not inside the clock. Its text stays the top bar's.
+    function test_theMenuDescriptionWrapsBetweenItsParts_data() {
+        return [
+            {tag: "long, portrait", width: 954, height: 1696, details: "Classical • From Position • 180 min + 180 sec/move", lines: 2},
+            {tag: "long, 1404 portrait", width: 1404, height: 1872, details: "Classical • Chess960 • 172.5 min + 180 sec/move", lines: 2},
+            {tag: "long, landscape", width: 1696, height: 954, details: "Rapid • King of the Hill • 172.5 min + 180 sec/move", lines: 2},
+            {tag: "short, portrait", width: 954, height: 1696, details: "Correspondence • Chess960 • 14 days/move", lines: 1},
+            {tag: "short, narrow", width: 620, height: 1100, details: "Correspondence • Chess960 • 14 days/move", lines: 2}
+        ]
+    }
+
+    function test_theMenuDescriptionWrapsBetweenItsParts(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        try {
+            var description = "Rated " + data.details
+            open({game_details: data.details, game_description: description, rated: true})
+            board.showGameActions = true
+            verify(waitForRendering(findChild(board, "gameActionsLoader").item))
+            var menu = findChild(board, "gameActionsDescription")
+            compare(menu.text, description)
+            compare(menu.text, findChild(app, "topBarTitle").text)
+            descriptionMetrics.font = menu.font
+            function check() {
+                // Whole parts packed by width, the mark ending each line.
+                var parts = description.split(" • ")
+                var lines = []
+                var line = ""
+                for (var i = 0; i < parts.length; ++i) {
+                    var piece = parts[i] + (i < parts.length - 1 ? " •" : "")
+                    var next = line ? line + " " + piece : piece
+                    if (descriptionMetrics.advanceWidth(next) <= menu.width) line = next
+                    else { lines.push(line); line = piece }
+                }
+                lines.push(line)
+                var widest = 0
+                for (var j = 0; j < lines.length; ++j) widest = Math.max(widest, descriptionMetrics.advanceWidth(lines[j]))
+                verify(menu.contentWidth <= menu.width + 0.5, menu.contentWidth + " > " + menu.width)
+                compare(menu.lineCount, lines.length, JSON.stringify(lines))
+                // A break inside a part leaves a line wider than any of these.
+                fuzzyCompare(menu.contentWidth, widest, 2)
+                verify(!menu.truncated)
+                return lines.length
+            }
+            compare(check(), data.lines)
+
+            // Turned with the menu open, it re-fits at the new width.
+            testCase.width = data.height
+            testCase.height = data.width
+            verify(waitForRendering(findChild(board, "gameActionsLoader").item))
+            check()
+        } finally {
+            testCase.width = 954
+            testCase.height = 1696
+        }
+    }
+
+    FontMetrics { id: descriptionMetrics }
+
     // Actions copy is sentence case and verb first; drawing on the board is a
     // mode named by what you do; Resign sits apart from the benign tools.
     function test_actionsSpeakInVerbsAndSetResignApart() {

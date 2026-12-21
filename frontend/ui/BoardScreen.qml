@@ -3020,14 +3020,30 @@ Rectangle {
                 resignAction.reset()
             }
 
+        // The longest ("Rated Classical • From Position • 180 min + 180
+        // sec/move") is wider than the card, so it wraps, and only between
+        // its parts: each line is narrowed to the whole parts that fit.
         Text {
+            id: gameActionsDescription
             objectName: "gameActionsDescription"
             width: parent.width
             text: boardScreen.gameDescription
             visible: text.length > 0
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
+
+            property var partLineWidths: []
+            FontMetrics { id: gameActionsDescriptionMetrics; font: gameActionsDescription.font }
+            onLineLaidOut: (line) => {
+                if (line.number === 0)
+                    partLineWidths = chessDisplay.partLineWidths(text, " • ", width, function(candidate) {
+                        return gameActionsDescriptionMetrics.advanceWidth(candidate)
+                    })
+                if (line.number < partLineWidths.length) line.width = partLineWidths[line.number]
+            }
         }
         Text {
             objectName: "gameActionCooldownNotice"
