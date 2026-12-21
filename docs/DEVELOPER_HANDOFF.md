@@ -2015,12 +2015,15 @@ drawn just after a screen turn, and it did not happen again: replays on
 this guard and on round 150's passed 1,782 and 1,801 steps. Seed 9709
 (GPU loop, 6.4.2) stopped at step 66 on a tap "not delivered" to the
 screen refresh's own MouseArea, the one that blocks taps during the
-flash, made 8 ms after the monkey's last tap at the same point: Qt makes
+flash, made 8 ms after the monkey's last tap at the same point: Qt 6.4 makes
 that press a double click, which a bare MouseArea leaves, so it never
-clicks, and the flash then ended. (The monkey's "went through to what was
-under it" is fixed wording, not something it checks.) The seed stops the
-same way on round 150's guard and passes all its steps with slightly
-different timing. A scratch probe put a MouseArea, a TapHandler and a
+clicks (the loss Round 144 found; 6.5.3, 6.7.3, 6.8.3 and 6.12.1 click
+it), and the flash ended before the monkey's retry 50 ms later. (The
+monkey's "went through to what was under it" is fixed wording, not
+something it checks.) The seed stops the same way on round 150's guard
+and passes all its steps with slightly different timing; the monkey's
+copy now notes such a loss on Qt 6.4, rather than stopping, when the
+target leaves before the retry. A scratch probe put a MouseArea, a TapHandler and a
 DragHandler under the flash and tapped during it (8, 24 and 100 ms apart,
 by touch and by mouse). No MouseArea beneath saw a press on any version
 from 6.4.2 to 6.12.1. A TapHandler beneath saw some taps on 6.5.3 only (in
@@ -2031,6 +2034,21 @@ its page and refresh swipes judge a press by the topmost item that takes
 it, here the flash's MouseArea. So nothing turns a page under the flash,
 and a diagonal swipe begun during the flash and lifted after it asks for
 another refresh.
+
+Round 152 ran 22 more seeds on the final guard (9710–9731, on the same
+four loops: 17,582 touch taps; all 715 quick re-taps on a changed control
+swallowed, none of 620 slow ones, and all 1,255 far swallows before the
+frame, none inside the 30 ms allowance), and all passed. A tap that did
+not click, which the monkey retries, came 53 times, all on 6.4.2 and none
+on 6.8.3, 6.9.3 or 6.12.1, and every retry clicked. Many were far from the
+monkey's last tap: Qt 6.4 judges a touch press a double click against the
+last press a MouseArea took (within 400 ms and 10 px), not against the
+last tap. So the monkey's copy now keeps its recent presses that nothing
+swallowed and logs, for each miss, whether one of them explains it: all
+23 misses in the last six seeds were so explained. On Qt 6.4 it now notes,
+rather than stops on, such a miss whose target leaves before the retry,
+seed 9709's case; a replay of 9709 passed all 1,798 steps, its retry
+clicking this time.
 
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
@@ -4185,9 +4203,10 @@ Settings on Home: Settings opens and nothing on it takes the second tap
 (Sign out stays shut). Tap History and, before it has drawn, tap where a
 card will be: no game opens. A second tap after the screen has drawn
 works as usual. Tap Sign out, then quickly tap just above it and on it
-again: it stays armed, and nobody is signed out. If the tap on History's card does open a game, the tablet
-reports no frames, and the guard keeps only the plain double-tap time and
-radius (the Settings double tap is still caught then). Since round 149 the
+again: it stays armed, and nobody is signed out. If the tap on History's
+card does open a game, the tablet reports no frames, and the guard keeps
+only the plain double-tap time and radius (the Settings double tap is
+still caught then). Since round 149 the
 guard matches each frame to its sync, so a loop that draws on a render
 thread of its own is covered as one on the GUI thread is, provided it
 sends afterAnimating; one that reports no syncs has every frame count, as
