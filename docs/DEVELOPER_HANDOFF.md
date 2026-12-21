@@ -352,6 +352,18 @@ Review options and leaving the move's line on the shown page of the score
 sheet. Every judgment line ("Blunder. Best: 7… fxg6") matched the best move
 python-chess names for that position, with the right move number.
 
+The same check on a game from a position with Black to move (round 172,
+"r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 17", 81
+plies, the player White) passed as well. The repository's stand-in takes
+only positions with White to move, which its tests pin, so this run used a
+scratch copy that lets Opp move first from such a position. The score
+sheet began "17. … Qf6?!" and ended on line 57, 41 lines in all; every
+judged move's side matched python-chess's; Review options' counts (0, 3
+and 33, the inaccuracy row disabled) matched the History summary; and 58
+jumps, the player's and the opponent's, each went to lila's next move of
+that kind by that side, with judgment lines numbered from move 17 ("Blunder.
+Best: 18… Qxg5").
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
