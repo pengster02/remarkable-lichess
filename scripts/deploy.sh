@@ -88,4 +88,4 @@ else
   exit "$status"
 fi
 
-echo "Deployed to ${TABLET_HOST}:${APP_DIR} — relaunch AppLoad on the tablet to pick it up."
+echo "Deployed to ${TABLET_HOST}:${APP_DIR}. Close the app, then tap reload in AppLoad's app list (or restart xochitl) before opening it: a reopen alone pairs the new backend with screens xochitl compiled from the old version."

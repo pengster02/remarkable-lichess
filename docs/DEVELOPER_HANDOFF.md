@@ -71,6 +71,57 @@ ends its read loop and force-closes the app's frontend (rm-appload
 the backend exits when its frontend closes, so opening the app again starts
 both afresh.
 
+Screens compile when first opened. AppLoad loads `resources.rcc` into
+xochitl's own QML engine under `qrc:/<prefix>/ui/`, where the prefix is ten
+letters from `rand()` (rm-appload `src/library.cpp`, `randString`). When
+xochitl starts, AppLoad lists its apps before it seeds `rand()` from the
+clock (`loadApplications`, then `qtfb::management::start`, in both
+`xovi/template/src/main.cpp` and the emulator's `src/main.cpp`). So that
+prefix repeats from boot to boot while the installed apps stay the same:
+all 40 recent emulator runs here used `ILCPSKLRYV`, the first ten letters
+unseeded glibc `rand()` gives. A reload of AppLoad's list draws a new,
+clock-seeded one. Qt names its disk cache files after the path and checks
+each file's time stamp, which the rcc keeps. So if xochitl's cache is on, a
+boot reuses what the last one compiled. But after an install, an update or
+a list reload, the first open of each screen compiles its QML from source,
+and each reload leaves behind a set of files that nothing reads again (77
+files, 2 MB, once every screen is open). With no cache, every boot
+compiles. Within a session the engine keeps what it compiled; a screen
+opened again takes no compile.
+
+Round 156 measured this with a scratch host that registers the rcc as
+AppLoad does, on a 2.3 GHz Xeon core. Compiling took: `main.qml` 65–85 ms,
+BoardScreen 160–240, GameReviewScreen 75–100, SeekScreen 42–57, HomeScreen
+28–37, the rest under 25. Creating a compiled screen took: Settings 25 ms
+(90 the first time, decoding piece images), Review about 30, the board
+about 18, Home 8. The tablet's ARM cores are several times slower. So
+`main.qml` compiles the board, New game and Review on Qt's loader thread
+1.5 s after Home first loads (`warmScreenFiles`), one at a time, board
+first. Opened 3 s after Home, they took 31, 17 and 44 ms instead of 180, 55
+and 121 (Qt 6.12.1, with no disk cache, as a new prefix leaves it). The
+cost: Qt runs a screen's own synchronous load on the same thread, so a
+screen opened during a compile waits for it to finish. Review opened 20 ms
+into the board's compile took 242 ms instead of 113. Compiling one screen at
+a time means the board never waits behind another. The held compiled
+types add 5–6 MB resident until the screens are first opened (66.7 to 72.4
+MB on 6.4.2, 65.1 to 70.1 on 6.12.1), and nothing after: opening the three
+screens takes 26–28 MB with or without the warm-up (92.8 MB either way on
+6.4.2, 92.5 against 92.6 on 6.12.1). In the AppLoad emulator,
+with no tap, Qt's cache log showed Home loading at 1.88 s and the board,
+New game and Review compiling from 3.56, 3.92 and 3.97 s, in turn.
+`tst_screen_warm_up.qml` checks the order, one at a time, nothing before
+sign-in, once per app, and that the opened screen is the warmed type; nine
+mutations of the warm-up each failed it. The full suite then found an app
+closed mid-compile (a test's teardown; on the tablet, AppLoad closing the
+app when its backend stops, while xochitl's engine lives on): the compile
+finished afterwards and its callback reached for the closed app ("Cannot
+call method 'warmNextScreen' of null"). The components are now the app's
+children, so they go with it, and the suite closes an app mid-compile and
+checks that nothing is logged and New game is not compiled. Qt 6.4 (the emulator
+image) also never reuses its disk cache for a file with an inline
+`component` (BoardScreen, HomeScreen, SeekScreen, SettingsScreen: "Checksum
+mismatch"); 6.5 and later do.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -3525,6 +3576,16 @@ If the connection drops during installation, inspect the staging path printed by
 the script before retrying. Recheck XOVI/AppLoad compatibility with the tablet's
 current firmware before deployment.
 
+After deploying, close the app and tap reload in AppLoad's app list (AppLoad
+refuses while the app is open), or restart xochitl, before opening it
+again. A reopen alone starts the new backend, but AppLoad registers the new
+rcc under the app's old prefix, and xochitl's engine keeps the screens it
+compiled from the old one (`main.qml` always). Round 156 reproduced this
+with a scratch host on Qt 6.4.2 and 6.12.1: after the rcc was swapped at
+the same path, a screen opened before it came back old, even after
+`trimComponentCache()`. Only `clearComponentCache()` or a new prefix loaded
+the new file.
+
 Before copying a build to the tablet, check the cross-built backend on the
 host:
 
@@ -4308,6 +4369,17 @@ Hebrew drawn on stock firmware, and a report it quotes saw emoji drawn in
 grey. So before round 155 an opponent's Russian or Greek line most likely
 drew in Noto Sans beside Inter's Latin, not as boxes; the bundle now keeps
 it in one face. `fc-list` on the tablet would settle the rest.
+
+On the same pass, time the first screens after an install. Open the app,
+wait about three seconds on Home, then open a game: the board should come
+up about as fast as on a second visit, because it was compiled while Home
+was up. Then count xochitl's cache files
+(`find /home/root/.cache -name '*.qmlc' | wc -l`) after a reboot and an app
+open, and again after a reload of AppLoad's list and an app open. No files
+at all means xochitl keeps no cache, so every boot compiles (and the
+warm-up matters most). A count that holds across the reboot means boots
+reuse it. About 77 more after the reload is the 2 MB set each reload
+leaves behind, which only AppLoad could stop.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both

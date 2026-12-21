@@ -1645,6 +1645,7 @@ Rectangle {
                 // Older backends don't send the startup snapshot. Always requesting duplicates it, while relying on it alone loses legacy settings.
                 if (!root.settingsReceived) root.requestSettings()
                 screenLoader.source = "HomeScreen.qml"
+                if (!root.warmScreens.length) screenWarmUp.start()
             } else if (msg.type === "AuthenticationRequired") {
                 root.requireAuthentication()
             } else if (msg.type === "SignedOut") {
@@ -2246,6 +2247,42 @@ Rectangle {
                 onClicked: variationRecoveryDialog.dismissed()
             }
         }
+    }
+
+    // The largest screens, compiled ahead on Qt's loader thread once Home is
+    // up. After an install, an update or a reload of AppLoad's list (which
+    // registers the app under a new qrc: prefix, and Qt names its disk cache
+    // by path), and on every start if xochitl keeps no disk cache, the first
+    // open of a screen compiles its QML from source: the board takes 160-240
+    // ms on a 2.3 GHz Xeon core, several times that on the tablet's. Compiled
+    // here, the open only creates it. One at a time, board first: Qt runs a
+    // screen's own (synchronous) load on that same thread, so a screen opened
+    // meanwhile waits for the compile in hand, and the board's never waits
+    // for another. The held components keep the compiled types in the
+    // engine's cache (Qt trims only types whose compiled unit nothing holds).
+    // They are the app's children: closed mid-compile (AppLoad closes the app
+    // when its backend stops, and xochitl's engine lives on), the app takes
+    // them along, and a compile that finishes afterwards starts no other.
+    readonly property var warmScreenFiles: ["BoardScreen.qml", "SeekScreen.qml", "GameReviewScreen.qml"]
+    property var warmScreens: []
+    function warmNextScreen() {
+        if (root.warmScreens.length >= root.warmScreenFiles.length) return
+        var component = Qt.createComponent(root.warmScreenFiles[root.warmScreens.length], Component.Asynchronous, root)
+        root.warmScreens = root.warmScreens.concat([component])
+        if (component.status !== Component.Loading) {
+            root.warmNextScreen()
+            return
+        }
+        component.statusChanged.connect(function() {
+            if (component.status !== Component.Loading) root.warmNextScreen()
+        })
+    }
+    Timer {
+        id: screenWarmUp
+        objectName: "screenWarmUp"
+        // Home's own load and first frame go first.
+        interval: 1500
+        onTriggered: root.warmNextScreen()
     }
 
     Loader {

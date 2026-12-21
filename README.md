@@ -463,7 +463,11 @@ select a particular `rcc` executable. With no host compiler, Docker builds a
 small Ubuntu Qt compiler image on first use. Later builds reuse the cached image
 and compile the resource bundle with networking disabled.
 
-A new backend binary needs a full AppLoad relaunch, not just a file copy.
+After a deploy, close the app and tap reload in AppLoad's app list (or restart
+xochitl) before opening it again. A reopen alone starts the new backend but can
+keep QML from the old version: AppLoad registers the new resources under the
+app's old path, and xochitl's QML engine keeps the screens it compiled from the
+old ones.
 
 > Keep staging and rollback directories outside AppLoad's app root. AppLoad
 > scans every child directory, and a duplicate manifest ID can shadow the live installation.
