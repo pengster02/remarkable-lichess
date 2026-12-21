@@ -212,4 +212,39 @@ TestCase {
         compare(board.pieceSet, "merida")
         compare(board.boardTheme, "blue")
     }
+
+    // A failed read that hands back the backend's cached list, as the first
+    // list kept after a finish: the finished game stays out of the return.
+    function test_aFinishHeardBeforeAFailedReadsCachedListStaysOutOfTheReturn() {
+        var request = signIn()
+        endpoint.reply({type: "GameFinished", game_id: "theirs", rated: false})
+        endpoint.reply({type: "HomeLoadFailed", request_id: request.request_id, wifi_connected: true,
+                        lichess_answered: true, message: "Lichess is busy",
+                        cached_games: {games: listedGames(), age_ms: 0}})
+        leave()
+        compare(gameIds(comeBack()), ["yours"])
+    }
+
+    // The read asked for after a move already has the reply the board
+    // showed while it was out: the same turn and position, the placement
+    // alone as the backend lists it. The read's row is kept whole, its time
+    // left with it.
+    function test_aReadThatHasTheTurnSeenKeepsItsTimeLeft() {
+        answer(signIn())
+        app.openGame("theirs")
+        app.rereadAccountGames()
+        var request = latestHomeRequest()
+        benReplies()
+        var newer = listedGames()
+        newer[1] = Object.assign({}, newer[1], {is_my_turn: true, fen: afterE5.split(" ")[0], last_move: "e7e5",
+                                                correspondence_seconds_left: 5000})
+        answer(request, newer)
+
+        var home = comeBack()
+        var shown = row(home, "theirs")
+        compare(shown.is_my_turn, true)
+        compare(shown.fen, afterE5.split(" ")[0])
+        compare(shown.correspondence_seconds_left, 5000, "the read's row is kept")
+        verify(home.correspondenceRemainingMs("theirs") > 0, "with its time left")
+    }
 }

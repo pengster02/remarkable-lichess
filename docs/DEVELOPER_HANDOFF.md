@@ -364,6 +364,29 @@ jumps, the player's and the opponent's, each went to lila's next move of
 that kind by that side, with judgment lines numbered from move 17 ("Blunder.
 Best: 18… Qxg5").
 
+A takeback to the very start of such a game (round 174, the same position,
+the player Black and so first to move, with the scratch stand-in) also
+behaved as lila's rules have it. The board opened on "Your move" with
+Abort offered and no Takeback; after the player's move it read "Waiting for
+opponent" with Abort still offered; after Opp's reply Takeback was offered
+and Abort gone. The takeback, once Opp accepted, put the board back at the
+starting position with no moves, "Your move", Abort offered again and
+Takeback not, and the game went on from there to a resignation.
+
+At round 163's head the full suite passed (3566) on Qt 6.4.2 and 6.12.1
+(round 173). A second, independent review of round 163's change (round 175)
+found no bugs: the fresh read's turns follow the account list's rule, the
+finished set stays per account and is cleared on sign-out and account
+switch, and late answers for an older read are dropped. It found two
+places where the tests would miss a regression, both now covered in
+`tst_home_last_games.qml` (7 tests): a failed read that hands back the
+backend's cached list keeps a game heard to finish out of the return, and
+a read that already has the turn and position a board showed while it was
+out (the placement alone, as the backend lists it) keeps its own row with
+its time left. Dropping the finished games from the failed read's list, or
+treating every fresh row as moved on, now fails one of these; before, each
+passed the file's five tests.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
