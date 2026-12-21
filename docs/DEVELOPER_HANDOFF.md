@@ -298,9 +298,10 @@ games…" never showed and nothing was logged.
 Round 167 played a 120-ply game in the AppLoad emulator: the app sent
 White's 60 moves through the real backend, the stand-in answered with
 Black's (`OPPONENT_MOVES`), the app resigned, and History opened the game in
-Review. The stand-in's export carries no `clocks` or `analysis`, which lila
-sends for a timed, analysed game, so a scratch wrapper (not committed) added
-both. Review built its 60 score-sheet lines once at round 163's head and
+Review. The stand-in's export then carried no `clocks` or `analysis`, which
+lila sends for a timed, analysed game, so a scratch wrapper added both; the
+stand-in now exports a timed game's clocks and, with `ANALYSIS`, its
+analysis (below). Review built its 60 score-sheet lines once at round 163's head and
 three times (180 builds) at round 161's, and its first frame came 199–209 ms
 after the tap against 284–313 (three runs each). Both showed the same sheet,
 matching python-chess's moves (the first line "b3" at 10:00, the fourth ply
@@ -3895,7 +3896,18 @@ castle going king onto rook, as lila takes and sends it. A New game or
 Rematch request's position is logged with its terms.
 Once its game is over it is the account's history (`/api/games/user`,
 ndjson, with the rated, color and until filters), so History and Review
-can be opened on it. Review's lookups answer too, under the backend's
+can be opened on it. A game on a clock is exported with each move's time
+left (`clocks`, in centiseconds, as lila's clocks=true export gives them,
+a takeback taking its plies' times back), and with `ANALYSIS` as analysed:
+lila's per-ply `analysis`, each position scored by its material once the
+side to move has made its biggest capture (a stand-in, not an engine), and
+a move that costs its side a tenth, a fifth or three tenths of its winning
+chances judged an Inaccuracy, Mistake or Blunder, as lila's Advice does,
+the first ranked move named best, and each player's summary (judgments
+counted and average centipawn loss, but no accuracy, lila's own formula).
+The history lists clocks and analysis only when asked (`clocks=true`,
+`evals=true`) and the summaries with `evals` or `accuracy`, as lila's
+does. Review's lookups answer too, under the backend's
 test base URL: cloud evaluations (`/api/cloud-eval`, a made-up six-ply
 line scored by the position's material, or mate, with the FEN echoed as
 lila echoes it; `CLOUD_EVAL=none` finds none, a number N none past move

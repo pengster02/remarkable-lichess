@@ -110,7 +110,9 @@ As on Lichess:
   time runs out loses on time (outoftime).
 - Once the game is over it is the account's history (GET /api/games/user/
   ME, ndjson), with its moves and last position, as lila's export lists
-  it; the rated, color and until filters apply.
+  it; the rated, color and until filters apply. A game on a clock is
+  exported with each side's time left after each of its moves (clocks, in
+  centiseconds), as lila's clocks=true export gives them.
 - OPPONENT_MOVES (comma-separated UCI, such as "e7e5,b8c6,g8f6") are Opp's
   moves in order, each played if legal then (otherwise Opp picks one), so
   a mate can be set up either way. OPPONENT_RESIGNS (a ply count) has Opp
@@ -139,6 +141,15 @@ As on Lichess:
   and black counts that shrink as the game goes on, each castle king onto
   rook, and an opening name for a few well-known positions; EXPLORER=none
   answers every position with no games.
+- ANALYSIS (any value) exports the game as analysed: lila's analysis, one
+  entry a ply, each position scored by the material once the side to move
+  has taken the most it can at once (a stand-in for an engine, not one),
+  and a move that costs its side a tenth, a fifth or three tenths of its
+  winning chances judged an Inaccuracy, Mistake or Blunder, as lila's
+  Advice judges them, with the first ranked move as the best; each player
+  carries its summary (judgments counted and average centipawn loss, no
+  accuracy). The history lists clocks and analysis only when asked
+  (clocks=true, evals=true), and the summaries with evals or accuracy.
 - INCOMING has Opp challenge the player on the CLOCK, Opp taking Black:
   "stay" leaves the challenge until the player answers it, and a number of
   seconds has Opp withdraw it that long after the start (challengeCanceled).
@@ -199,6 +210,7 @@ Needs python-chess (pip install chess).
 Usage: scripts/standin-lichess.py PORT
 """
 import json
+import math
 import os
 import random
 import socket
@@ -385,6 +397,24 @@ def ranked_moves(board):
     return sorted(board.legal_moves, key=key)
 
 
+def position_score(board):
+    """Centipawns from White's side for ANALYSIS: the material once the side
+    to move has made its biggest capture, if it has one."""
+    score = 100 * material(board)
+    if not board.is_game_over():
+        move = ranked_moves(board)[0]
+        if board.is_capture(move):
+            board.push(move)
+            score = 100 * material(board)
+            board.pop()
+    return score
+
+
+def winning_chances(cp):
+    """lila's winning chances (-1 to 1) for centipawns from one side."""
+    return 2 / (1 + math.exp(-0.00368208 * cp)) - 1
+
+
 def cloud_eval(fen, up_to=None):
     """lila's /api/cloud-eval (multiPv 1) for a FEN: (status, body). A line
     of the ranked moves, scored by the position's material (centipawns from
@@ -484,6 +514,7 @@ class Game:
         cloud = environ.get("CLOUD_EVAL") or "all"
         self.cloud_up_to = None if cloud == "all" else 0 if cloud == "none" else int(cloud)
         self.explorer_empty = environ.get("EXPLORER") == "none"
+        self.analysed = bool(environ.get("ANALYSIS"))
         drop = environ.get("DROP_STREAM_AFTER")
         self.drop_after = float(drop) if drop else None
         self.streams = {EVENT_STREAM: [], BOARD_STREAM: [], PUBLIC_STREAM: []}
@@ -557,6 +588,8 @@ class Game:
         self.me = chess.WHITE
         self.board = self.start_board()
         self.moves = []
+        # Each move's side's time left after it, in centiseconds (the export's clocks).
+        self.clock_log = []
         self.flags = {"wdraw": False, "wtakeback": False, "bdraw": False, "btakeback": False}
         self.status = "started"
         self.winner = None
@@ -689,7 +722,41 @@ class Game:
             game["initialFen"] = self.initial_fen
         if self.winner:
             game["winner"] = self.winner
+        if self.limit and self.clock_log:
+            game["clocks"] = list(self.clock_log)
+        if self.analysed and self.moves:
+            game["analysis"], summaries = self.analysis()
+            for side, summary in summaries.items():
+                game["players"][side]["analysis"] = summary
         return game
+
+    def analysis(self):
+        """lila's per-ply analysis for ANALYSIS (lock held), and each side's
+        summary as lila's players carry it: its judgments counted and its
+        average centipawn loss (no accuracy, lila's own formula)."""
+        board = self.start_board()
+        before, lines = position_score(board), []
+        summaries = {side: {"inaccuracy": 0, "mistake": 0, "blunder": 0, "acpl": 0} for side in ("white", "black")}
+        losses = {"white": [], "black": []}
+        for uci in self.moves:
+            best = ranked_moves(board)[0]
+            best_san, side = board.san(best), 1 if board.turn == chess.WHITE else -1
+            name_of_side = "white" if side == 1 else "black"
+            board.push(chess.Move.from_uci(uci))
+            after = position_score(board)
+            line = {"eval": after}
+            losses[name_of_side].append(min(1000, max(0, side * (before - after))))
+            lost = winning_chances(side * before) - winning_chances(side * after)
+            name = "Blunder" if lost >= 0.3 else "Mistake" if lost >= 0.2 else "Inaccuracy" if lost >= 0.1 else None
+            if name and best.uci() != uci:
+                line.update({"best": best.uci(), "variation": best_san,
+                             "judgment": {"name": name, "comment": f"{name}. {best_san} was best."}})
+                summaries[name_of_side][name.lower()] += 1
+            lines.append(line)
+            before = after
+        for side, lost in losses.items():
+            summaries[side]["acpl"] = round(sum(lost) / len(lost)) if lost else 0
+        return lines, summaries
 
     def history(self, query):
         """The account's finished games for GET /api/games/user (lock held),
@@ -703,7 +770,18 @@ class Game:
                     if row["players"].get(query["color"][0], {}).get("user", {}).get("id") == "me"]
         if "until" in query:
             rows = [row for row in rows if row["createdAt"] < int(query["until"][0])]
-        return rows
+        # As lila's user games export: clocks, analysis and the players'
+        # summaries of it only when asked for.
+        asked = {flag for flag in ("clocks", "evals", "accuracy") if query.get(flag, ["false"])[0] == "true"}
+        listed = []
+        for row in rows:
+            row = {key: value for key, value in row.items()
+                   if not (key == "clocks" and "clocks" not in asked or key == "analysis" and "evals" not in asked)}
+            if not asked & {"evals", "accuracy"}:
+                row["players"] = {side: {key: value for key, value in player.items() if key != "analysis"}
+                                  for side, player in row["players"].items()}
+            listed.append(row)
+        return listed
 
     def history_row(self):
         """The game over as the history lists it (lock held)."""
@@ -958,6 +1036,7 @@ class Game:
     def play(self, move):
         """Plays the player's move (lock held); returns what follows it."""
         self.charge()
+        self.clock_log.append(round(self.times[self.board.turn] / 10))
         self.board.push(move)
         self.moves.append(move.uci())
         # A move declines what Opp offered.
@@ -1009,6 +1088,7 @@ class Game:
             self.says_as(self.me, "accepts takeback")
             self.board.pop()
             self.moves.pop()
+            self.clock_log.pop()
             self.start_turn()
             print(f"player accepts the takeback; moves now {' '.join(self.moves) or '-'}", flush=True)
             return None, self.after_player_move
@@ -1091,6 +1171,7 @@ class Game:
             if scripted and move.uci() != scripted:
                 print(f"opponent cannot play {scripted} here", flush=True)
             self.charge()
+            self.clock_log.append(round(self.times[self.board.turn] / 10))
             self.board.push(move)
             self.moves.append(move.uci())
             self.flags[self.flag(self.me, "draw")] = False
@@ -1139,6 +1220,7 @@ class Game:
         for _ in range(count):
             self.board.pop()
             self.moves.pop()
+            self.clock_log.pop()
         self.start_turn()
 
     def answer_takeback(self):

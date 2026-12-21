@@ -765,6 +765,60 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual((export["daysPerTurn"], export["speed"]), (3, "correspondence"))
         self.assertNotIn("clock", export)
 
+    def test_a_game_on_a_clock_is_exported_with_each_moves_time_left(self):
+        self.start(OPPONENT_MOVES="e7e5,b8c6", TAKEBACK_ANSWERS="yes")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        for ply, move in enumerate(["e2e4", "g1f3"]):
+            self.request("POST", f"/api/board/game/StandIn1/move/{move}")
+            self.read_until(stream, self.played(2 * ply + 2))
+        clocks = self.request("GET", "/game/export/StandIn1?clocks=true")[1]["clocks"]
+        self.assertEqual(len(clocks), 4, "one entry a ply")
+        self.assertEqual(clocks[:2], [59_000, 59_000], "lila's clocks start at ply 2, ten seconds down")
+        self.assertLessEqual(clocks[2], 59_000)
+        self.request("POST", "/api/board/game/StandIn1/takeback/yes")
+        self.read_until(stream, self.played(2))
+        self.assertEqual(self.request("GET", "/game/export/StandIn1?clocks=true")[1]["clocks"], clocks[:2],
+                         "a takeback takes its plies' times back too")
+        self.request("POST", "/api/board/game/StandIn1/resign")
+        self.assertNotIn("clocks", self.history()[0], "lila's user games list them only when asked")
+        self.assertEqual(self.history("&clocks=true")[0]["clocks"], clocks[:2])
+
+    def test_an_analysed_game_judges_a_move_that_loses_material(self):
+        self.start(ANALYSIS="1", OPPONENT_MOVES="e7e5,b7a6")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        for ply, move in enumerate(["e2e4", "f1a6"]):
+            self.request("POST", f"/api/board/game/StandIn1/move/{move}")
+            self.read_until(stream, self.played(2 * ply + 2))
+        export = self.request("GET", "/game/export/StandIn1?evals=true")[1]
+        analysis = export["analysis"]
+        self.assertEqual(len(analysis), 4, "one entry a ply")
+        self.assertEqual(export["players"]["white"]["analysis"], {"inaccuracy": 0, "mistake": 0, "blunder": 1, "acpl": 150})
+        self.assertEqual(export["players"]["black"]["analysis"], {"inaccuracy": 0, "mistake": 0, "blunder": 0, "acpl": 0})
+        self.assertEqual([line["eval"] for line in analysis], [0, 0, -300, -300])
+        judged = analysis[2]
+        self.assertEqual(judged["judgment"]["name"], "Blunder")
+        self.assertNotEqual(judged["best"], "f1a6")
+        self.assertEqual(judged["judgment"]["comment"], f"Blunder. {judged['variation']} was best.")
+        self.assertEqual([("judgment" in line) for line in analysis], [False, False, True, False],
+                         "taking the bishop back costs Black nothing")
+        self.request("POST", "/api/board/game/StandIn1/resign")
+        row = self.history()[0]
+        self.assertNotIn("analysis", row)
+        self.assertNotIn("analysis", row["players"]["white"], "lila's user games summarise it only when asked")
+        self.assertEqual(self.history("&evals=true")[0]["analysis"], analysis)
+        summarised = self.history("&accuracy=true")[0]
+        self.assertNotIn("analysis", summarised)
+        self.assertEqual(summarised["players"]["white"]["analysis"], export["players"]["white"]["analysis"])
+
+    def test_an_unanalysed_game_is_exported_with_no_analysis(self):
+        self.start()
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, self.played(2))
+        export = self.request("GET", "/game/export/StandIn1?evals=true")[1]
+        self.assertNotIn("analysis", export)
+        self.assertNotIn("analysis", export["players"]["white"])
+
     def test_the_opponent_plays_the_moves_given_and_resigns_at_the_ply_given(self):
         self.start(OPPONENT_MOVES="e7e5,b8c6,g8f6")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
