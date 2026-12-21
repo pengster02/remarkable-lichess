@@ -799,6 +799,8 @@ challenge's rating follows a stepped-down name's baseline, which puts it
 up to 6 px above the name line at the 30 px floor. This is kept too: it
 stays inside the row's top padding, clear of everything else, and on the
 name's baseline.
+With the change the full suite passes, 4,255 of 4,255, on Qt 6.4.2 and
+6.12.1.
 
 ## Run locally
 
