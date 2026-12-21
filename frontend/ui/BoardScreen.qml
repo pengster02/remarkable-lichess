@@ -3551,6 +3551,9 @@ Rectangle {
     // Top bar (main.qml): the game is the title. Back appears only once
     // leaving cannot abandon a game in progress.
     readonly property string navigationTitle: boardScreen.gameDescription || "Game"
+    // Your own player bar names the account, so the top bar gives the
+    // title (the game's description) the account's room.
+    readonly property bool navigationShowsAccount: false
     readonly property string navigationBackLabel: boardScreen.canNavigateHome ? "Home" : ""
 
     function navigateBack() {

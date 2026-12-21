@@ -411,6 +411,32 @@ TestCase {
         compare(selectedGame.opponent_rating, 2345)
     }
 
+    // A one-word result wider than its column ("Unknown" is 167 px at full
+    // size in a 152 px column) steps down to fit, to the caption size at the
+    // least, rather than losing its end; a label that fits keeps full size.
+    function test_aResultWiderThanItsColumnStepsDownWhole_data() {
+        return [
+            {tag: "no result", result: null, label: "Unknown", full: false},
+            {tag: "aborted", result: "aborted", label: "Aborted", full: true},
+            {tag: "win", result: "win", label: "Win", full: true},
+            {tag: "white won", result: "white", label: "White won", full: true}
+        ]
+    }
+
+    function test_aResultWiderThanItsColumnStepsDownWhole(data) {
+        width = 954
+        tryCompare(history, "width", 954)
+        var row = showGame({result: data.result})
+        var result = findChild(row, "historyResult")
+        compare(result.text, data.label)
+        verify(!result.truncated, data.label + " is cut short")
+        verify(result.font.pixelSize >= theme.fontCaption)
+        compare(result.font.pixelSize === theme.fontLabel, data.full)
+        var resultColumn = findChild(row, "historyResultColumn")
+        verify(result.mapToItem(resultColumn, 0, 0).x >= 0)
+        verify(result.mapToItem(resultColumn, result.width, 0).x <= resultColumn.width)
+    }
+
     function test_analysisUsesOptionalData_data() {
         return [
             {tag: "omitted", fields: {}, text: ""},

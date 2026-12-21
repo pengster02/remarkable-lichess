@@ -153,12 +153,26 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             text: chessDisplay.resultLabel(gameCard.modelData.result)
             font.family: theme.fontFamily
-            font.pixelSize: theme.fontLabel
+            // A word wider than the column ("Unknown", 167 px at full size in
+            // a 152 px column) steps down to fit, to the caption size at the
+            // least, rather than losing its end.
+            font.pixelSize: widestWord > width - 1
+                ? Math.max(theme.fontCaption, Math.floor(theme.fontLabel * (width - 1) / widestWord)) : theme.fontLabel
             font.bold: true
             wrapMode: Text.WordWrap
             maximumLineCount: 2
             elide: Text.ElideRight
             color: theme.text
+            // Reading the metrics' font ties this to it: the metrics take
+            // their font after this is first worked out.
+            readonly property real widestWord: {
+                var metricsFont = resultWordMetrics.font
+                var words = String(text).split(/\s+/)
+                var widest = 0
+                for (var i = 0; i < words.length; i++) widest = Math.max(widest, resultWordMetrics.advanceWidth(words[i]))
+                return widest
+            }
+            FontMetrics { id: resultWordMetrics; font.family: theme.fontFamily; font.pixelSize: theme.fontLabel; font.bold: true }
         }
 
         // Bold, so the sign and digits hold up at reading distance; the sign,

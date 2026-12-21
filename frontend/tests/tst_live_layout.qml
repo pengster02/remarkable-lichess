@@ -577,6 +577,39 @@ TestCase {
 
     FontMetrics { id: descriptionMetrics }
 
+    // During play the top bar shows the game's description whole: the board
+    // names the account in its own player bar, so the bar gives the title
+    // the account's room, and a description still wider steps down toward
+    // the caption size rather than losing its end.
+    function test_theBoardTitleShowsTheDescriptionWhole_data() {
+        return [
+            {tag: "portrait", width: 954, height: 1696},
+            {tag: "1404 portrait", width: 1404, height: 1872},
+            {tag: "landscape", width: 1696, height: 954}
+        ]
+    }
+
+    function test_theBoardTitleShowsTheDescriptionWhole(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        try {
+            var details = ["Blitz • 3 min + 2 sec/move", "Correspondence • 14 days/move",
+                           "Classical • 30 min + 20 sec/move", "Blitz • Chess960 • 5 min + 3 sec/move",
+                           "Classical • From Position • 180 min + 180 sec/move"]
+            for (var i = 0; i < details.length; ++i) {
+                var description = "Rated " + details[i]
+                open({game_details: details[i], game_description: description, rated: true})
+                var title = findChild(app, "topBarTitle")
+                tryCompare(title, "text", description)
+                verify(!title.truncated, description + " is cut short in " + title.width + " px")
+                verify(!findChild(app, "topBarAccount").visible, "the account shows beside " + description)
+            }
+        } finally {
+            testCase.width = 954
+            testCase.height = 1696
+        }
+    }
+
     // Actions copy is sentence case and verb first; drawing on the board is a
     // mode named by what you do; Resign sits apart from the benign tools.
     function test_actionsSpeakInVerbsAndSetResignApart() {

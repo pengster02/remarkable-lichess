@@ -699,10 +699,25 @@ Item {
             color: theme.divider
         }
 
+        // The widest counter this pager can show. The bundled font's digits
+        // differ in width ("4" is a pixel wider than "5"), so "4 / 5" would
+        // not fit a counter sized by "5 / 5": every digit is measured as the
+        // widest one.
+        FontMetrics { id: pageDigitMetrics; font: pageNumber.font }
         TextMetrics {
             id: pageNumberMetrics
+            // Reading the metrics' font ties this to it, so it is measured
+            // again once the font is set.
+            readonly property string widestDigit: {
+                var metricsFont = pageDigitMetrics.font
+                var widest = "0"
+                for (var digit = 1; digit < 10; digit++)
+                    if (pageDigitMetrics.advanceWidth(String(digit)) > pageDigitMetrics.advanceWidth(widest)) widest = String(digit)
+                return widest
+            }
+            readonly property string widestCount: String(pager.pageCount).replace(/[0-9]/g, widestDigit)
             font: pageNumber.font
-            text: pager.pageCount + " / " + pager.pageCount
+            text: widestCount + " / " + widestCount
         }
 
         Row {

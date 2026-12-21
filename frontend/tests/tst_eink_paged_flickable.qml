@@ -266,6 +266,37 @@ TestCase {
         verify(!findChild(footerPager, "pageNumber").truncated)
     }
 
+    Component {
+        id: countedFooterPager
+        EinkPagedFlickable {
+            width: 600
+            height: 600
+            footerActionText: "Back to Home"
+            footerActionObjectName: "countedBackButton"
+        }
+    }
+
+    // A footer pager sizes its counter to the widest one it can show. The
+    // bundled font's digits differ in width ("4" is a pixel wider than "5"),
+    // so a counter sized by "5 / 5" cut "4 / 5" short.
+    function test_aFooterPagersCounterShowsEveryPageWhole_data() {
+        return [{tag: "5 pages", count: 5}, {tag: "7 pages", count: 7}, {tag: "11 pages", count: 11}]
+    }
+
+    function test_aFooterPagersCounterShowsEveryPageWhole(data) {
+        var counted = createTemporaryObject(countedFooterPager, testCase)
+        verify(counted)
+        counted.contentHeight = counted.pageHeight + counted.pageStep * (data.count - 1)
+        compare(counted.pageCount, data.count)
+        var pageNumber = findChild(counted, "pageNumber")
+        for (var page = 1; page <= data.count; page++) {
+            compare(pageNumber.text, page + " / " + data.count)
+            verify(!pageNumber.truncated, pageNumber.text + " is cut short")
+            verify(pageNumber.implicitWidth <= pageNumber.width, pageNumber.text)
+            counted.pageDown()
+        }
+    }
+
     Theme { id: theme }
 
     function test_keptRowsRevealOnThePageThatShowsThem() {

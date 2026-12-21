@@ -2638,6 +2638,7 @@ Rectangle {
         title: currentScreen && currentScreen.navigationTitle ? currentScreen.navigationTitle : ""
         backLabel: currentScreen && currentScreen.navigationBackLabel ? currentScreen.navigationBackLabel : ""
         account: root.hasToken ? root.username : ""
+        showAccount: !currentScreen || currentScreen.navigationShowsAccount !== false
         connectivityKnown: root.connectivityKnown
         online: root.online
         connectivityText: root.connectivityLabel(actionsShown)

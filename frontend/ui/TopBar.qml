@@ -19,6 +19,9 @@ Rectangle {
     property string connectivityText: ""
     // Trailing shortcuts take the account's place while they are shown.
     property bool actionsShown: false
+    // A screen that names the account itself (the live board's own player
+    // bar) gives the title the account's room.
+    property bool showAccount: true
     default property alias actions: actionRow.data
     readonly property bool offline: connectivityKnown && !online
     // Horizontal slots between Back and the trailing shortcuts.
@@ -95,6 +98,12 @@ Rectangle {
         text: topBar.title
         textFormat: Text.PlainText
         elide: Text.ElideRight
+        // A live game's title is its whole description ("Rated Blitz • 3
+        // min + 2 sec/move"), 690 px at full size and more with a variant:
+        // wider than the 954 px portrait bar leaves it. It steps down to the
+        // caption size before it elides, so the time control stays whole.
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: theme.fontCaption
         font.family: theme.fontFamily
         font.pixelSize: theme.fontLarge
         font.bold: true
@@ -127,7 +136,7 @@ Rectangle {
         x: topBar.trailingEdge - width
         width: Math.min(implicitWidth, topBar.width * 0.4)
         anchors.verticalCenter: parent.verticalCenter
-        visible: !topBar.offline && topBar.account.length > 0 && !topBar.actionsShown
+        visible: !topBar.offline && topBar.account.length > 0 && !topBar.actionsShown && topBar.showAccount
         text: topBar.account
         textFormat: Text.PlainText
         elide: Text.ElideRight
@@ -146,7 +155,7 @@ Rectangle {
         x: topBar.offline ? statusDot.x + statusDot.width + theme.spacingXs : topBar.trailingEdge - width
         width: Math.max(0, Math.min(implicitWidth, maximumWidth))
         anchors.verticalCenter: parent.verticalCenter
-        visible: topBar.offline || (!topBar.online && !accountLabel.visible && !topBar.actionsShown)
+        visible: topBar.offline || (!topBar.online && topBar.account.length === 0 && !topBar.actionsShown)
         text: topBar.connectivityText
         textFormat: Text.PlainText
         elide: Text.ElideRight

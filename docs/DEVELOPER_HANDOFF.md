@@ -600,6 +600,52 @@ of one test file. With the probe in place, one existing check,
 times out. The probe reads each text's layout on every frame, so no
 frame is left to draw. The test passes without the probe.
 
+Round 193 put a probe in a scratch copy of `main.qml` that logged every
+shown text whose layout reported itself cut short, on every frame of the
+whole suite and of two long-values monkey seeds. Three cuts were real.
+The board's top bar left the title 681 px on the 954×1696 canvas beside a
+short account name, and 447 px beside a 20-character one. Every
+description the backend writes was wider: "Rated Blitz • 3 min + 2
+sec/move" is 689 px at the title size, "Rated Correspondence • 3
+days/move" 814 px. A scratch measurement of 11 descriptions × 2 accounts
+on the six canvases found all 22 rows at 954×1696 cut. The board names the
+account in its own player bar, so the top bar now leaves it out there
+(`navigationShowsAccount: false` on `BoardScreen`), which gives the title
+841 px. A title still too wide steps down toward the caption size
+(`fontSizeMode: Text.HorizontalFit`, `minimumPixelSize: fontCaption`).
+The title's text stays the full description, as the tests require. After
+the change no description was cut during play on any canvas. Once a game
+ends and Back shows, 6 variant descriptions at 954×1696 would need 24–28
+px and are elided; the Game actions menu shows each in full. History's
+"Unknown" result is 167 px at full size in a 152 px column; it now steps
+down to fit (32 px), with the caption size as the floor. The page counter
+was sized by "5 / 5", but the bundled font's digits differ in width ("1"
+15.5 px, "5" 23.0, "4" 24.3), so "3 / 5", "4 / 5", "2 / 7" and "10 / 11"
+lost their ends on ordinary move-list and History pages. It is now sized
+with every digit measured as the widest one. Both measurements read their
+`FontMetrics`' font in the binding: a binding that only calls
+`advanceWidth` is first worked out before the metrics take their font,
+and is not worked out again. That left "Unknown" measured at the default
+size (55 px) until the new History test caught it. Left as they are: the
+unsaved-variations chip squeezes short titles to 94–114 px. "Game" and the
+114 px "History" now fit at a smaller size; at 94 px "History" and
+"Settings" still lose their ends. The review error after a game, the
+final position notice and the status strip's "Draw offered · The
+connection to Lichess failed. Try again." are cut in rare states, and
+tests pin their texts. Long names and chat lines are elided by design.
+New tests, each failing on the code before this round:
+`tst_live_layout.qml`'s `test_theBoardTitleShowsTheDescriptionWhole`,
+`tst_game_history_screen.qml`'s `test_aResultWiderThanItsColumnStepsDownWhole`
+and `tst_eink_paged_flickable.qml`'s
+`test_aFooterPagersCounterShowsEveryPageWhole`.
+
+With the fixes, the probe's run of the whole suite went from 52 distinct
+cuts to 33. Of the 20 that went, 13 were top-bar titles (12 on the
+board), 6 were "Unknown" on each canvas and 1 was "4 / 5". The only new
+entry is the From Position description above with Back shown, now cut at
+666 px rather than 549. Full suites: 4,126 of 4,126 on Qt 6.4.2 and
+6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
