@@ -226,6 +226,16 @@ only when shown would change those tests, which is the owner's call;
 trimming `AppButton` itself (its e-ink refresh area and icon loader) saved
 about 0.03 ms a button, not worth a change to every screen's control.
 
+A board kept open through a long game holds its memory (round 165). The
+soak opens a fresh board each cycle, so a scratch test played a random
+300-ply legal game (python-chess) into one board a move at a time: each
+move cost about 2 ms whether it was the 10th or the 290th (96–111 ms per
+50 on Qt 6.4.2, 86–97 on 6.12.1), and 4,000 more frames of the final
+position (clock syncs, a draw offer made and withdrawn every 20) took
+0.1–0.15 ms each with memory flat (91 MB on 6.4.2, 103 on 6.12.1). Eight
+such games opened one after another on the board, Home between them, held
+at 95 MB on 6.4.2 and 103–105 on 6.12.1 from the first game on.
+
 Review builds its score sheet once when a replay opens (round 162). A
 random game of 80, 160, 300 or 600 plies, analysed and with clocks, took
 79–135, 116–176, 224–248 and 411–471 ms to open, plus a 25–104 ms frame
