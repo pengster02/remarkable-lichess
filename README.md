@@ -945,7 +945,8 @@ reMarkable.
   *chessnut* by Alexis Luengas. Per-set license terms are in each directory
   under `frontend/assets/pieces/`.
 - **[Inter](https://github.com/rsms/inter)** by The Inter Project Authors — the
-  UI typeface, bundled as a Latin subset under the SIL Open Font License 1.1.
+  UI typeface, bundled as a subset (Latin with Vietnamese, Greek and Cyrillic)
+  under the SIL Open Font License 1.1.
   See [`frontend/assets/fonts/LICENSE-Inter.txt`](frontend/assets/fonts/LICENSE-Inter.txt).
 - **AppIconGlyphs.ttf** — a subset of Google's
   [Material Symbols Rounded](https://github.com/google/material-design-icons),

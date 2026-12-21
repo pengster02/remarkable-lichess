@@ -6,16 +6,20 @@ firmware or host happens to provide. Inter declares no Reserved Font Name, so
 the subset keeps the family name "Inter".
 
 The subset keeps Basic Latin, Latin-1 Supplement, Latin Extended-A, the
-punctuation and symbols the app draws (dashes, quotes, bullet, ellipsis,
-angle quotes, minus, arrows, check/ballot marks, circles, triangles) and the
-layout features HarfBuzz applies by default. To regenerate it (fontTools):
+Vietnamese letters, Greek and Cyrillic (an opponent's chat line can be in any
+of these, and the tablet's own fonts may not have them), the punctuation and
+symbols the app draws (dashes, quotes, bullet, ellipsis, angle quotes, minus,
+arrows, check/ballot marks, circles, triangles) and the layout features
+HarfBuzz applies by default. scripts/tests/test_bundled_fonts.py checks the
+coverage. To regenerate it (fontTools):
 
   pyftsubset /usr/share/fonts/opentype/inter/Inter-<Weight>.otf \
-    --unicodes="U+0020-007E,U+00A0-017F,U+0192,U+0218-021B,U+0237,U+02BB-02BC,\
-U+02C6-02C7,U+02D8-02DD,U+0300-030C,U+0327-0328,U+2002-200B,U+2010-2015,\
-U+2018-201E,U+2020-2022,U+2026,U+2030,U+2032-2033,U+2039-203A,U+2044,U+2060,\
-U+20AC,U+2122,U+2190-2193,U+2212,U+2215,U+2248,U+2260,U+2264-2265,U+25B2,\
-U+25B6,U+25BC,U+25C0,U+25CB,U+25CF,U+2713,U+2717,U+FEFF" \
+    --unicodes="U+0020-007E,U+00A0-017F,U+0192,U+01A0-01A1,U+01AF-01B0,\
+U+0218-021B,U+0237,U+02BB-02BC,U+02C6-02C7,U+02D8-02DD,U+0300-030C,U+0309,\
+U+0323,U+0327-0328,U+0370-03FF,U+0400-04FF,U+1EA0-1EF9,U+2002-200B,\
+U+2010-2015,U+2018-201E,U+2020-2022,U+2026,U+2030,U+2032-2033,U+2039-203A,\
+U+2044,U+2060,U+20AB,U+20AC,U+2122,U+2190-2193,U+2212,U+2215,U+2248,U+2260,\
+U+2264-2265,U+25B2,U+25B6,U+25BC,U+25C0,U+25CB,U+25CF,U+2713,U+2717,U+FEFF" \
     --layout-features='ccmp,locl,mark,mkmk,rlig,calt,clig,curs,kern,liga,rclt' \
     --name-IDs='*' --name-languages='*' \
     --output-file=frontend/assets/fonts/Inter-<Weight>.otf

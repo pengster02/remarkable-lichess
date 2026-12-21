@@ -2791,6 +2791,25 @@ Minimum emulator smoke test:
   title 44, heading 56, display 72) with weight, not a few pixels, carrying
   emphasis, and gaps on a 12 px unit. Text uses the bundled Inter through
   `font.family: theme.fontFamily`, with `font.bold` as the only weight switch.
+  The bundle is a subset: Latin with Vietnamese, Greek and Cyrillic, and the
+  symbols the app draws. A character outside it draws from the tablet's own
+  fonts, or as a box if they lack it, and a host with Inter installed hides
+  that, as Qt falls back to the system Inter. So a new symbol in the app's
+  words goes into the subset (`LICENSE-Inter.txt` has the command, which
+  rebuilds the files byte for byte from Debian's `fonts-inter` 4.0), and
+  `scripts/tests/test_bundled_fonts.py` checks the faces against every
+  string literal in the frontend. Until round 155 the subset was Latin only,
+  and an opponent's Russian or Greek chat line drew from the firmware's fonts.
+  Widening it added about 85 KB to each face and changed no Latin text:
+  HarfBuzz shaped 24,518 strings (the frontend's and backend's string
+  literals and 20,000 random ones from the old subset's characters) with
+  both builds, and all 17,063 with no combining mark came out the same,
+  glyph, advance and offset. The 58 that differed paired a letter with a
+  mark that now composes into one of Inter's Vietnamese letters. With
+  only DejaVu installed, as on a tablet without Inter, the old build drew
+  Cyrillic А, о, е, р, с and Greek Α, Ο, ο from DejaVu, in other shapes
+  (each run a pixel wider than its Latin twin at 36 px), and the new one
+  draws them exactly as Inter's Latin twins.
   `tst_theme_contrast.qml` holds every text color to at least 4.5:1 on the
   surfaces it sits on.
 - The words are English, so dates and numbers are too, whatever language the
@@ -4271,6 +4290,14 @@ go still within half a second: no frames at rest. If it keeps drawing
 (the panel keeps refreshing, or the battery drains on an idle screen), a
 timer is being restarted by the frames it causes, as the guard's sweep was
 before round 151's second review.
+
+On the same pass, have a second account send chat lines in Russian, Greek
+and Vietnamese, and one with an emoji ("gg 👍"): the first three should read
+in the app's own typeface, as on the emulator. Emoji are not in the bundle
+(no Inter has them); they draw from the firmware's fonts if it has an emoji
+face, and otherwise as boxes or nothing. So do other scripts (Arabic, Hebrew,
+Hindi, CJK). If they show as boxes, widening the subset for them is not an
+option, as Inter does not draw them; that would need a second bundled font.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both
