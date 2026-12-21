@@ -1396,4 +1396,182 @@ TestCase {
         SteadyClock.reset()
         compare(swallowed, data.swallowed)
     }
+
+    // A tablet whose scene graph reports no frames gives the guard no word
+    // of when an answer was drawn, so it keeps the plain double-tap time: a
+    // guard that has never heard of a frame does not take the wall clock's
+    // wait for a slow answer, and a re-tap after the double-tap time counts.
+    function test_aGuardThatHasHeardOfNoFrameKeepsThePlainDoubleTapTime_data() {
+        return [{tag: "within the double-tap time", late: false, swallowed: true},
+                {tag: "after it, the answer slow", late: true, swallowed: false}]
+    }
+
+    function test_aGuardThatHasHeardOfNoFrameKeepsThePlainDoubleTapTime(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var component = Qt.createComponent("../ui/DoubleTapGuard.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        // Outside any window, so no frame reaches it.
+        var lone = component.createObject(null, {scope: app})
+        verify(lone)
+        var wall = Date.now()
+        SteadyClock.reset(function() { return wall })
+        lone.press(p.x, p.y, 1000, true)
+        lone.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        wall += 1000
+        verify(within(lone.control(p.x + 20, p.y).item, screen.item), "Settings takes the press")
+        var at = 1001 + (data.late ? lone.interval + 100 : 100)
+        lone.press(p.x + 20, p.y, at, true)
+        var swallowed = lone.swallowing
+        lone.release(p.x + 20, p.y, at + 1)
+        SteadyClock.reset()
+        lone.destroy()
+        compare(swallowed, data.swallowed)
+    }
+
+    // A drag is no tap: once the last tap's answer is drawn, a slide leaves
+    // no tap behind, and a quick tap where it lifted is a choice.
+    function test_aQuickTapWhereASlideLiftedIsAChoice() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var history = centre(findChild(app, "homeGameHistory"))
+        verify(!guard.near(p.x, p.y, history.x, history.y))
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        window.afterAnimating()
+        window.afterSynchronizing()
+        window.afterRendering()
+        verify(guard.tapShownAt > 0)
+        // A slide from Settings to History, Home still shown.
+        guard.press(p.x, p.y, 1040, true)
+        verify(!guard.swallowing)
+        guard.release(history.x, history.y, 1080)
+        guard.press(history.x + 20, history.y, 1100, true)
+        verify(!guard.swallowing)
+        guard.release(history.x + 20, history.y, 1101)
+        compare(guard.swallowedCount, 0)
+    }
+
+    // A press Qt cancels (something took the touch) is a slide's like: once
+    // the answer is drawn it leaves no tap behind, so a quick tap after it
+    // is a choice; but a cancelled press the guard swallowed leaves the
+    // first tap standing, and a quick re-tap is still its.
+    function test_aCancelledPressOnceTheAnswerIsDrawn_data() {
+        return [{tag: "a press that counted", swallowedFirst: false, swallowed: false},
+                {tag: "a press swallowed", swallowedFirst: true, swallowed: true}]
+    }
+
+    function test_aCancelledPressOnceTheAnswerIsDrawn(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var bar = findChild(app, "connectivityBar")
+        var title = bar.mapToItem(app, bar.width / 2, bar.height / 2)
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        window.afterAnimating()
+        window.afterSynchronizing()
+        window.afterRendering()
+        verify(guard.tapShownAt > 0)
+        verify(within(guard.control(p.x + 20, p.y).item, screen.item), "Settings takes the press")
+        if (data.swallowedFirst) guard.press(p.x + 20, p.y, 1040, true)
+        else guard.press(title.x, title.y, 1040, true)
+        compare(guard.swallowing, data.swallowedFirst)
+        guard.cancel()
+        guard.press(p.x + 20, p.y, 1100, true)
+        var swallowed = guard.swallowing
+        guard.release(p.x + 20, p.y, 1101)
+        compare(swallowed, data.swallowed)
+    }
+
+    // A control that shows its state as `checked` (a checkable button) has
+    // changed once that flips, as a toggle now on: a quick re-tap on it is
+    // swallowed then, and one on it unchanged counts.
+    function test_aQuickReTapOnAControlNowCheckedIsSwallowed_data() {
+        return [{tag: "now checked", flipped: true}, {tag: "unchanged", flipped: false}]
+    }
+
+    function test_aQuickReTapOnAControlNowCheckedIsSwallowed(data) {
+        openHome()
+        var option = Qt.createQmlObject('import QtQuick 2.5; import QtQuick.Templates 2.5 as T; ' +
+            'T.Button { z: 1000; x: 100; y: 900; width: 300; height: 150; checkable: true; text: "Option" }', app)
+        var p = centre(option)
+        wait(guard.wallLimit + 100)
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        if (data.flipped) option.checked = true
+        guard.press(p.x + 20, p.y, 1021, true)
+        var swallowed = guard.swallowing
+        guard.release(p.x + 20, p.y, 1022)
+        option.destroy()
+        compare(swallowed, data.flipped)
+    }
+
+    // Should a platform leave its event times standing still, every later
+    // press would look quick: past wallLimit of wall time a press is never
+    // a double tap's second, and once the answer is drawn a far tap is
+    // dated by when it came, so it counts.
+    function test_eventTimesStandingStill_data() {
+        var limit = Math.max(1500, 3 * Qt.styleHints.mouseDoubleClickInterval)
+        return [{tag: "a re-tap just inside the wall limit", after: limit - 50, far: false, swallowed: true},
+                {tag: "a re-tap just past it", after: limit + 50, far: false, swallowed: false},
+                {tag: "a far tap after the answer's frame", after: 300, far: true, swallowed: false}]
+    }
+
+    function test_eventTimesStandingStill(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var history = centre(findChild(app, "homeGameHistory"))
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        var wall = Date.now()
+        SteadyClock.reset(function() { return wall })
+        // A finger's times date a far tap; the re-taps keep the plain rule.
+        guard.press(p.x, p.y, 1000, data.far)
+        guard.release(p.x, p.y, 1000)
+        app.navigateTo("SettingsScreen.qml")
+        if (data.far) {
+            wall += 50
+            window.afterAnimating()
+            window.afterSynchronizing()
+            window.afterRendering()
+            verify(guard.tapShownAt > 0)
+            wall += data.after - 50
+        } else {
+            wall += data.after
+        }
+        var q = data.far ? history : Qt.point(p.x + 20, p.y)
+        verify(within(guard.control(q.x, q.y).item, screen.item), "Settings takes the press")
+        guard.press(q.x, q.y, 1000, data.far)
+        var swallowed = guard.swallowing
+        guard.release(q.x, q.y, 1000)
+        SteadyClock.reset()
+        compare(swallowed, data.swallowed)
+    }
+
+    // A mouse's event times are not the wall clock's (QtTest's clicks come
+    // 501 ms apart whatever the clock says), so the guard tells a mouse from
+    // a finger by its device and keeps the plain double-tap time for it,
+    // however slow the answer.
+    function test_aMouseKeepsThePlainDoubleTapTime() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        wait(guard.wallLimit + 100)
+        var wall = Date.now()
+        SteadyClock.reset(function() { return wall })
+        mouseClick(app, p.x, p.y)
+        compare(screenName(), "SettingsScreen.qml")
+        // The answer takes a second to be drawn.
+        wall += 1000
+        tryVerify(function() { return guard.tapShownAt > 0 }, 3000)
+        verify(within(guard.control(p.x, p.y).item, screen.item), "Settings takes the press")
+        mouseClick(app, p.x, p.y)
+        SteadyClock.reset()
+        compare(guard.swallowedCount, 0)
+    }
 }

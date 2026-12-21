@@ -71,9 +71,9 @@ import "SwipeGesture.js" as SwipeGesture
 // on a control, what that brings up is its own, and a frame synced before
 // its release shows what it saw at its press (now seen, and so are the
 // controls the taps before it pressed) but not its answer, which waits
-// for a frame synced after it; a frame reported
-// again with no sync of its own does not. A redraw with no sync of its
-// own (Animators, a window grab) would count again; the app has neither.
+// for a frame synced after it; a frame reported again with no sync of its
+// own does not. A redraw with no sync of its own (Animators, a window
+// grab) would count again; the app has neither.
 // The threaded loop of Qt's software scene graph draws no frame for a
 // sync that changes nothing, so the settle timer waits on a frame still
 // being drawn only once, and only on the first synced since the tap: a
@@ -116,9 +116,9 @@ import "SwipeGesture.js" as SwipeGesture
 // answer was drawn.
 //
 // It takes no space and no press of its own: its handlers reach the whole
-// window through their margin, the watcher only watches,
-// and the swallower is enabled only for a press it takes. main.qml puts it
-// above everything so it judges each press before any control has it.
+// window through their margin, the watcher only watches, and the
+// swallower is enabled only for a press it takes. main.qml puts it above
+// everything so it judges each press before any control has it.
 Item {
     id: doubleTapGuard
     // What presses are judged against: the app's root.
@@ -153,8 +153,9 @@ Item {
     property int syncedBeforeTap: 0
     // Taps on a control counted since then while the answer was undrawn,
     // each as {synced (the syncs made before its release), parts (the
-    // window's parts at its press)}: a frame synced before one's release
-    // shows what that tap saw, not what it brought up.
+    // window's parts at its press), control (what it pressed)}: a frame
+    // synced before one's release shows what that tap saw, not what it
+    // brought up, and leaves the taps before it seen.
     property var carriedAnswers: []
     property var pressed: null
     property bool swallowing: false

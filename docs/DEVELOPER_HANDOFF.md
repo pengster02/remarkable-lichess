@@ -2050,6 +2050,36 @@ rather than stops on, such a miss whose target leaves before the retry,
 seed 9709's case; a replay of 9709 passed all 1,798 steps, its retry
 clicking this time.
 
+Round 153 swept DoubleTapGuard.qml against tst_double_tap.qml (scripts/
+mutation-sweep.py): 223 changes, 165 caught, 58 unnoticed. Most of the 58
+change nothing a person could see or the tests could reach: boundaries
+moved by 1 ms or turned into equality (lines 142, 169, 211–213, 259–261,
+267, 275–280, 331, 475); start-up values reset before first use (136,
+151–153, 443); extra window parts recorded (230, 234) and other spellings
+of the Loader and new-part checks (217, 243–246); the reach and size
+helpers (181, 490–491); swallowing left set after a release, which the
+next press works out again (369, 377, 383); and narrow carried-tap paths
+(299, 406, 409, 415, 426). Three need what the tests cannot send: a touch
+cancel Qt itself makes (506), a mouse click right after a finger tap
+(211, 257), and a sheet nested deeper than the app has (173, 245: sheets
+and dialogs sit at depth 2 under the guard's scope, screens at 1, the
+dialog panel at 3). Seven were real gaps, and six new tests (11 cases)
+pin them, each mutant failing only its meant case: a guard that has heard
+of no frame keeps the plain double-tap time (framesReported starting
+true); a quick tap where a slide lifted is a choice, not a re-tap (the
+drag check's `&&`); a press cancelled once the answer is drawn, whether it
+counted or was swallowed (the cancel condition); a quick re-tap on a
+control it made checked is swallowed and one on a control left as it was
+is not (the checked comparison); event times standing still, just inside
+and just past the wall limit and a far tap after the answer's frame (the
+wall limit and the far-tap gap); and a mouse keeps the plain double-tap
+time (a mouse taken as a finger on the steady clock). The guard's comments
+were reworded where they ran together; no code changed. tst_double_tap.qml
+now has 69 cases, and passes on offscreen 6.4.2, 6.5.3, 6.7.3, 6.8.3, 6.9.3
+and 6.12.1, on the GPU threaded loop of 6.4.2, 6.7.3, 6.8.3, 6.9.3 and
+6.12.1, and on the software threaded loop of 6.4.2 and 6.12.1; the full
+suite passes (3510) on 6.4.2 and 6.12.1.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
