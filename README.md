@@ -330,9 +330,13 @@ Notable properties:
   built is caught too, and it runs on `SteadyClock.js`, so a tablet clock
   set back between the taps lets no second tap through. A tap made anywhere
   before that answer was drawn, on what the answer brought up (the new
-  screen, a sheet), is swallowed as well: nobody saw what it landed on. A
-  quick second tap on the same, unchanged control (a step arrow), or on
-  anything that was already there, still counts.
+  screen, a sheet) or on the control the first tap changed (anywhere along
+  an armed Resign), is swallowed as well: nobody saw what it landed on. A
+  quick second tap on the same, unchanged control (a step arrow), on
+  anything that was already there, or onto a button just beside a tap that
+  nothing took, still counts, unless that miss came quickly after a tap
+  that changed the button: a triple tap whose middle tap missed an armed
+  Sign out is one choice.
 - A move waiting for Confirm, and every move tried in a live game's Explore,
   is played by the backend's stateless `MakeAnalysisMove` (which also names
   the captured piece), never by QML and never through `MoveRequestGate`.

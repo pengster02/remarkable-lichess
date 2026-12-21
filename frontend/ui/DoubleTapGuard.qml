@@ -58,15 +58,26 @@ import "SwipeGesture.js" as SwipeGesture
 // reported, of which a loop has at most two (one drawing, one waiting).
 // The count of those never drops below none, so a guard made mid-frame,
 // which hears a sync reported that it never heard asked for, keeps in
-// step, and the settle timer drops any still pending when it runs: Qt
-// hands on a queued sync report before a timer, so that one was asked
-// for and never made (a frame the loop gave up on after afterAnimating). A
-// loop that reports no syncs has every frame count, as before; one that
-// never sends afterAnimating is covered only for a sync reported before
-// the release. A tap made while the last tap's answer was undrawn keeps
-// that tap's syncs, so the answer's frame, still to come, counts. A
-// redraw with no sync of its own (Animators, a window grab) would count
-// again; the app has neither.
+// step, and a timer drops any still pending when it runs (the settle
+// timer, and one that frames start while it runs, which taps do not
+// restart): Qt hands on a queued sync report before a timer, so that one
+// was asked for and never made (a frame the loop gave up on after
+// afterAnimating). No timer starts on a frame otherwise: a timer's end
+// asks for one more frame, so a threaded loop would never stop. A loop
+// that reports no syncs has every frame count, as before; one that never
+// sends afterAnimating is covered only for a sync reported before the
+// release. A tap made while the last tap's answer was undrawn keeps that
+// tap's syncs, so the answer's frame, still to come, counts; if it lands
+// on a control, what that brings up is its own, and a frame synced before
+// its release shows what it saw at its press (now seen, and so are the
+// controls the taps before it pressed) but not its answer, which waits
+// for a frame synced after it; a frame reported
+// again with no sync of its own does not. A redraw with no sync of its
+// own (Animators, a window grab) would count again; the app has neither.
+// The threaded loop of Qt's software scene graph draws no frame for a
+// sync that changes nothing, so the settle timer waits on a frame still
+// being drawn only once, and only on the first synced since the tap: a
+// later sync shows that one was dropped.
 //
 // Wall times come from SteadyClock, which never runs back: the tablet
 // setting its clock back between two taps cannot make the second look
@@ -83,18 +94,26 @@ import "SwipeGesture.js" as SwipeGesture
 // a re-tap a hand's width along a wide button the panel has not yet
 // answered, or a finger already on its way to the next choice. Where it
 // lands on a part of the window that answer brought up (the screen it
-// opened, a sheet or dialog it showed), it aims at something nobody saw,
-// near the first tap or not, and is swallowed too. The parts are the
-// window's visible items down to partDepth levels, a Loader counting as
-// one level with what it loaded, as they stood when the first tap was
-// pressed, before its control had it. Taps that count while that answer is
-// still undrawn (a blind tap on a blank spot, one on the top bar) carry
-// those parts on rather than take the window's new ones, and a slide or a
-// cancel then leaves the first tap standing, so a run of blind taps cannot
-// make the unseen screen seen; a frame drawn while a finger is still down
-// does, for that finger's tap. As with the longer window, only a finger's
-// and the pen's event times date such a press, and only a window that
-// reports its frames says when the answer was drawn.
+// opened, a sheet or dialog it showed), or on the control the first tap
+// changed (that button, armed), it aims at something nobody saw, near the
+// first tap or not, and is swallowed too. The parts are the window's
+// visible items down to partDepth levels, a Loader counting as one level
+// with what it loaded, as they stood when the first tap was pressed,
+// before its control had it. Taps that count while that answer is still
+// undrawn (a blind tap on a blank spot, one on the top bar) carry those
+// parts on rather than take the window's new ones, and the controls the
+// taps before them pressed with them, and a slide or a cancel then leaves
+// the first tap standing, so a run of blind taps cannot make the unseen
+// screen seen; a frame drawn while a finger is still down does, for that
+// finger's tap, and so does one drawn before a tap made ahead of it was
+// taken in (an app busy drawing takes input after). A near re-tap after a
+// tap that nothing took is a choice: that tap changed nothing under the
+// finger. But a miss made quickly after a tap keeps what that tap pressed,
+// so a quick near re-tap after it on the control that tap changed is
+// swallowed: a triple tap whose middle tap missed is still one choice. As
+// with the longer window, only a finger's and the pen's event times date
+// such a press, and only a window that reports its frames says when the
+// answer was drawn.
 //
 // It takes no space and no press of its own: its handlers reach the whole
 // window through their margin, the watcher only watches,
@@ -107,14 +126,19 @@ Item {
     // The last tap, as {x, y, released (event time), wall (SteadyClock
     // time when the finger lifted), item, text, checked, state, realClock
     // (event times run with the wall clock), parts (the window's parts
-    // when it was pressed)}; null after a drag or a cancel.
+    // when it was pressed), controls (what it pressed, as {item, text,
+    // checked, state}, after what the taps it carried parts from pressed
+    // whose answers are undrawn), missedAfter (for a miss made quickly
+    // after a tap, what that tap pressed and kept, else [])}; null after a
+    // drag or a cancel.
     property var lastTap: null
     // When the window first drew a frame after the last tap, 0 until then.
     property real tapShownAt: 0
     // A tap that changes nothing on screen brings no frame. Once the app
     // has been free this long after answering it, its answer counts as
-    // drawn, so a later, unrelated frame cannot stretch the window; but a
-    // frame synced since the tap and still being drawn dates it instead.
+    // drawn, so a later, unrelated frame cannot stretch the window; but the
+    // first frame synced since the tap, still being drawn, gets this long
+    // again to date it.
     readonly property int drawnWithin: 250
     // Whether the window reports its drawn frames at all.
     property bool framesReported: false
@@ -127,6 +151,11 @@ Item {
     property int renderedSync: 0
     property int swappedSync: 0
     property int syncedBeforeTap: 0
+    // Taps on a control counted since then while the answer was undrawn,
+    // each as {synced (the syncs made before its release), parts (the
+    // window's parts at its press)}: a frame synced before one's release
+    // shows what that tap saw, not what it brought up.
+    property var carriedAnswers: []
     property var pressed: null
     property bool swallowing: false
     // Swallowed presses, for tests and logs.
@@ -165,6 +194,14 @@ Item {
     function changed(before, now) {
         return now.item !== before.item || now.text !== before.text ||
             now.checked !== before.checked || now.state !== before.state
+    }
+
+    // Whether `now` is one of `controls` (what taps pressed, as {item, text,
+    // checked, state}) and has changed since.
+    function onAControlItChanged(controls, now) {
+        for (var i = 0; i < controls.length; ++i)
+            if (now.item === controls[i].item && doubleTapGuard.changed(controls[i], now)) return true
+        return false
     }
 
     // How long the last tap's answer took to be drawn, as far as it adds
@@ -239,20 +276,36 @@ Item {
         var wallGap = last ? SteadyClock.now() - last.wall : -1
         var delay = last ? doubleTapGuard.answerDelay(last, realClock === true) : 0
         var undrawn = doubleTapGuard.beforeAnswerDrawn(last, gap, wallGap, realClock === true, delay)
+        var quick = last !== null && gap >= 0 && gap < doubleTapGuard.interval + delay &&
+            wallGap >= 0 && wallGap < doubleTapGuard.wallLimit + delay
+        // A first tap that nothing took changed nothing under the finger,
+        // but one made quickly after a tap leaves what that tap pressed to
+        // judge a near re-tap by: a triple tap whose middle tap missed is
+        // still one choice. A press made before the first tap's answer was
+        // drawn is swallowed on the control that tap changed wherever it
+        // lands on it, as a re-tap a hand's width along a wide button, armed
+        // and not yet redrawn.
         doubleTapGuard.swallowing = last !== null && now.item !== null && (
-            (gap >= 0 && gap < doubleTapGuard.interval + delay &&
-             wallGap >= 0 && wallGap < doubleTapGuard.wallLimit + delay &&
-             doubleTapGuard.near(x, y, last.x, last.y) && doubleTapGuard.changed(last, now)) ||
-            (undrawn && doubleTapGuard.inNewPart(now.item, last.parts)))
+            (quick && doubleTapGuard.near(x, y, last.x, last.y) &&
+             (last.item !== null ? doubleTapGuard.changed(last, now)
+              : doubleTapGuard.onAControlItChanged(last.controls.concat(last.missedAfter), now))) ||
+            (undrawn && (doubleTapGuard.inNewPart(now.item, last.parts) ||
+                         doubleTapGuard.onAControlItChanged(last.controls, now))))
         // A swallowed press keeps the first tap's parts. A finger's or the
         // pen's press that counts carries them on while that tap's answer
         // is undrawn, and otherwise takes the window's parts afresh, before
-        // its control has it.
+        // its control has it: so does one made before the answer's frame but
+        // taken in after it, as one whose finger was down through it does.
         var counts = !doubleTapGuard.swallowing && realClock === true
+        var blind = counts && undrawn && doubleTapGuard.tapShownAt === 0
         doubleTapGuard.pressed = {x: x, y: y, control: now, time: time, wall: SteadyClock.now(),
             realClock: realClock === true,
-            parts: !counts ? null : undrawn ? last.parts : doubleTapGuard.parts(),
-            carried: counts && undrawn}
+            parts: !counts ? null : blind ? last.parts : doubleTapGuard.parts(),
+            carried: blind,
+            partsAtPress: blind && now.item !== null ? doubleTapGuard.parts() : null,
+            // A blind miss carries them anyway.
+            missedAfter: quick && !blind && now.item === null ?
+                last.controls.concat(last.missedAfter) : []}
         if (doubleTapGuard.swallowing) doubleTapGuard.swallowedCount += 1
     }
 
@@ -261,6 +314,7 @@ Item {
         doubleTapGuard.pressed = null
         if (!pressed) {
             doubleTapGuard.lastTap = null
+            doubleTapGuard.carriedAnswers = []
             return
         }
         if (!doubleTapGuard.near(x, y, pressed.x, pressed.y) &&
@@ -281,26 +335,45 @@ Item {
             var last = doubleTapGuard.lastTap
             doubleTapGuard.lastTap = {x: x, y: y, released: time, wall: lifted,
                 item: last.item, text: last.text, checked: last.checked, state: last.state,
-                realClock: pressed.realClock, parts: last.parts}
+                realClock: pressed.realClock, parts: last.parts, controls: last.controls,
+                missedAfter: last.missedAfter}
         } else {
             var c = pressed.control
+            var pressedNow = {item: c.item, text: c.text, checked: c.checked, state: c.state}
+            // A tap that carries the last one's parts carries what it
+            // pressed too: a run of blind taps leaves the first's control as
+            // unseen as its screen.
+            var before = pressed.carried && doubleTapGuard.lastTap ? doubleTapGuard.lastTap.controls : []
             doubleTapGuard.lastTap = {x: x, y: y, released: time, wall: lifted,
                 item: c.item, text: c.text, checked: c.checked, state: c.state,
-                realClock: pressed.realClock, parts: pressed.parts}
+                realClock: pressed.realClock, parts: pressed.parts,
+                controls: before.concat([pressedNow]), missedAfter: pressed.missedAfter}
             doubleTapGuard.tapShownAt = 0
             // Every sync asked for by now was made before the answer, but a
             // tap made while the last one's answer was undrawn (it carried
             // that tap's parts) leaves that answer's frame to come, and it
-            // still marks what was seen: it keeps that tap's syncs.
-            if (!pressed.carried)
-                doubleTapGuard.syncedBeforeTap = doubleTapGuard.syncsReported + doubleTapGuard.syncsPending
+            // still marks what was seen: it keeps that tap's syncs. One on a
+            // control may bring up more, which no frame synced before its
+            // release shows; one that nothing takes brings up nothing.
+            var synced = doubleTapGuard.syncsReported + doubleTapGuard.syncsPending
+            if (!pressed.carried) {
+                doubleTapGuard.syncedBeforeTap = synced
+                doubleTapGuard.carriedAnswers = []
+            } else if (pressed.partsAtPress) {
+                doubleTapGuard.carriedAnswers.push({synced: synced, parts: pressed.partsAtPress,
+                                                    control: pressedNow})
+            }
+            answerSettle.waited = false
             answerSettle.restart()
         }
         doubleTapGuard.swallowing = false
     }
 
     function keepLastTapOnlyIfUndrawn() {
-        if (doubleTapGuard.tapShownAt !== 0) doubleTapGuard.lastTap = null
+        if (doubleTapGuard.tapShownAt !== 0) {
+            doubleTapGuard.lastTap = null
+            doubleTapGuard.carriedAnswers = []
+        }
         doubleTapGuard.swallowing = false
     }
 
@@ -320,19 +393,40 @@ Item {
         else doubleTapGuard.renderedSync = sync
         // First word of a frame synced before the last tap was answered.
         if (sync > seen && sync <= doubleTapGuard.syncedBeforeTap) return
+        // Synced before a carried tap's release: what that tap saw at its
+        // press is seen now, but not what it brought up, and the taps
+        // before it have their answers drawn.
+        var answers = doubleTapGuard.carriedAnswers
+        while (answers.length > 0 && answers[0].synced < sync) answers.shift()
+        if (answers.length > 0 && sync > seen) {
+            var last = doubleTapGuard.lastTap
+            if (last !== null) {
+                last.parts = answers[0].parts
+                var from = last.controls.indexOf(answers[0].control)
+                if (from > 0) last.controls = last.controls.slice(from)
+            }
+            if (doubleTapGuard.pressed && doubleTapGuard.pressed.carried)
+                doubleTapGuard.pressed.parts = answers[0].parts
+            return
+        }
         // A finger still down now sees what it carried parts past.
         if (doubleTapGuard.pressed && doubleTapGuard.pressed.carried) {
             doubleTapGuard.pressed.parts = doubleTapGuard.parts()
             doubleTapGuard.pressed.carried = false
         }
-        if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0)
+        if (doubleTapGuard.lastTap !== null && doubleTapGuard.tapShownAt === 0) {
             doubleTapGuard.tapShownAt = SteadyClock.now()
+            doubleTapGuard.carriedAnswers = []
+        }
     }
 
     Connections {
         target: doubleTapGuard.Window.window
         function onAfterAnimating() {
             doubleTapGuard.syncsPending = Math.min(doubleTapGuard.syncsPending + 1, 2)
+            // Only while the settle timer runs: started on every frame, it
+            // would ask for the next one when it ended, and so on for ever.
+            if (answerSettle.running && !pendingSweep.running) pendingSweep.start()
         }
         function onAfterSynchronizing() {
             doubleTapGuard.syncsReported += 1
@@ -345,6 +439,8 @@ Item {
     Timer {
         id: answerSettle
         interval: doubleTapGuard.drawnWithin
+        // Whether it has already waited once on the answer's frame.
+        property bool waited: false
         onTriggered: {
             // Qt hands on a queued sync report before a timer, so one still
             // pending now was asked for and never made (a frame the loop
@@ -352,18 +448,32 @@ Item {
             // first frame.
             doubleTapGuard.syncsPending = 0
             if (doubleTapGuard.lastTap === null || doubleTapGuard.tapShownAt !== 0) return
-            // A frame synced since the tap and still being drawn (by a
-            // render thread) dates the answer, unless it takes past
-            // wallLimit.
-            var drawn = Math.max(doubleTapGuard.renderedSync, doubleTapGuard.swappedSync)
-            var drawing = doubleTapGuard.framesReported &&
-                doubleTapGuard.syncsReported > Math.max(doubleTapGuard.syncedBeforeTap, drawn)
-            if (drawing && SteadyClock.now() - doubleTapGuard.lastTap.wall < doubleTapGuard.wallLimit) {
+            // The first frame synced since the tap, still being drawn (by a
+            // render thread), dates the answer: it gets one more wait. A
+            // later sync means it was dropped instead, as the software
+            // threaded loop drops a frame that changes nothing, and neither
+            // it nor that later one, which is not the tap's, is waited on.
+            var answers = doubleTapGuard.carriedAnswers
+            var before = answers.length > 0 ? answers[answers.length - 1].synced : doubleTapGuard.syncedBeforeTap
+            var drawing = doubleTapGuard.framesReported && doubleTapGuard.syncsReported === before + 1
+            if (drawing && !answerSettle.waited) {
+                answerSettle.waited = true
                 answerSettle.restart()
                 return
             }
             doubleTapGuard.tapShownAt = SteadyClock.now()
+            doubleTapGuard.carriedAnswers = []
         }
+    }
+
+    // Drops a sync still pending, as the settle timer does, when taps come
+    // too fast for that timer to run; any timer is late enough. Frames
+    // start it only while the settle timer runs.
+    Timer {
+        id: pendingSweep
+        objectName: "doubleTapGuardPendingSweep"
+        interval: 100
+        onTriggered: doubleTapGuard.syncsPending = 0
     }
 
     // Takes the press it was enabled for, so nothing under it has it.

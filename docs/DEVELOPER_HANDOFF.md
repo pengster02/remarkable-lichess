@@ -1847,6 +1847,191 @@ Offscreen on 6.12.1 it passed seeds 9616–9619 (3,327 taps; all 167 quick
 re-taps on a changed control swallowed), and the stock mouse monkey seeds
 9620–9623.
 
+Round 151 had that change reviewed afresh and ran the all-touch monkey on
+the threaded loop on 6.8.3 and 6.9.3 too, and both found something; all
+three fixes are in `DoubleTapGuard.qml`. On 6.9.3 the monkey saw a
+deliberate second tap made 1.6 s after the first swallowed. The threaded
+loop of Qt's software scene graph draws no frame for a sync that changes
+nothing (its render-loop log says "no changes, render aborted", for about
+a quarter of the monkey's syncs), and the settle timer, waiting on a frame
+synced since the tap and still being drawn, waited on such a sync until
+`wallLimit`, so the double-tap time grew by 1.5 s. (The 6.8.3 and 6.9.3
+runs got the software scene graph because their runner scripts force the
+offscreen platform, which has no OpenGL; asked for `xcb`, those runs were
+offscreen all the same. The software loop skips such syncs on 6.4.2 and
+6.12.1 too; the GPU threaded loop draws every sync on all of them. A
+second review found the version split first written here was really
+this.) It now waits once (250 ms more), and only on the first sync since
+the tap: a later sync shows that one was dropped. The review found that a
+tap on a control made while the last tap's answer was undrawn, which keeps
+that tap's syncs since round 150, had its own answer dated by the last
+tap's frame, synced before its release: a tap on the game-actions sheet it
+opened went through before the sheet was drawn, and a re-tap on the Resign
+it armed could confirm it before Resign's frame where that frame took
+longer than the double-click interval. Such a tap now leaves its answer
+undated until a frame synced after its release; a frame synced before
+shows what it saw at its press, which then counts as seen. A carried tap
+that nothing takes brings nothing up and adds nothing. And a lost sync
+(afterAnimating with no sync) was dropped only by the settle timer, which
+each counted tap restarts, so while taps came closer than 250 ms it cost
+every tap's first frame; a timer of its own, which frames start and taps
+do not restart, drops it now.
+
+The monkey's copy needed a fix of its own: it took the first frame
+reported after a release for that tap's answer, which on a threaded loop
+can be one synced before the release. It flagged a swallow 52 ms after such
+a frame where the guard had the board screen undrawn, rightly: the board's
+frame was synced about 1 ms before the press. It now counts only a frame
+whose afterAnimating came after the release, since the GUI thread is held
+through each sync.
+
+Five tests (seven cases) pin these in `tst_double_tap.qml`: a dropped frame
+stretches no double tap, with and without a later sync; a carried tap's
+own sheet is not shown by the first tap's frame, with that frame's sync
+reported before or pending at the second tap; a carried tap's double-tap
+time runs from its own frame; a lost sync is dropped while taps come
+quickly; and a carried tap on a control sees the first answer at its
+frame. The guard as of round 150 fails six of the seven (the last guards
+the new code), and taking out each part of the fix fails the case meant
+for it: the single wait (the dropped frame with no later sync, and round
+150's frame never reported), waiting only on the first sync (the dropped
+frame with a later one), the carried answers (both sheet cases and the
+Resign re-tap), leaving out taps that nothing takes (round 150's blind
+tap), the parts a frame shows (the carried tap on a control), and the
+sweep (the lost sync).
+
+A second review of those changes, before they were committed, found that
+the sweep itself kept threaded loops drawing. Every frame's afterAnimating
+started it, a timer's end asks the window for one more frame, and that
+frame started it again: about nine frames a second for ever, the window
+never idle, on the GPU threaded loop (6.4.2, 6.8.3, 6.9.3, 6.12.1, all
+drawn) and the software one (syncs only); the basic loop is not affected,
+so the suite could not see it. On the tablet that would be a panel that
+never rests. Frames now start the sweep only while the settle timer runs,
+which only a tap starts (it then waits once more at most), and the window
+is still again within half a second of the last tap (0 frames at rest,
+measured on both threaded loops). It also found that a frame reported
+again with no
+sync of its own never dated a carried tap's answer, against the rule
+that on a loop reporting no syncs every frame counts: the carried rule
+now applies, like the one above it, only to a sync's first report, and an
+answer dated leaves no carried tap waiting. And it found three older
+gaps, which the round 150 guard has too. A tap made before the answer's
+frame but taken in after it (an app busy drawing takes input after) kept
+the answer unseen, so for up to half a second a tap on the screen already
+drawn was swallowed: it now takes the window's parts afresh, as a tap
+whose finger was down through the frame does. (So a second such tap, also
+made before that frame and taken in after the first, is judged against
+what the first was taken in on, not against what was on screen when it
+was made: it needs two taps made blind before one frame, the second a
+finger's lift after the first.) A blind re-tap on the control the first
+tap changed counted wherever it landed past the re-tap radius: Resign is
+792 px wide, so a second tap a hand's width along it, made before
+"Confirm resign" was drawn, confirmed the resignation (the review had it
+land on Keep playing, which the button's column puts below only once laid
+out). It is now the first tap's, as a tap on a part that answer brought
+up is, and a blind tap elsewhere in between does not let it through: taps
+that carry the first's parts carry the controls the taps before them
+pressed too. And a quick tap onto a button just after a tap beside it
+that nothing took was swallowed as a changed control: a tap that nothing
+takes changes nothing under the finger, so it is now a choice (but see
+the third review below).
+
+Five more tests (eight cases) pin these: a frame starts none of the
+guard's timers once the answer is drawn; a frame with no sync of its own
+dates a carried tap's answer; a blind tap taken in after the frame leaves
+the answer seen; a far re-tap along the button it armed is the first
+tap's before that frame, a blind tap in between or not, and a choice
+after it; and a quick tap after a miss is a choice, from a finger or a
+mouse. The version reviewed fails seven of the eight (all but the re-tap
+made after the frame), and taking out each part of these fixes fails the
+case meant for it and no other: the sweep's gate (the timers), the
+sync's first report and the clearing of carried taps (the frame with no
+sync of its own), fresh parts for a press taken in after the frame (the
+blind tap taken in after it), the rule for the control the first tap
+changed (both re-taps made before the frame, and the armed Resign of the
+third review's test below), and the controls blind taps carry, or a check
+of the last tap's alone (the blind tap in between).
+
+A third review, of the guard with those fixes, found two more, both new
+with them. The quick tap after a miss let a triple tap whose middle tap
+missed confirm an armed action: Sign out tapped and drawn armed, a quick
+tap 12 px above it where nothing takes a press, and a quick third tap on
+the button near that miss sent LogOut, where the round 150 guard
+swallowed the third tap as a change from the miss. (Board actions are not
+exposed: inside the sheet a background takes every press, so no tap there
+misses.) A miss made within the double-tap time of a tap now keeps what
+that tap pressed, and what it kept, and a quick near re-tap after the
+miss on a control one of those changed is swallowed. A miss made later,
+the armed button seen, keeps nothing, so a re-tap onto the button after
+it is a choice, as the second review meant, and so is one after a miss
+with no tap before it. And a frame that showed a carried tap's press
+moved the parts on but kept the controls the taps before it pressed: tap
+1 arms Offer draw, tap 2, made before tap 1's frame, arms Resign, tap 1's
+frame is drawn with "Confirm draw offer", and a confirm far along the
+armed draw button, made while tap 2's frame was still being drawn (up to
+half a second), was swallowed. Each carried answer now names the control
+its tap pressed, and the frame that shows that press drops the controls
+of the taps before it, so the list no longer grows through a run of
+carried taps either. The review also noted that the control rule asks
+whether a control changed since a tap pressed it, not whether that tap
+changed it, so a change a later carried tap made counts too; that is
+harmless, as the window closes at the next frame, and the guard's comment
+now says what it checks.
+
+Three tests (six cases) pin these: a triple tap whose middle tap missed
+is one choice, as when the middle tap lands on the button, and the third
+tap a choice when the miss came after the double-tap time; the same with
+touch taps through the app sends no LogOut; and a far confirm on a
+control an earlier frame showed armed is a choice, where one along Resign,
+armed and undrawn, is still the second tap's. The guard reviewed fails
+three of the six (both missed middle taps and the drawn draw offer), the
+version reviewed second fails 9 of the file's 58 cases and the round 150
+guard 15, and taking out each part fails the case meant for it and no
+other: a miss that keeps nothing (both missed middle taps), one that
+keeps it however late it comes (the late miss), a frame that keeps the
+earlier taps' controls (the draw offer), and one that drops the shown
+tap's own (Resign). Judged as at round 150, a tap after a miss as a
+change from it, the guard fails the late miss and both of the second
+review's quick taps after a miss.
+
+With all three reviews' fixes, `tst_double_tap.qml` passes (58) on 6.4.2,
+6.5.3, 6.7.3, 6.8.3, 6.9.3 and 6.12.1, on the GPU threaded loop on 6.4.2,
+6.7.3, 6.8.3, 6.9.3 and 6.12.1, and on the software threaded loop on 6.4.2
+and 6.12.1; the full suite passes (3499) on 6.4.2, 6.8.3 and 6.12.1; and
+at rest the window draws no frame on either threaded loop. The all-touch
+monkey ran on the GPU threaded loop of 6.4.2, 6.8.3 and 6.12.1 and the
+software one of 6.9.3: 32 seeds on the guard as it stood before the third
+review (9670–9701: 25,444 touch taps; all 1,056 quick re-taps on a changed
+control swallowed, none of 848 slow ones, and all 1,781 far swallows
+before the frame, none inside the 30 ms allowance), then 8 on the final
+guard (9702–9709: 5,717 taps; all 240 quick re-taps on a changed control
+swallowed, none of 204 slow ones, all 397 far swallows before the frame).
+Three seeds stopped, none on the guard. Seed 9680 (software loop) flagged
+a swallow "with no earlier touch tap": the monkey's copy forgot its last
+touch tap when the guard swallowed a swipe; with it kept, the seed passes
+all 1,782 steps. Seed 9701 (GPU loop, 6.4.2) saw a text shown but not
+drawn just after a screen turn, and it did not happen again: replays on
+this guard and on round 150's passed 1,782 and 1,801 steps. Seed 9709
+(GPU loop, 6.4.2) stopped at step 66 on a tap "not delivered" to the
+screen refresh's own MouseArea, the one that blocks taps during the
+flash, made 8 ms after the monkey's last tap at the same point: Qt makes
+that press a double click, which a bare MouseArea leaves, so it never
+clicks, and the flash then ended. (The monkey's "went through to what was
+under it" is fixed wording, not something it checks.) The seed stops the
+same way on round 150's guard and passes all its steps with slightly
+different timing. A scratch probe put a MouseArea, a TapHandler and a
+DragHandler under the flash and tapped during it (8, 24 and 100 ms apart,
+by touch and by mouse). No MouseArea beneath saw a press on any version
+from 6.4.2 to 6.12.1. A TapHandler beneath saw some taps on 6.5.3 only (in
+three runs of four), and a drag reached the DragHandler on every version,
+since Qt hands each press on to the handlers beneath once an item has
+taken it. The app's only TapHandler is the guard's, above the flash, and
+its page and refresh swipes judge a press by the topmost item that takes
+it, here the flash's MouseArea. So nothing turns a page under the flash,
+and a diagonal swipe begun during the flash and lifted after it asks for
+another refresh.
+
 RequestCooldown against
 tst_request_cooldown.qml left 38 of 77 changes. The routing tests of waits
 past Qt's timer limit catch the cap and the `sampledAt` hook, and two gaps
@@ -3999,7 +4184,8 @@ draws through the window's own `renderSceneGraph`). Double-tap
 Settings on Home: Settings opens and nothing on it takes the second tap
 (Sign out stays shut). Tap History and, before it has drawn, tap where a
 card will be: no game opens. A second tap after the screen has drawn
-works as usual. If the tap on History's card does open a game, the tablet
+works as usual. Tap Sign out, then quickly tap just above it and on it
+again: it stays armed, and nobody is signed out. If the tap on History's card does open a game, the tablet
 reports no frames, and the guard keeps only the plain double-tap time and
 radius (the Settings double tap is still caught then). Since round 149 the
 guard matches each frame to its sync, so a loop that draws on a render
@@ -4007,7 +4193,13 @@ thread of its own is covered as one on the GUI thread is, provided it
 sends afterAnimating; one that reports no syncs has every frame count, as
 before. If `EPRenderLoop` draws on its own thread without afterAnimating,
 a frame synced before a tap and reported after it can still be taken for
-the answer.
+the answer. A sync it does not draw (as the threaded loop of Qt's
+software scene graph skips one that changes nothing) holds the answer
+undated for 250 ms more at most. Left alone after a tap, the window should
+go still within half a second: no frames at rest. If it keeps drawing
+(the panel keeps refreshing, or the battery drains on an idle screen), a
+timer is being restarted by the frames it causes, as the guard's sweep was
+before round 151's second review.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both

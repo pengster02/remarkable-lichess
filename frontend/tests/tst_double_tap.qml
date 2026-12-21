@@ -810,4 +810,590 @@ TestCase {
             verify(guard.tapShownAt > 0)
         }
     }
+
+    // A threaded loop syncs a frame that changes nothing and draws none.
+    // The settle timer waits on the first frame synced since the tap only
+    // once, and not at all once a later sync shows it dropped, so such a
+    // frame cannot stretch the double-tap time towards wallLimit and
+    // swallow a deliberate second tap.
+    function test_aDroppedFrameStretchesNoDoubleTap_data() {
+        return [{tag: "a later sync", later: true}, {tag: "no later sync", later: false}]
+    }
+
+    function test_aDroppedFrameStretchesNoDoubleTap(data) {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        wait(guard.wallLimit + 100)
+        var wall = 50000
+        SteadyClock.reset(function() { return wall })
+        var window = app.Window.window
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        window.afterAnimating()
+        window.afterSynchronizing()
+        if (data.later) {
+            window.afterAnimating()
+            window.afterSynchronizing()
+        }
+        wall += guard.drawnWithin
+        fireAnswerSettle()
+        if (!data.later) {
+            compare(guard.tapShownAt, 0)
+            wall += guard.drawnWithin
+            fireAnswerSettle()
+        }
+        compare(guard.tapShownAt, wall)
+        var gap = guard.interval + 2 * guard.drawnWithin + 100
+        wall = 50000 + gap
+        verify(guard.control(p.x, p.y).item !== null, "Settings has a control where Home's was")
+        guard.press(p.x, p.y, 1001 + gap, true)
+        verify(!guard.swallowing)
+        guard.release(p.x, p.y, 1002 + gap)
+        compare(guard.swallowedCount, 0)
+        SteadyClock.reset()
+    }
+
+    // A tap on a control counted while the first tap's answer was undrawn
+    // can bring up more of its own. The first tap's frame, synced before
+    // the second tap's release and reported after it, shows the first
+    // answer only: a tap on the second tap's sheet, not yet drawn, is
+    // swallowed.
+    function test_aCarriedTapsOwnAnswerIsNotShownByTheFirstTapsFrame_data() {
+        return [{tag: "sync reported before tap 2", early: true},
+                {tag: "sync pending at tap 2", early: false}]
+    }
+
+    function test_aCarriedTapsOwnAnswerIsNotShownByTheFirstTapsFrame(data) {
+        openBoardActions()
+        screen.item.showGameActions = false
+        var actions = centre(findChild(app, "boardGameActionsButton"))
+        wait(guard.wallLimit + 100)
+        var g1 = findChild(app, "boardSquare-g1")
+        var from = g1.mapToItem(app, g1.width / 2, g1.height / 2)
+        verify(!guard.near(from.x, from.y, actions.x, actions.y))
+        var window = app.Window.window
+        guard.press(from.x, from.y, 1000, true)
+        guard.release(from.x, from.y, 1001)
+        screen.item.onSquareTapped("g1")
+        window.afterAnimating()
+        if (data.early) window.afterSynchronizing()
+        guard.press(actions.x, actions.y, 1101, true)
+        verify(!guard.swallowing)
+        verify(guard.pressed.carried, "tap 2 carries tap 1's parts")
+        guard.release(actions.x, actions.y, 1102)
+        screen.item.showGameActions = true
+        if (!data.early) window.afterSynchronizing()
+        window.afterRendering()
+        window.frameSwapped()
+        compare(guard.tapShownAt, 0, "tap 1's frame does not show tap 2's sheet")
+        var resign = find(app, "confirmActionPrimary", "Resign")
+        var q = resign.mapToItem(app, resign.width / 2, resign.height / 2)
+        verify(!guard.near(q.x, q.y, actions.x, actions.y))
+        verify(within(guard.control(q.x, q.y).item, findChild(app, "gameActionsLoader").item), "the sheet takes the press")
+        guard.press(q.x, q.y, 1201, true)
+        verify(guard.swallowing, "a tap on the undrawn sheet is swallowed")
+        guard.release(q.x, q.y, 1202)
+        window.afterAnimating()
+        window.afterSynchronizing()
+        window.afterRendering()
+        verify(guard.tapShownAt > 0, "the sheet's own frame dates it")
+    }
+
+    // Nor does that frame start a carried tap's double-tap time: Resign,
+    // armed by the second tap, keeps its re-tap swallowed until its own
+    // frame is drawn.
+    function test_aCarriedTapsDoubleTapTimeRunsFromItsOwnFrame() {
+        openBoardActions()
+        var draw = find(app, "confirmActionPrimary", "Offer draw")
+        var resign = find(app, "confirmActionPrimary", "Resign")
+        var d = centre(draw)
+        var r = centre(resign)
+        verify(!guard.near(d.x, d.y, r.x, r.y))
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        var wall = 50000
+        SteadyClock.reset(function() { return wall })
+        guard.press(d.x, d.y, 1000, true)
+        guard.release(d.x, d.y, 1001)
+        draw.clicked()
+        window.afterAnimating()
+        window.afterSynchronizing()
+        wall = 50100
+        guard.press(r.x, r.y, 1101, true)
+        verify(!guard.swallowing)
+        verify(guard.pressed.carried)
+        guard.release(r.x, r.y, 1102)
+        resign.clicked()
+        verify(resign.text !== "Resign", "armed")
+        wall = 50170
+        window.afterRendering()
+        window.frameSwapped()
+        window.afterAnimating()
+        window.afterSynchronizing()
+        wall = 50100 + guard.interval + 120
+        guard.press(r.x + 20, r.y, 1102 + guard.interval + 120, true)
+        var swallowed = guard.swallowing
+        guard.release(r.x + 20, r.y, 1103 + guard.interval + 120)
+        SteadyClock.reset()
+        verify(swallowed, "a re-tap on Resign before its armed frame is drawn is swallowed")
+    }
+
+    function pendingSweep() {
+        var kids = guard.resources
+        for (var i = 0; i < kids.length; ++i)
+            if (kids[i] && kids[i].objectName === "doubleTapGuardPendingSweep") return kids[i]
+        return null
+    }
+
+    // A sync lost after its afterAnimating is dropped by a timer that
+    // frames start and taps do not restart, so while taps come closer than
+    // the settle time it still costs one answer, not every tap's.
+    function test_aLostSyncIsDroppedWhileTapsComeQuickly() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var spot = centre(findChild(app, "homeGameHistory"))
+        verify(!guard.near(p.x, p.y, spot.x, spot.y))
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        window.afterAnimating()
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        for (var i = 0; i < 2; ++i) {
+            window.afterAnimating()
+            window.afterSynchronizing()
+            window.afterRendering()
+            window.frameSwapped()
+        }
+        verify(guard.tapShownAt > 0)
+        var sweep = pendingSweep()
+        verify(sweep !== null, "the guard has a timer for pending syncs")
+        verify(sweep.running, "frames started it")
+        sweep.triggered()
+        compare(guard.syncsPending, 0)
+        guard.press(spot.x, spot.y, 1151, true)
+        verify(!guard.swallowing)
+        verify(!guard.pressed.carried)
+        guard.release(spot.x, spot.y, 1152)
+        app.navigateTo("GameHistoryScreen.qml")
+        window.afterAnimating()
+        window.afterSynchronizing()
+        window.afterRendering()
+        window.frameSwapped()
+        verify(guard.tapShownAt > 0, "the second tap's answer is dated at its own frame")
+    }
+
+    // A carried tap on a control that brings nothing up: the first tap's
+    // frame, synced before its release, still shows the first answer, so
+    // a tap on the screen that answer opened is a choice even before the
+    // second tap's own answer is dated.
+    function test_aCarriedTapOnAControlSeesTheFirstAnswerAtItsFrame() {
+        openHome()
+        app.navigateTo("SettingsScreen.qml")
+        var back = centre(findChild(app, "topBarBackButton"))
+        var first = centre(findChild(findChild(app, "darkModeSetting"), "settingsToggleTapArea"))
+        verify(!guard.near(back.x, back.y, first.x, first.y))
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        guard.press(first.x, first.y, 1000, true)
+        guard.release(first.x, first.y, 1001)
+        app.navigateTo("GameHistoryScreen.qml")
+        window.afterAnimating()
+        window.afterSynchronizing()
+        compare(guard.control(back.x, back.y).item, findChild(app, "topBarBackButton"))
+        guard.press(back.x, back.y, 1101, true)
+        verify(!guard.swallowing)
+        verify(guard.pressed.carried, "tap 2 carries tap 1's parts")
+        guard.release(back.x, back.y, 1102)
+        window.afterRendering()
+        window.frameSwapped()
+        var h = null
+        for (var y = 0; !h && y < app.height; y += 20)
+            for (var x = 0; !h && x < app.width; x += 20)
+                if (within(guard.control(x, y).item, screen.item) && !guard.near(x, y, back.x, back.y)) h = {x: x, y: y}
+        verify(h !== null, "History takes a press somewhere")
+        guard.press(h.x, h.y, 1252, true)
+        verify(!guard.swallowing, "History was drawn by the first tap's frame")
+        guard.release(h.x, h.y, 1253)
+        compare(guard.swallowedCount, 0)
+    }
+
+    // Whether any of the guard's timers runs.
+    function guardTimerRunning() {
+        var kids = guard.resources
+        for (var i = 0; i < kids.length; ++i)
+            if (kids[i] && "triggeredOnStart" in kids[i] && kids[i].running) return true
+        return false
+    }
+
+    // A timer's end asks the window for one more frame, so a timer that
+    // every frame started would keep a threaded render loop drawing for
+    // ever. Once the answer is drawn and the settle timer has run, a frame
+    // starts none of the guard's timers.
+    function test_aFrameStartsNoTimerOnceTheAnswerIsDrawn() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        tryVerify(function() { return guard.tapShownAt > 0 }, 2000, "Settings drawn")
+        tryVerify(function() { return !guardTimerRunning() }, 2000, "the guard's timers ran out")
+        window.afterAnimating()
+        window.afterSynchronizing()
+        window.afterRendering()
+        window.frameSwapped()
+        verify(!guardTimerRunning(), "a frame started a timer")
+        wait(300)
+        verify(!guardTimerRunning(), "a frame started a timer")
+    }
+
+    // A frame reported again with no sync of its own after a carried tap on
+    // a control (a loop that reports no syncs) counts, as every frame does
+    // on such a loop: it dates that tap's answer, and a tap on the sheet it
+    // drew, made after it, is a choice.
+    function test_aFrameWithNoSyncOfItsOwnDatesACarriedTapsAnswer() {
+        openBoardActions()
+        screen.item.showGameActions = false
+        var actions = centre(findChild(app, "boardGameActionsButton"))
+        wait(guard.wallLimit + 100)
+        var g1 = findChild(app, "boardSquare-g1")
+        var from = g1.mapToItem(app, g1.width / 2, g1.height / 2)
+        var window = app.Window.window
+        var wall = 50000
+        SteadyClock.reset(function() { return wall })
+        guard.press(from.x, from.y, 1000, true)
+        guard.release(from.x, from.y, 1001)
+        screen.item.onSquareTapped("g1")
+        wall = 50100
+        guard.press(actions.x, actions.y, 1101, true)
+        verify(!guard.swallowing)
+        verify(guard.pressed.carried, "the second tap carries the first's parts")
+        guard.release(actions.x, actions.y, 1102)
+        screen.item.showGameActions = true
+        wall = 50150
+        var reported = guard.syncsReported
+        window.afterRendering()
+        window.frameSwapped()
+        compare(guard.syncsReported, reported, "no sync reported")
+        compare(guard.tapShownAt, 50150)
+        compare(guard.carriedAnswers.length, 0, "a dated answer leaves no carried tap waiting")
+        var resign = find(app, "confirmActionPrimary", "Resign")
+        var q = resign.mapToItem(app, resign.width / 2, resign.height / 2)
+        verify(!guard.near(q.x, q.y, actions.x, actions.y))
+        wall = 50250
+        guard.press(q.x, q.y, 1202, true)
+        var swallowed = guard.swallowing
+        guard.release(q.x, q.y, 1203)
+        SteadyClock.reset()
+        verify(!swallowed, "a tap 50 ms after the sheet was drawn counts")
+    }
+
+    // An app busy drawing takes input after: a tap made before the first
+    // tap's answer was drawn, on a spot nothing takes, can be taken in only
+    // after that frame. Once drawn, the answer stays seen: a tap made on
+    // it after the frame is a choice.
+    function test_aBlindTapTakenInAfterTheFrameLeavesTheAnswerSeen() {
+        openHome()
+        var p = centre(findChild(app, "homeSettings"))
+        var bar = findChild(app, "connectivityBar")
+        var title = bar.mapToItem(app, bar.width / 2, bar.height / 2)
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        var wall = 50000
+        SteadyClock.reset(function() { return wall })
+        guard.press(p.x, p.y, 1000, true)
+        guard.release(p.x, p.y, 1001)
+        app.navigateTo("SettingsScreen.qml")
+        wall = 50150
+        window.afterAnimating()
+        window.afterSynchronizing()
+        window.afterRendering()
+        window.frameSwapped()
+        compare(guard.tapShownAt, 50150)
+        // Made 49 ms after the lift, before the frame; taken in at 50160.
+        wall = 50160
+        compare(guard.control(title.x, title.y).item, null)
+        guard.press(title.x, title.y, 1050, true)
+        verify(!guard.swallowing)
+        guard.release(title.x, title.y, 1060)
+        var darkMode = findChild(findChild(app, "darkModeSetting"), "settingsToggleTapArea")
+        var q = darkMode.mapToItem(app, darkMode.width / 2, darkMode.height / 2)
+        verify(!guard.near(q.x, q.y, title.x, title.y))
+        verify(within(guard.control(q.x, q.y).item, screen.item), "Settings takes the press")
+        wall = 50300
+        guard.press(q.x, q.y, 1200, true)
+        var swallowed = guard.swallowing
+        guard.release(q.x, q.y, 1201)
+        SteadyClock.reset()
+        verify(!swallowed, "Settings was drawn before this tap was made")
+        compare(guard.swallowedCount, 0)
+    }
+
+    // A re-tap a hand's width along a wide button, made before the button
+    // it armed was drawn, aims at the button as it was: where it lands on
+    // the armed button, however far along, it is the first tap's, a blind
+    // tap elsewhere in between or not. Made after that frame, it is a
+    // choice.
+    function test_aFarReTapAlongTheButtonItArmedIsTheFirstTaps_data() {
+        return [{tag: "made before the armed button was drawn", drawn: false, between: false},
+                {tag: "made before, after a blind tap where nothing takes it", drawn: false, between: true},
+                {tag: "made after", drawn: true, between: false}]
+    }
+
+    function test_aFarReTapAlongTheButtonItArmedIsTheFirstTaps(data) {
+        openBoardActions()
+        var resign = find(app, "confirmActionPrimary", "Resign")
+        centre(resign)
+        var a = resign.mapToItem(app, 10, resign.height / 2)
+        wait(guard.wallLimit + 100)
+        compare(guard.control(a.x, a.y).item, resign)
+        // Spots along the button, out of a re-tap's reach from the first.
+        var along = []
+        for (var x = 0; x < app.width; x += 8)
+            if (guard.control(x, a.y).item === resign && !guard.near(x, a.y, a.x, a.y)) along.push(x)
+        var window = app.Window.window
+        var wall = 50000
+        SteadyClock.reset(function() { return wall })
+        guard.press(a.x, a.y, 1000, true)
+        guard.release(a.x, a.y, 1001)
+        resign.clicked()
+        verify(resign.text !== "Resign", "armed")
+        // Laid out as before any frame: Keep playing goes below the button.
+        resign.parent.forceLayout()
+        // The farthest of them still on the button, armed.
+        var b = null
+        for (var i = along.length - 1; i >= 0 && !b; --i)
+            if (guard.control(along[i], a.y).item === resign) b = {x: along[i], y: a.y}
+        verify(b !== null, "the armed button reaches past a re-tap's reach")
+        if (data.between) {
+            var blank = null
+            for (var y = 0; !blank && y < app.height; y += 16)
+                for (var bx = 0; !blank && bx < app.width; bx += 16)
+                    if (guard.control(bx, y).item === null && !guard.near(bx, y, a.x, a.y) &&
+                            !guard.near(bx, y, b.x, b.y)) blank = {x: bx, y: y}
+            verify(blank !== null, "a spot nothing takes")
+            wall = 50100
+            guard.press(blank.x, blank.y, 1100, true)
+            verify(!guard.swallowing)
+            verify(guard.pressed.carried, "a blind tap")
+            guard.release(blank.x, blank.y, 1101)
+        }
+        if (data.drawn) {
+            wall = 50150
+            window.afterAnimating()
+            window.afterSynchronizing()
+            window.afterRendering()
+            window.frameSwapped()
+            compare(guard.tapShownAt, 50150)
+        }
+        wall = 50200
+        guard.press(b.x, b.y, 1200, true)
+        var swallowed = guard.swallowing
+        guard.release(b.x, b.y, 1201)
+        SteadyClock.reset()
+        compare(swallowed, !data.drawn)
+        compare(guard.swallowedCount, data.drawn ? 0 : 1)
+    }
+
+    // A tap that just misses a button changes nothing: a quick tap onto
+    // the button, well within a re-tap's reach, is a choice, from a finger
+    // or a mouse.
+    function test_aQuickTapAfterAMissIsItsOwnChoice_data() {
+        return [{tag: "touch", realClock: true}, {tag: "mouse", realClock: false}]
+    }
+
+    function test_aQuickTapAfterAMissIsItsOwnChoice(data) {
+        openHome()
+        var settings = findChild(app, "homeSettings")
+        centre(settings)
+        wait(guard.wallLimit + 100)
+        // Just past one of the button's edges, where nothing takes a press,
+        // and just inside it.
+        var w = settings.width, h = settings.height
+        var spots = [[-15, h / 2, 15, h / 2], [w + 15, h / 2, w - 15, h / 2],
+                     [w / 2, -15, w / 2, 15], [w / 2, h + 15, w / 2, h - 15]]
+        var miss = null, hit = null
+        for (var i = 0; i < spots.length && !miss; ++i) {
+            var m = settings.mapToItem(app, spots[i][0], spots[i][1])
+            var k = settings.mapToItem(app, spots[i][2], spots[i][3])
+            if (m.x >= 0 && m.y >= 0 && m.x < app.width && m.y < app.height &&
+                    guard.control(m.x, m.y).item === null && guard.control(k.x, k.y).item === settings) {
+                miss = m
+                hit = k
+            }
+        }
+        verify(miss !== null, "a blank spot beside Settings")
+        verify(guard.near(miss.x, miss.y, hit.x, hit.y))
+        guard.press(miss.x, miss.y, 1000, data.realClock)
+        verify(!guard.swallowing)
+        guard.release(miss.x, miss.y, 1001)
+        guard.press(hit.x, hit.y, 1100, data.realClock)
+        verify(!guard.swallowing, "Settings was there all along")
+        guard.release(hit.x, hit.y, 1101)
+        compare(guard.swallowedCount, 0)
+    }
+
+    // Settings with the account section shown and Sign out ready to tap.
+    function openSignOut() {
+        openHome()
+        app.navigateTo("SettingsScreen.qml")
+        compare(screenName(), "SettingsScreen.qml")
+        var primary = findChild(findChild(app, "settingsLogOutAction"), "confirmActionPrimary")
+        // The page's stops come with its layout: reveal the account section
+        // until Sign out is on the screen and stands still.
+        var at = null
+        tryVerify(function() {
+            screen.item.revealAccount()
+            var p = primary.mapToItem(app, 0, 0)
+            var still = at !== null && at.x === p.x && at.y === p.y &&
+                p.y >= 0 && p.y + primary.height <= app.height
+            at = p
+            return still
+        }, 3000, "Sign out is shown and still")
+        centre(primary)
+        return primary
+    }
+
+    // Tap 1 arms Sign out and its frame is drawn. The next tap just misses
+    // the button, where nothing takes it, and a third, near the miss and
+    // quick after it, lands on "Tap again to sign out". A miss made quickly
+    // after tap 1 keeps what tap 1 pressed, so the three are one choice, as
+    // they are when the middle tap lands on the button; a miss made after
+    // the double-tap time, the armed button seen, leaves the third tap a
+    // choice of its own.
+    function test_aTripleTapWhoseMiddleTapMissedIsOneChoice_data() {
+        return [
+            {tag: "middle tap misses", mid: "miss", swallowed: true},
+            {tag: "middle tap lands on the button", mid: "hit", swallowed: true},
+            {tag: "middle tap misses after the double-tap time", mid: "slow miss", swallowed: false}
+        ]
+    }
+
+    function test_aTripleTapWhoseMiddleTapMissedIsOneChoice(data) {
+        var primary = openSignOut()
+        var r = centre(primary)
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        var wall = 50000
+        SteadyClock.reset(function() { return wall })
+        guard.press(r.x, r.y, 1000, true)
+        guard.release(r.x, r.y, 1001)
+        primary.clicked()
+        compare(primary.text, "Tap again to sign out")
+        primary.parent.forceLayout()
+        wall = 50050
+        window.afterAnimating()
+        window.afterSynchronizing()
+        window.afterRendering()
+        window.frameSwapped()
+        compare(guard.tapShownAt, 50050)
+        var top = primary.mapToItem(app, 0, 0).y
+        var miss = {x: r.x + 60, y: top - 12}
+        var hit = {x: r.x + 70, y: top + 15}
+        compare(guard.control(miss.x, miss.y).item, null)
+        compare(guard.control(hit.x, hit.y).item, primary)
+        verify(guard.near(miss.x, miss.y, hit.x, hit.y))
+        var mid = data.mid === "hit" ? {x: r.x + 30, y: top + 30} : miss
+        verify(guard.near(mid.x, mid.y, hit.x, hit.y))
+        // Past the double-tap time, with the 50 ms the answer took.
+        var at = data.mid === "slow miss" ? guard.interval + 100 : 150
+        wall = 50000 + at
+        guard.press(mid.x, mid.y, 1001 + at, true)
+        compare(guard.swallowing, data.mid === "hit")
+        guard.release(mid.x, mid.y, 1002 + at)
+        wall = 50150 + at
+        guard.press(hit.x, hit.y, 1151 + at, true)
+        var swallowed = guard.swallowing
+        guard.release(hit.x, hit.y, 1152 + at)
+        SteadyClock.reset()
+        compare(swallowed, data.swallowed)
+    }
+
+    // The same with touch taps through the app: nothing is sent.
+    function test_aRealTripleTapWhoseMiddleTapMissedSignsNothingOut() {
+        var primary = openSignOut()
+        var r = centre(primary)
+        var top = primary.mapToItem(app, 0, 0).y
+        wait(guard.wallLimit + 100)
+        guard.interval = 5000
+        tapAt(r.x, r.y)
+        compare(primary.text, "Tap again to sign out")
+        tryVerify(function() { return guard.tapShownAt > 0 }, 2000, "the armed button is drawn")
+        var miss = {x: r.x + 60, y: top - 12}
+        var hit = {x: r.x + 70, y: top + 15}
+        compare(guard.control(miss.x, miss.y).item, null)
+        compare(guard.control(hit.x, hit.y).item, primary)
+        tapAt(miss.x, miss.y)
+        wait(20)
+        tapAt(hit.x, hit.y)
+        compare(sent("LogOut").length, 0, "a triple tap signed out")
+        compare(guard.swallowedCount, 1)
+    }
+
+    // Tap 1 arms Offer draw and its frame is synced. Tap 2, made before
+    // that frame was drawn, arms Resign. Tap 1's frame, synced before tap
+    // 2's release, is drawn: it shows "Confirm draw offer", and tap 2's own
+    // frame is still being drawn when the settle timer runs. A confirm far
+    // along the armed draw button is a choice, as its armed face is drawn;
+    // one far along Resign, whose armed face is not, is still tap 2's.
+    function test_aConfirmOnAControlAnEarlierFrameShowedArmed_data() {
+        return [
+            {tag: "on the draw offer, drawn armed", target: "draw", swallowed: false},
+            {tag: "on Resign, armed and undrawn", target: "resign", swallowed: true}
+        ]
+    }
+
+    function test_aConfirmOnAControlAnEarlierFrameShowedArmed(data) {
+        openBoardActions()
+        var draw = find(app, "confirmActionPrimary", "Offer draw")
+        var resign = find(app, "confirmActionPrimary", "Resign")
+        var d = centre(draw)
+        centre(resign)
+        wait(guard.wallLimit + 100)
+        var window = app.Window.window
+        var wall = 50000
+        SteadyClock.reset(function() { return wall })
+        guard.press(d.x, d.y, 1000, true)
+        guard.release(d.x, d.y, 1001)
+        draw.clicked()
+        verify(draw.text !== "Offer draw", "the draw offer is armed")
+        draw.parent.forceLayout()
+        resign.parent.forceLayout()
+        window.afterAnimating()
+        window.afterSynchronizing()
+        var r = resign.mapToItem(app, resign.width / 2, resign.height / 2)
+        compare(guard.control(r.x, r.y).item, resign)
+        verify(!guard.near(d.x, d.y, r.x, r.y))
+        wall = 50100
+        guard.press(r.x, r.y, 1100, true)
+        verify(!guard.swallowing)
+        verify(guard.pressed.carried, "tap 2 is made before tap 1's answer is drawn")
+        guard.release(r.x, r.y, 1101)
+        resign.clicked()
+        verify(resign.text !== "Resign", "Resign is armed")
+        resign.parent.forceLayout()
+        wall = 50170
+        window.afterRendering()
+        window.frameSwapped()
+        compare(guard.tapShownAt, 0, "tap 2's answer is still undrawn")
+        window.afterAnimating()
+        window.afterSynchronizing()
+        wall = 50101 + guard.drawnWithin
+        fireAnswerSettle()
+        compare(guard.tapShownAt, 0, "the settle timer waits on tap 2's frame")
+        var target = data.target === "draw" ? draw : resign
+        var q = target.mapToItem(app, target.width - 12, target.height / 2)
+        compare(guard.control(q.x, q.y).item, target)
+        verify(!guard.near(q.x, q.y, d.x, d.y))
+        verify(!guard.near(q.x, q.y, r.x, r.y))
+        wall = 50450
+        guard.press(q.x, q.y, 1450, true)
+        var swallowed = guard.swallowing
+        guard.release(q.x, q.y, 1451)
+        SteadyClock.reset()
+        compare(swallowed, data.swallowed)
+    }
 }
