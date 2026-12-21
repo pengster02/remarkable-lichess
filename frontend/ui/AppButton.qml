@@ -79,19 +79,25 @@ T.Button {
 
     // Variants: primary (highlighted) = accent fill, critical = dark red
     // fill, secondary (default) = paper fill with a 2 px outline, quiet = no
-    // frame. Pressed is a full inversion for every variant -- more visible at
+    // frame. In dark mode a fill is too near the page to show the button's
+    // shape, so a filled button there also takes a 2 px outline in its
+    // hue's light edge tone. Pressed is a full inversion for every variant -- more visible at
     // e-ink refresh latency than a subtle mid-tone shift. Disabled drops the
     // fill and keeps a light outline with legible (not faint) text.
     background: Rectangle {
         radius: control.cornerRadius
         border.width: control.quiet && !control.pressed
             ? 0
-            : (control.highlighted || control.critical) && control.enabled
+            : (control.highlighted || control.critical) && control.enabled && !theme.darkMode
             ? 0
             : theme.controlBorderWidth
         border.color: !control.enabled
             ? theme.disabledBorder
-            : (control.pressed ? theme.text : theme.buttonBorder)
+            : control.pressed
+            ? theme.text
+            : control.critical
+            ? theme.criticalEdge
+            : (control.highlighted ? theme.accentEdge : theme.buttonBorder)
         color: control.pressed
             ? theme.text
             : !control.enabled || control.quiet

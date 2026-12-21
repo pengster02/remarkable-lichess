@@ -62,6 +62,16 @@ QtObject {
     readonly property color accentText: "#fffaf0"
     readonly property color criticalBackground: "#83382e"
     readonly property color criticalText: "#fffaf0"
+    // The accent and the critical red as an edge or a mark beside the page:
+    // a filled button's outline, a highlighted or focused control's border,
+    // a selected choice's frame, a row's attention rail. In dark mode the
+    // fills are 2.7:1 and 1.8:1 on the page and 2.2:1 and 1.5:1 on a card,
+    // under the 3:1 a control's outline needs, and no blue can be 3:1 on a
+    // card and still keep accentText at 4.5:1 on itself. So there the edges
+    // take light tones of the same hues (6.4:1 and 5.8:1 on a card, more on
+    // the page); on paper they stay the fills, already 5.5:1 and more.
+    readonly property color accentEdge: darkMode ? "#8cc3e0" : accentBackground
+    readonly property color criticalEdge: darkMode ? errorText : criticalBackground
 
     // Dark error text is lifted so it also clears 4.5:1 inside a dark
     // button or text field (was 3.8:1).

@@ -253,6 +253,89 @@ TestCase {
         return found
     }
 
+    property var controlsChecked: []
+    // Shown, enabled controls whose outline comes under `limit`:1 against
+    // what is painted beside it. The outline is the control's background's
+    // border or fill (a button, a field), or for a touch area the rectangle
+    // about its size that holds it (a row, a tile), whichever stands out
+    // more; it is read 4 px outside each edge against the first opaque fill
+    // painted there that is not part of the control, and the weakest side
+    // counts. Left out: controls under a dialog's card or scrim, touch areas
+    // over a quarter of the screen, the result guard's, and controls with
+    // no frame at all (a quiet button or a link: their words mark them).
+    // Each control measured is kept in controlsChecked.
+    function controlsBelowContrast(limit) {
+        var controls = []
+        function walk(item) {
+            if (!item || !item.visible || item.opacity === 0) return
+            var button = item.background !== undefined && item.pressed !== undefined
+            var area = item.acceptedButtons !== undefined && item.pressed !== undefined && item.background === undefined
+            if ((button || area) && item.enabled && item.width > 0 && item.height > 0 &&
+                    item.width * item.height < host.width * host.height / 4 && !/TapGuard$/.test(item.objectName))
+                controls.push(item)
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i])
+        }
+        walk(app)
+        function blend(ink, paper, alpha) {
+            return Qt.rgba(paper.r + (ink.r - paper.r) * alpha, paper.g + (ink.g - paper.g) * alpha,
+                           paper.b + (ink.b - paper.b) * alpha, 1)
+        }
+        var found = []
+        var measured = []
+        for (var k = 0; k < controls.length; k++) {
+            var control = controls[k]
+            var frame = null
+            if (control.background !== undefined) {
+                if (control.background && control.background.border !== undefined) frame = control.background
+            } else {
+                var size = control.width * control.height
+                for (var a = control.parent, depth = 0; a && a !== app && depth < 3 && !frame; a = a.parent, depth++)
+                    if (a.border !== undefined && a.width * a.height <= size * 1.6 && a.width * a.height >= size * 0.6) frame = a
+            }
+            var outlined = frame && frame.border.width >= 1 && frame.border.color.a > 0.5
+            var filled = frame && frame.color.a >= 1
+            if (!outlined && !filled) continue
+            var corner = frame.mapToItem(app, 0, 0)
+            var stack = []
+            paintedAt(app, corner.x + frame.width / 2, corner.y + frame.height / 2, stack)
+            var at = stack.indexOf(frame)
+            var covered = at < 0
+            for (var u = 0; u < at && !covered; u++) {
+                var over = ancestry(stack[u])
+                covered = opaqueFill(stack[u]) && over.indexOf(control) < 0 && over.indexOf(frame) < 0 &&
+                    ancestry(control).indexOf(stack[u]) < 0
+            }
+            if (covered) continue // under a dialog's card or scrim
+            measured.push(control)
+            var alpha = shownOpacity(frame)
+            var sides = [[corner.x - 4, corner.y + frame.height / 2, "left"],
+                         [corner.x + frame.width + 4, corner.y + frame.height / 2, "right"],
+                         [corner.x + frame.width / 2, corner.y - 4, "above"],
+                         [corner.x + frame.width / 2, corner.y + frame.height + 4, "below"]]
+            var weakest = null
+            for (var p = 0; p < sides.length; p++) {
+                var x = sides[p][0], y = sides[p][1]
+                if (x < 0 || y < 0 || x >= host.width || y >= host.height) continue
+                var beside = []
+                paintedAt(app, x, y, beside)
+                var under = null
+                for (var b = 0; b < beside.length && !under; b++)
+                    if (ancestry(beside[b]).indexOf(control) < 0 && opaqueFill(beside[b])) under = beside[b]
+                if (under && ancestry(under).indexOf(frame) >= 0) continue // still inside the frame
+                var paper = under ? under.color : Qt.rgba(1, 1, 1, 1)
+                var ratio = 0
+                if (outlined) ratio = Math.max(ratio, contrast(blend(frame.border.color, paper, alpha), paper))
+                if (filled) ratio = Math.max(ratio, contrast(blend(frame.color, paper, alpha), paper))
+                if (!weakest || ratio < weakest.ratio)
+                    weakest = {ratio: ratio, side: sides[p][2], under: under ? name(under) : "the paper"}
+            }
+            if (weakest && weakest.ratio < limit)
+                found.push(name(control) + " " + weakest.ratio.toFixed(2) + ":1 " + weakest.side + " on " + weakest.under)
+        }
+        controlsChecked = measured
+        return found
+    }
+
     function name(item) {
         var path = []
         for (var a = item; a && a !== app && path.length < 4; a = a.parent)
@@ -498,5 +581,27 @@ TestCase {
         verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
         compare(textsBelowContrast(4.5), [])
         verify(textsChecked.length > 0, "no text measured")
+    }
+
+    // Every control's outline (a button's frame or fill, a row's or tile's
+    // rectangle) stands out by 3:1 from what is painted beside it, on paper
+    // and in dark mode. In dark mode the accent fill was 2.7:1 on the page
+    // and 2.2:1 on a card, so a primary button's shape and a highlighted
+    // board button's frame were faint there (round 189).
+    function test_everyControlOutlineStandsOutFromThePage_data() {
+        var rows = []
+        for (var screenName in screens) for (var dark of [false, true])
+            rows.push({tag: screenName + (dark ? " in dark mode" : " on paper"), screen: screenName, dark: dark})
+        return rows
+    }
+
+    function test_everyControlOutlineStandsOutFromThePage(data) {
+        app.darkMode = data.dark
+        screens[data.screen]()
+        settle()
+        var expected = opened[data.screen]
+        verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
+        compare(controlsBelowContrast(3), [])
+        verify(controlsChecked.length > 0, "no control measured")
     }
 }

@@ -61,6 +61,10 @@ Rectangle {
                     color: mouseArea.pressed
                         ? theme.text
                         : segment.isSelected ? theme.accentBackground : "transparent"
+                    // The fill alone is 2.2:1 on a dark card: the edge marks
+                    // the choice there (on paper it is the fill's own colour).
+                    border.width: segment.isSelected && !mouseArea.pressed ? 2 : 0
+                    border.color: theme.accentEdge
                 }
 
                 Text {

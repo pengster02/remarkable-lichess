@@ -36,7 +36,7 @@ T.Button {
         border.width: control.highlighted && control.enabled ? 2 : 1
         border.color: !control.enabled
             ? theme.disabledBorder
-            : (control.highlighted ? theme.accentBackground : theme.buttonBorder)
+            : (control.highlighted ? theme.accentEdge : theme.buttonBorder)
         color: control.pressed
             ? theme.text
             : !control.enabled

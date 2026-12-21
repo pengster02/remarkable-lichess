@@ -70,7 +70,7 @@ Rectangle {
     color: gameRow.pressed ? theme.text
         : gameRow.canResume ? theme.buttonBackground : theme.background
     border.width: gameRow.attention ? 2 : 1
-    border.color: gameRow.attention ? theme.accentBackground
+    border.color: gameRow.attention ? theme.accentEdge
         : gameRow.canResume ? theme.buttonBorder : theme.cardBorder
 
     // Declared first so the thumbnail's own Content area stacks above it: the
@@ -91,7 +91,7 @@ Rectangle {
         anchors.bottomMargin: theme.spacingXs
         width: theme.sectionRailWidth
         radius: width / 2
-        color: gameRow.pressed ? theme.background : theme.accentBackground
+        color: gameRow.pressed ? theme.background : theme.accentEdge
     }
 
     // The position as it stands, oriented to the account's side. A row without

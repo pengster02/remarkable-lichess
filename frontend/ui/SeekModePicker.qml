@@ -70,6 +70,10 @@ Rectangle {
                     anchors.margins: 4
                     radius: theme.compactControlRadius - 4
                     color: cell.current ? theme.accentBackground : "transparent"
+                    // The fill alone is 2.2:1 on a dark card: the edge marks
+                    // the choice there (on paper it is the fill's own colour).
+                    border.width: cell.current ? 2 : 0
+                    border.color: theme.accentEdge
                 }
 
                 Text {

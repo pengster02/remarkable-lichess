@@ -112,7 +112,7 @@ Item {
         color: "transparent"
         radius: theme.compactControlRadius
         border.width: 4
-        border.color: gameCard.opening && !tapArea.pressed ? theme.accentBackground : theme.text
+        border.color: gameCard.opening && !tapArea.pressed ? theme.accentEdge : theme.text
     }
 
     Loader {

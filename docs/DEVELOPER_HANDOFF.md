@@ -532,6 +532,34 @@ inside the outline. `test_marksOverTheCornersHideTheCoordinates` covers each
 mark and its clearing. Full suites with the round's tests: 3,916 of 3,916 on
 Qt 6.4.2 and 6.12.1.
 
+Round 189 measured the controls the same way. It took each enabled
+control's outline: a button's frame or fill, or the row or tile rectangle
+around a touch area. It read that outline against what is painted 4 px
+outside each edge, on the same 24 screens on paper and in dark mode. Paper
+was clean. Dark mode had 16 controls under the 3:1 a control's outline
+needs, all for one reason. The accent's deep blue is 2.7:1 on the dark page
+and 2.2:1 on a card. It was the only edge of every primary button (New game,
+Find an opponent, Accept) and of the highlighted board buttons (Draw offer,
+Back to game). It also marked states the scan does not reach: a focused
+field's frame, which came out fainter than the unfocused one, the selected
+segment or New game mode, a switched-on toggle, and Home's your-move and
+invitation rails. The critical red (Resign, Sign out) is 1.8:1 on the dark
+page. No blue can be 3:1 on a dark card and still hold the white label at
+4.5:1 on itself.
+
+So `Theme.qml` now has `accentEdge` and `criticalEdge`. In dark mode they
+are light tones of the two hues, 6.4:1 and 5.8:1 on a card. On paper they
+are the fills themselves, so paper is unchanged. Edges, frames and rails use
+them, and fills under a label keep the deep tones. A filled button in dark
+mode also takes a 2 px outline in its edge tone. A selected segment or New
+game mode takes a 2 px edge, which on paper is the fill's own colour.
+`tst_text_bounds.qml`'s `test_everyControlOutlineStandsOutFromThePage`
+holds the screens to 3:1. It failed the 14 dark-mode screens on the old
+theme, and caught a paper outline lightened to `#c8c0b0` on 23 screens. The
+new `tst_dark_mode_edges.qml` holds each control and state the scan cannot
+reach. Full suites with the round's tests: 3,972 of 3,972 on Qt 6.4.2 and
+6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

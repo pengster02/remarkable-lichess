@@ -86,7 +86,7 @@ Item {
             ? theme.text
             : (toggleRow.value ? theme.accentBackground : theme.buttonBackground)
         border.width: 2
-        border.color: toggleRow.pressed || !toggleRow.value ? theme.text : theme.accentBackground
+        border.color: toggleRow.pressed || !toggleRow.value ? theme.text : theme.accentEdge
 
         Rectangle {
             id: switchKnob

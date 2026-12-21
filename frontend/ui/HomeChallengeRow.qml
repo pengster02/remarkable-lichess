@@ -65,7 +65,7 @@ Rectangle {
         anchors.bottomMargin: theme.spacingXs
         width: theme.sectionRailWidth
         radius: width / 2
-        color: challengeRow.boardSupported ? theme.accentBackground : theme.divider
+        color: challengeRow.boardSupported ? theme.accentEdge : theme.divider
     }
 
     // A From Position challenge's start, turned to the side you would play
