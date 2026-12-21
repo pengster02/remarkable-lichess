@@ -1150,6 +1150,12 @@ Rectangle {
         else beginExploration(uci)
     }
 
+    // The score sheet's lines. A Repeater given this array rebuilt every
+    // line whenever a line's text changed, and opening a replay sets its
+    // moves, clocks and analysis in turn (main.qml's onLoaded): three builds
+    // of the whole sheet, about two thirds of the time to open a long game.
+    readonly property var sheetRows: moveRows()
+
     function moveRows() {
         return chessDisplay.moveRows(
             gameReviewScreen.moves,
@@ -2244,16 +2250,18 @@ Rectangle {
             }
             Repeater {
                 id: moveRowRepeater
-                model: gameReviewScreen.moveRows()
+                // Keyed by the line count: the lines read their moves from
+                // sheetRows, so clocks or analysis arriving refill them in place.
+                model: gameReviewScreen.sheetRows.length
                 MoveListRow {
-                    required property var modelData
                     required property int index
+                    readonly property var sheetRow: gameReviewScreen.sheetRows[index]
                     objectName: "archiveMoveRow"
                     width: moveList.pairWidth
                     darkMode: gameReviewScreen.darkMode
-                    moveNumber: modelData.number
-                    whiteMove: modelData.white
-                    blackMove: modelData.black
+                    moveNumber: sheetRow ? sheetRow.number : 0
+                    whiteMove: sheetRow ? sheetRow.white : null
+                    blackMove: sheetRow ? sheetRow.black : null
                     currentIndex: gameReviewScreen.currentIndex
                     onMoveSelected: (fenIndex) => gameReviewScreen.selectGameMove(fenIndex)
                     // Column rule between move pairs, as on a printed score sheet.

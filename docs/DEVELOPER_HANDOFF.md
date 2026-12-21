@@ -209,6 +209,37 @@ second page of the 954×1696 canvas built four boards.
 returning Home, rows a read adds, a row pushed down, sections above the
 games and an undrawable position; all 15 mutations of the change fail it.
 
+History needed no such change: its cards are appended as pages arrive
+(`historyCardIndices`), not rebuilt, so each 20-game page (the backend's
+`HISTORY_PAGE_SIZE`) cost 22–34 ms to handle and 3–23 ms to draw whether
+it was the first page or the sixth (120 games), on Qt 6.4.2 and 6.12.1.
+
+Review builds its score sheet once when a replay opens (round 162). A
+random game of 80, 160, 300 or 600 plies, analysed and with clocks, took
+79–135, 116–176, 224–248 and 411–471 ms to open, plus a 25–104 ms frame
+(Qt 6.4.2 and 6.12.1); with no score sheet it took 30–38 ms at any length.
+`main.qml` hands Review its moves, positions, clocks and analysis one after
+another, and the sheet's Repeater, given `moveRows()` itself, rebuilt every
+line whenever a line's text changed: once for the moves, again for the
+clocks, again for the analysis. The Repeater is now keyed by the line count
+and each line reads its moves from `sheetRows` by index, so clocks,
+judgments and numbers arriving later fill the same lines. Opening now takes
+45–60, 67–81, 96–129 and 176–199 ms, plus a 14–59 ms frame. Every line is
+still built when Review opens, as existing tests read every line's cells;
+each costs about 0.45 ms. Stepping through the game (1–5 ms, then a 9–22 ms
+frame) and Back (11–27 ms, then 17–71) did not change. The builds thrown
+away also held memory: a copy of the memory soak that reviews the 300-ply
+game each round (and steps to its end) held at 191–196 MB on Qt 6.4.2 and
+244–253 on 6.12.1 with the old sheet, and at 143–153 and 177–185 (level
+from round 550) with this one, and its 800 rounds took 305 s instead of
+503–525. `tst_review_sheet.qml` (6 tests) checks that the lines built on
+open stay while clocks, analysis, a later start and other moves of the
+same length fill them, and that a change of length or a Black-first start
+reshapes the sheet correctly; all 8 mutations of the change fail it. With
+rounds 159 and 160 in, the monkey passed seeds 1 to 8 (about 2,950 steps
+each) on Qt 6.4.2, and with round 162 as well on 6.12.1, each from a fresh
+harvest.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -734,7 +765,11 @@ process's resident memory every 50 rounds and fails if it grows more than
 118–127 MB over 800 rounds; a planted leak of 200 KB a round fails it within
 300, on 6.12.1 too. On 6.12.1 it holds at 131–134 MB over 2400 rounds. With
 the screens compiled ahead and held (rounds 156–157) it held at 125–131 MB
-on 6.4.2 and 136–137 on 6.12.1 over 800 rounds. It used
+on 6.4.2 and 136–137 on 6.12.1 over 800 rounds. With Home's remembered
+lists and boards built by page (rounds 159–160) it held at 123–128 MB on
+6.4.2 and 135–136 on 6.12.1 from round 50 on; a scratch copy that sent
+Home's lists through `main.qml` (so each new Home started from them) and
+turned Home's page every other round held at 120–129 and 134–135. It used
 to creep there (141 MB at round 50, 192 at 2400; 6.8.3 much the same), and a
 soak of Review alone found why: 4000 openings went from 87 to 255 MB, about 40
 KB each, with no sign of levelling off. The functions main.qml handed Review
@@ -4481,6 +4516,12 @@ to show Home: the rows are now built before its first frame, their mini
 boards only for the first page (some 50 ms for 50 games here, before the
 tablet's own factor). Then turn the page: its boards should be drawn in
 the same refresh as the page, not a moment after it.
+
+Then open Review on the longest analysed game in History: note the time
+from the tap to the board and score sheet, which took about 0.25 ms a ply
+here (plus 35 ms) once the sheet was built only once (round 162). The
+sheet should appear with its clocks and judgment marks in the same
+refresh as the board.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both
