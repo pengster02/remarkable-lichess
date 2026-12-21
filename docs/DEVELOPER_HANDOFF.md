@@ -288,6 +288,12 @@ of finish and the look, and fails on the code before; all 12 mutations of
 the change fail it or `tst_app_message_routing`, including one that lets
 every turn seen outrank a read. Round 162 also passed the monkey on Qt
 6.4.2 (seeds 1 to 8, about 2,950 steps each), and round 163 on 6.12.1.
+In the AppLoad emulator at round 163's head (round 166), with the real
+backend and the stand-in holding the list read 0.5 s and the ratings read
+0.3 s (`PLAYING_AFTER=0.5 SIGN_IN_AFTER=0.3 INCOMING=stay`), Back to Home
+drew the game, the cached-list note, the ratings and the challenge 19 ms
+after the tap, the fresh read replaced them at about 0.5 s, "Loading your
+games…" never showed and nothing was logged.
 
 ## Run locally
 
