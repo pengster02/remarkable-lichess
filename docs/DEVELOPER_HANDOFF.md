@@ -240,6 +240,33 @@ rounds 159 and 160 in, the monkey passed seeds 1 to 8 (about 2,950 steps
 each) on Qt 6.4.2, and with round 162 as well on 6.12.1, each from a fresh
 harvest.
 
+An independent review of rounds 159–162 (round 163) found the Review sheet
+and the page-built boards sound, and two narrow ways the games a returning
+Home starts from could differ from what the account list knew; both showed
+for one look, until the backend's cached list replaced them. A read that
+landed after a board had shown a turn (the opponent's reply to a move, while
+the read asked for after the move was out) was kept as Lichess gave it, so
+the return showed the turn and thumbnail from before the reply; the account
+list and a cached list's replay already keep such turns. `main.qml` now
+gives `HomeReadState.rememberGames` the read's rows with the turns seen
+while it was out (`gamesWithTurns`, which a cached list's replay shares),
+under the account list's rule: a turn seen before the read was asked for
+gives way to it. And a game heard to finish before any list was kept (just
+after sign-in, before the first read landed) had no list to keep it, so a
+read a moment behind Lichess put it back in the return; the games
+`main.qml` has heard finish since its last read now join the kept list's.
+The review also noted that Home restored its games, and built the first
+page's boards, before `main.qml` gave it the chosen colours, pieces and
+highlights, so a non-default look built those boards twice; they are now
+given first. With dark mode, the blue board and Merida pieces, the first
+Back to Home with 50 games took 67–70 ms before its frame and now takes
+50–53, and later ones 48–49 rather than 53–57 (Qt 6.4.2; the default look
+costs what it did). `tst_home_last_games.qml` (5 tests) covers both turns, both kinds
+of finish and the look, and fails on the code before; all 12 mutations of
+the change fail it or `tst_app_message_routing`, including one that lets
+every turn seen outrank a read. Round 162 also passed the monkey on Qt
+6.4.2 (seeds 1 to 8, about 2,950 steps each).
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

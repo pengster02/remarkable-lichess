@@ -333,10 +333,17 @@ QtObject {
     // A games read the backend answered, for lastGames: a read's rows
     // (`read`, its HomeState, also says how many games Lichess left out)
     // or a cached list's, aged by its age. Games seen to finish stay out,
-    // as on Home, and a read that no longer lists one has caught up.
-    function rememberGames(rows, ageMs, read, receivedAtMs) {
+    // as on Home, and a read that no longer lists one has caught up. Those
+    // are the ones this list kept and `finishedIds`, the ones main.qml has
+    // heard of since its last read: a finish heard before any list was kept
+    // had no list to keep it.
+    function rememberGames(rows, ageMs, read, receivedAtMs, finishedIds) {
         var last = lastGames
         var finished = last ? last.finished : []
+        var heard = (Array.isArray(finishedIds) ? finishedIds : []).filter(function(id) {
+            return finished.indexOf(id) === -1
+        })
+        if (heard.length > 0) finished = finished.concat(heard).slice(-128)
         var listed = Array.isArray(rows) ? rows : []
         var games = listed.filter(function(game) {
             return game && finished.indexOf(game.game_id) === -1

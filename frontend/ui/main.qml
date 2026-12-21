@@ -1036,15 +1036,24 @@ Rectangle {
     // newest position seen.
     function cachedGamesWithTurns(cached) {
         if (!cached || !Array.isArray(cached.games)) return cached
-        var games = cached.games.map(function(game) {
+        return Object.assign({}, cached, {games: root.gamesWithTurns(cached.games, false)})
+    }
+
+    // A games read's rows with the turns seen since outranking them, by the
+    // account list's rule (accountGameRows): for a cached list as above, and
+    // for the read just answered (`fresh`), turns seen while it was out, so
+    // the list a Home opened next starts from keeps a turn a board showed
+    // meanwhile and its position, not the read's older snapshot.
+    function gamesWithTurns(games, fresh) {
+        var since = fresh ? root.accountGamesRequestId : root.accountGamesCachedThrough
+        return (games || []).map(function(game) {
             var seen = game && root.accountTurnsSinceRead[game.game_id]
-            if (seen === undefined || seen.request < root.accountGamesCachedThrough) return game
+            if (!seen || (fresh ? seen.request !== since : seen.request < since)) return game
             var movedOn = (game.is_my_turn === true) !== seen.myTurn ||
-                (seen.changedAt >= 0 && seen.changedAt >= root.accountGamesCachedThrough) ||
+                (seen.changedAt >= 0 && seen.changedAt >= since) ||
                 homeReadState.positionMovedOn(game, seen.thumbnail)
             return movedOn ? homeReadState.rowAfterTurn(game, seen.myTurn, seen.thumbnail) : game
         })
-        return Object.assign({}, cached, {games: games})
     }
 
     // As on Home: a cache replay only stands in while its read is open, and
@@ -1056,18 +1065,24 @@ Rectangle {
         }
         if (!root.hasToken || root.accountGamesRequestId <= 0 || msg.request_id !== root.accountGamesRequestId) return
         // The list a Home opened next starts from: the backend's own, which
-        // a read makes and a cached list replays (turns seen since applied).
+        // a read makes and a cached list replays (turns seen since applied),
+        // less the games heard to finish (even before any list was kept).
         var receivedAtMs = SteadyClock.now()
         if (msg.type === "HomeGamesCached") {
             if (!root.accountGamesReadOpen) return
             root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
-            homeReadState.rememberGames(msg.cached_games.games, msg.cached_games.age_ms, null, receivedAtMs)
+            homeReadState.rememberGames(msg.cached_games.games, msg.cached_games.age_ms, null, receivedAtMs,
+                                        root.accountFinishedGameIds)
             return
         }
         root.accountGamesReadOpen = false
-        if (msg.type === "HomeState") homeReadState.rememberGames(msg.ongoing_games, 0, msg, receivedAtMs)
-        else if (msg.cached_games)
-            homeReadState.rememberGames(msg.cached_games.games, msg.cached_games.age_ms, null, receivedAtMs)
+        if (msg.type === "HomeState") {
+            homeReadState.rememberGames(root.gamesWithTurns(msg.ongoing_games, true), 0, msg, receivedAtMs,
+                                        root.accountFinishedGameIds)
+        } else if (msg.cached_games) {
+            homeReadState.rememberGames(msg.cached_games.games, msg.cached_games.age_ms, null, receivedAtMs,
+                                        root.accountFinishedGameIds)
+        }
         // A refused read waits as Home's do, so a board's reread waits too.
         // The list Home saved is older than any answer here: Home reads on
         // opening (and is refused with the list as it is now), or saves
@@ -2364,6 +2379,12 @@ Rectangle {
                 item.signInCooldownMessage = Qt.binding(function() { return signInCooldown.message })
             }
             if (item.hasOwnProperty("readState")) {
+                // The first page's mini boards are built as the games are
+                // restored: in the chosen colours and pieces, not in the
+                // defaults and then redrawn when these arrive below.
+                ;["darkMode", "boardTheme", "pieceSet", "highlightLastMove"].forEach(function(name) {
+                    if (item.hasOwnProperty(name)) item[name] = root[name]
+                })
                 item.readState = homeReadState
                 item.restoreReadWaits(root.speedRatings, root.pendingInvitation ? root.pendingInvitation.challengeId : "")
             }
