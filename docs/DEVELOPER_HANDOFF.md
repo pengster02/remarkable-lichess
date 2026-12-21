@@ -307,7 +307,21 @@ after the tap against 284–313 (three runs each). Both showed the same sheet,
 matching python-chess's moves (the first line "b3" at 10:00, the fourth ply
 "Nf6" marked ?! at 9:57, the last "Ra7" at 8:30). Stepping (6–13 ms to the
 frame) and Back to History (41–58 ms) were the same in both, and nothing was
-logged.
+logged. Against the stand-in's own export (`ANALYSIS=1`, round 169) the same
+game listed its summary in History (6 inaccuracies, 9 mistakes, 15 blunders,
+no accuracy, so the card says "Accuracy n/a"), and Review got all 120
+clocks (the times played, 9:50 to 9:44) and judgments, its sheet built once.
+
+A long session in the AppLoad emulator (round 168) ran the packaged app at
+round 163's head with the real backend for 50 minutes: 516 rounds of Home,
+History, Review of a finished game (stepped to its end and back), Back,
+Settings, New game and the finished game's board, against the stand-in
+with clocks and analysis in its export. The app's resident memory averaged
+147.8 MB over rounds 50–150 and 148.1 over rounds 450–516 (146.5 to 149.5
+throughout); the backend's averaged 18.05 MB, then 18.16, 18.22, 18.26 and
+18.28 over each later hundred rounds, adding less each time, as the router
+soak's allocator settling does, with 15 open files and 5 threads from start
+to end. No round stalled and nothing was logged.
 
 ## Run locally
 
