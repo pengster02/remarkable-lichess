@@ -3565,8 +3565,10 @@ Rectangle {
     // leaving cannot abandon a game in progress.
     readonly property string navigationTitle: boardScreen.gameDescription || "Game"
     // Your own player bar names the account, so the top bar gives the
-    // title (the game's description) the account's room.
-    readonly property bool navigationShowsAccount: false
+    // title (the game's description) the account's room. Until the board
+    // is drawn there is no player bar ("Loading game…", or a finished game
+    // waiting for its final position), so the top bar names the account.
+    readonly property bool navigationShowsAccount: boardScreen.awaitingBoard
     readonly property string navigationBackLabel: boardScreen.canNavigateHome ? "Home" : ""
 
     function navigateBack() {

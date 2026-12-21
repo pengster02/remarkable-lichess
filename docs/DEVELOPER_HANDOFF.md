@@ -780,6 +780,26 @@ about 2,950 steps each) on a fresh harvest of the suite's replies (90
 message types, 1,567 messages): no failure and no warning on Qt 6.12.1 or
 6.4.2.
 
+Round 200 was an independent review of the UI changes since a9d79f2
+(rounds 180-197). It found no binding loops, no measure that fails to
+re-run, and no text that the changes cut or let run over, and it raised
+three minor points. First, the board's top bar left the account out even
+while no board was drawn, so during "Loading game…" and while a finished
+game waited for its final position nothing on screen named the signed-in
+account. The top bar now names it until the board, and with it your own
+player card, is drawn (`navigationShowsAccount:
+boardScreen.awaitingBoard`);
+`test_theTopBarNamesTheAccountUntilTheBoardIsDrawn` in
+`tst_text_bounds.qml` checks both waits and the drawn board on the six
+canvases, and fails on all six without the change. Second, Back gives up
+its label even where the title is still cut beside the chevron alone (a
+variant description on the 954 px bar). This is kept: the chevron alone
+gives the title about 90 px more, so more of it shows. Third, a sent
+challenge's rating follows a stepped-down name's baseline, which puts it
+up to 6 px above the name line at the 30 px floor. This is kept too: it
+stays inside the row's top padding, clear of everything else, and on the
+name's baseline.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

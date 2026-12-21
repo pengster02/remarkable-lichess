@@ -857,4 +857,39 @@ TestCase {
         verify(!errors[0].truncated)
         compare(overflowingTexts(), [])
     }
+
+    // The board's top bar leaves the account out because your own player
+    // card names it (round 200). Until the board is drawn there is no card:
+    // while the game loads, and while a finished game waits for its final
+    // position, the top bar names the account; once the board is drawn the
+    // card does, and the description has the account's room again.
+    function test_theTopBarNamesTheAccountUntilTheBoardIsDrawn_data() {
+        return nameCanvases.map(function(c) { return {tag: c[0] + "x" + c[1], w: c[0], h: c[1]} })
+    }
+
+    function test_theTopBarNamesTheAccountUntilTheBoardIsDrawn(data) {
+        host.width = data.w
+        host.height = data.h
+        signIn()
+        var account = findChild(app, "topBarAccount")
+        app.openGame("finished")
+        settle()
+        verify(findChild(screen.item, "boardLoadingStatus").visible)
+        verify(account.visible, "nothing names the account while the game loads")
+        compare(account.text, "Player")
+        endpoint.reply({type: "GameStreamReconnecting", game_id: "finished", finish: {aborted: false}})
+        settle()
+        verify(findChild(screen.item, "reviewWaitingGameButton").visible)
+        verify(account.visible, "nothing names the account while the final position is awaited")
+        compare(overflowingTexts(), [])
+
+        board()
+        settle()
+        var own = findChild(findChild(screen.item, "bottomPlayerBar"), "playerNameText")
+        verify(own && own.visible)
+        verify(!account.visible, "the account shows beside the board's own player card")
+        var title = findChild(app, "topBarTitle")
+        compare(title.text, "Rated Classical • From Position • 180 min + 180 sec/move")
+        compare(overflowingTexts(), [])
+    }
 }
