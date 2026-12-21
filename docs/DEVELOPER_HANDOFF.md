@@ -421,6 +421,20 @@ canvas 3,042 lines lost moves and 46 fit whole; none was elided, and on the
 landscape canvases one line kept only its first move. Reading a move's side
 from its ply's parity instead of its position fails 9,310 of these checks.
 
+`tst_real_game_replay.qml`'s checks also hold on every real game we have
+(round 179, a scratch fixture of 1,660 exports: standard, From Position and
+Chess960; 89,002 plies with 55 en passant captures, 246 promotions and 88
+Chess960 castles, 12 moving only the king and 17 only the rook). In Review,
+every position's last-move squares, checked king, side to move and move
+label, and every game's score sheet, matched python-chess's; on the live
+board and through its history, 203 of them (all 83 Chess960 games and 120
+others) matched in position, marks, material and trays. A Chess960 castle is
+marked from the king's square to its rook's, as Lichess marks it; marking
+the king's own squares instead fails 65 of the 88. A test that opens
+thousands of screens in one loop needs `wait(0)` between them: the old
+screens are deleted on the event loop, and without it this run ran out of
+memory, where with it it stayed near 250 MB.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
