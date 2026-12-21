@@ -2284,6 +2284,24 @@ Rectangle {
         interval: 1500
         onTriggered: root.warmNextScreen()
     }
+    // Home, compiled the same way before it is first wanted: while the saved
+    // sign-in is checked (a request to Lichess, longer than Home's compile),
+    // or while someone signs in. TokenVerified then only creates Home, and
+    // its load waits at most for the rest of a compile in hand. With no saved
+    // sign-in, AuthenticationRequired comes with the backend's first messages
+    // (18 ms after the app in the AppLoad emulator), so by the time this runs
+    // the sign-in screen has loaded and does not wait behind Home.
+    property var warmHome: null
+    Timer {
+        id: homeWarmUp
+        objectName: "homeWarmUp"
+        interval: 100
+        running: true
+        onTriggered: {
+            if (!root.hasToken && !root.warmHome)
+                root.warmHome = Qt.createComponent("HomeScreen.qml", Component.Asynchronous, root)
+        }
+    }
 
     Loader {
         id: screenLoader

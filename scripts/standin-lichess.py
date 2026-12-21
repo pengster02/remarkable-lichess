@@ -187,6 +187,9 @@ Faults, to see how the app takes them:
 - DROP_STREAM_AFTER (seconds) cuts the board stream's connection once, that
   long after it opened, with no end to the response: the app has to notice
   and open it again.
+- SIGN_IN_AFTER (seconds) holds the answers to the sign-in check (POST
+  /api/token/test and GET /api/account) that long, as a round trip to
+  lichess.org takes: the app's startup screen waits for them.
 
 Needs python-chess (pip install chess).
 
@@ -1471,6 +1474,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         key = f"{self.command} {path}"
         action = f"POST /api/board/game/{game.id}/"
+        if key in ("POST /api/token/test", "GET /api/account"):
+            time.sleep(env_float("SIGN_IN_AFTER", 0))
         if key == "POST /api/token/test":
             token = body.decode().strip()
             return self.reply(200, {token: {"userId": "me", "scopes":

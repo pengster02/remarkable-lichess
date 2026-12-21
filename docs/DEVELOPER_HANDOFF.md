@@ -122,6 +122,29 @@ image) also never reuses its disk cache for a file with an inline
 `component` (BoardScreen, HomeScreen, SeekScreen, SettingsScreen: "Checksum
 mismatch"); 6.5 and later do.
 
+Home is compiled ahead too, before sign-in (round 157). An app open waits on
+the startup screen while the backend checks the saved sign-in with Lichess,
+and only then did Home compile: 28–37 ms here with no disk cache, about 25
+of the 36–40 ms its load took. `main.qml` now compiles Home on the loader
+thread 100 ms after it starts if nobody is signed in yet (`homeWarmUp`).
+Handling TokenVerified then took 11–14 ms when the check outlasted the
+compile (200 or 400 ms after start), 20–23 at 120 ms and the same 36–37 at
+50 ms (Qt 6.12.1, no disk cache). With no saved sign-in, AuthenticationRequired
+comes with the backend's first messages (18–20 ms after the app in the
+AppLoad emulator; a saved sign-in's TokenVerified at 37–42 ms against the
+local stand-in, which answers at once), so the sign-in screen has loaded
+before Home's compile starts, and Home compiles while someone signs in.
+Only an AuthenticationRequired landing while Home compiles (at 120 ms here)
+made the sign-in screen wait for it: 36–40 ms instead of 26–27, and none at
+20, 105 or 140 ms. In the AppLoad emulator (Qt 6.4.2, which always compiles
+Home, as its disk cache misses on inline components), with the stand-in
+holding both sign-in reads 0.4 s (`SIGN_IN_AFTER=0.4`, TokenVerified at 0.84
+s), Home loaded 16 ms after TokenVerified instead of 42–57, and nothing was
+logged. `tst_screen_warm_up.qml` checks that Home compiles before
+sign-in off the main thread, once, that TokenVerified opens the compiled
+type, that the sign-in screen loads first, and that a sign-in that came
+first compiles nothing; eight mutations of it each failed.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -3724,8 +3747,9 @@ exports with `PLAYING_FAILS`, `HISTORY_FAILS` and `EXPORT_FAILS`;
 `gateway` answers 504 as the
 proxy in front of lila does, then carries the request out all the same, and
 a status with seconds, such as `503:5`, names that wait in Retry-After),
-and a board stream cut
-once a few seconds after it opens (`DROP_STREAM_AFTER`). It needs python-chess;
+a board stream cut
+once a few seconds after it opens (`DROP_STREAM_AFTER`), and a sign-in check
+held as long as a round trip to lichess.org (`SIGN_IN_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
 tablet packaging.
 
@@ -4370,10 +4394,11 @@ grey. So before round 155 an opponent's Russian or Greek line most likely
 drew in Noto Sans beside Inter's Latin, not as boxes; the bundle now keeps
 it in one face. `fc-list` on the tablet would settle the rest.
 
-On the same pass, time the first screens after an install. Open the app,
-wait about three seconds on Home, then open a game: the board should come
-up about as fast as on a second visit, because it was compiled while Home
-was up. Then count xochitl's cache files
+On the same pass, time the first screens after an install. Open the app:
+Home should come up as soon as the saved sign-in is checked, as on later
+opens, because it compiled during the check. Wait about three seconds on
+Home, then open a game: the board should come up about as fast as on a
+second visit, because it was compiled while Home was up. Then count xochitl's cache files
 (`find /home/root/.cache -name '*.qmlc' | wc -l`) after a reboot and an app
 open, and again after a reload of AppLoad's list and an app open. No files
 at all means xochitl keeps no cache, so every boot compiles (and the

@@ -16,6 +16,7 @@ TestCase {
     property var endpoint
     property var screen
     property var warmUp
+    property var homeWarmUp
     // Screens asked for while one before them was still loading.
     property var overlaps: []
     // Whether a test here has warmed the screens up already.
@@ -33,6 +34,8 @@ TestCase {
         screen = findChild(app, "screenLoader")
         warmUp = findChild(app, "screenWarmUp")
         verify(warmUp)
+        homeWarmUp = findChild(app, "homeWarmUp")
+        verify(homeWarmUp)
     }
 
     function fileOf(url) {
@@ -66,6 +69,54 @@ TestCase {
                 && warm[warm.length - 1].status !== Component.Loading
         }, 5000, "every screen compiled")
         compare(overlaps, [], "one at a time")
+    }
+
+    // As the Home timer firing.
+    function fireHomeWarmUp() {
+        homeWarmUp.stop()
+        homeWarmUp.triggered()
+    }
+
+    // Home compiles before sign-in, while the saved sign-in is checked, and
+    // the Home that TokenVerified opens is the compiled one. Sorted first,
+    // this is the file's first look at Home: it is still compiling.
+    function test_aBeforeSignInHomeCompilesOffTheMainThread() {
+        verify(homeWarmUp.running)
+        compare(app.warmHome, null)
+        fireHomeWarmUp()
+        verify(app.warmHome)
+        compare(fileOf(app.warmHome.url), "HomeScreen.qml")
+        compare(app.warmHome.status, Component.Loading, "compiled off the main thread")
+        var compiling = app.warmHome
+        fireHomeWarmUp()
+        verify(app.warmHome === compiling, "one compile")
+        tryVerify(function() { return app.warmHome.status !== Component.Loading }, 5000, "Home compiled")
+        compare(app.warmHome.status, Component.Ready, app.warmHome.errorString())
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        compare(fileOf(screen.source), "HomeScreen.qml")
+        compare(typeName(screen.item), typeName(app.warmHome))
+        // The other screens still wait for Home's own load and first frame.
+        compare(app.warmScreens.length, 0)
+    }
+
+    // Without a saved sign-in, AuthenticationRequired comes with the
+    // backend's first messages: the sign-in screen loads first, and Home
+    // compiles while someone signs in.
+    function test_homeCompilesWhileTheSignInScreenIsUp() {
+        endpoint.reply({type: "AuthenticationRequired"})
+        compare(fileOf(screen.source), "LoginScreen.qml")
+        compare(app.warmHome, null)
+        verify(homeWarmUp.running)
+        fireHomeWarmUp()
+        verify(app.warmHome)
+        compare(fileOf(app.warmHome.url), "HomeScreen.qml")
+    }
+
+    // A sign-in that came first has loaded Home already.
+    function test_homeIsNotCompiledAheadOnceSignedIn() {
+        endpoint.reply({type: "TokenVerified", username: "player"})
+        fireHomeWarmUp()
+        compare(app.warmHome, null)
     }
 
     // AppLoad closes the app whenever its backend stops, and xochitl's engine
