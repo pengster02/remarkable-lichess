@@ -932,6 +932,43 @@ TestCase {
         compare(board.boardNotice, null)
     }
 
+    // A failure beside an open offer is named after the offer, and Accept
+    // and Decline keep their width at the right, leaving the status 364 px
+    // on the 954 px canvas. Its end says what to do, so it shows whole, at
+    // the caption size at least.
+    function test_aFailureBesideAnOpenOfferShowsWhole_data() {
+        return [
+            {tag: "draw", action: "Draw", flag: "draw_offered_by_opponent", control: "declineDrawButton", offer: "Draw offered"},
+            {tag: "takeback", action: "Takeback", flag: "takeback_offered_by_opponent", control: "declineTakebackButton", offer: "Takeback offered"}
+        ]
+    }
+
+    function test_aFailureBesideAnOpenOfferShowsWhole(row) {
+        var lost = "The connection to Lichess failed. Try again."
+        var snapshot = state([start, afterE4, afterE5], ["e4", "e5"], "white")
+        snapshot.position_id = 42
+        snapshot[row.flag] = true
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        var control = findChild(board, row.control)
+        verify(control && control.visible)
+        var count = endpoint.sentMessages.length
+        control.clicked()
+        var request = endpoint.sentMessages[count]
+        compare(request.offer_intent, "decline")
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: row.action,
+                        request_id: request.request_id, message: lost})
+        board.showGameActions = false
+        var bar = findChild(board, "topPlayerBar")
+        compare(bar.statusText, row.offer + " · " + lost)
+        verify(findChild(board, "offerResponse").visible)
+        var status = findChild(bar, "playerStatusText")
+        verify(waitForRendering(status))
+        verify(!status.truncated, status.text + " is cut short in " + status.width + " px")
+        verify(status.fontInfo.pixelSize >= status.minimumPixelSize)
+        verify(status.contentHeight <= status.height, status.contentHeight + " > " + status.height)
+    }
+
     // Lichess takes a move back against Stockfish at once, so the button
     // says what happens rather than offering; the request is the same.
     function test_aComputerOpponentsTakebackSaysItTakesTheMoveBack() {

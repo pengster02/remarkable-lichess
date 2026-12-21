@@ -437,8 +437,30 @@ Item {
             maximumLineCount: twoLines ? undefined : 1
             fontSizeMode: twoLines ? Text.Fit : Text.HorizontalFit
             minimumPixelSize: theme.fontSmall
+            // Three caption-size lines are 111 px and the band 108, so a
+            // notice beside an open offer's Accept and Decline ("Draw offered
+            // · The connection to Lichess failed. Try again.", 364 px wide)
+            // lost "Try again.". A status that needs three lines at the
+            // caption size draws them a few percent closer; one that fits in
+            // two keeps its size and spacing.
+            lineHeight: twoLines && captionWrap.lineCount > 2
+                ? Math.max(0.95, Math.min(1, (height - 1.5) / (3 * captionWrap.contentHeight / captionWrap.lineCount))) : 1
             elide: Text.ElideRight
             color: theme.text
+
+            // The status wrapped at the caption size, at its width: its line
+            // count, and its lines as Text lays them out (a little taller
+            // than FontMetrics' line spacing).
+            Text {
+                id: captionWrap
+                visible: false
+                width: playStatus.width
+                text: playStatus.text
+                wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontSmall
+                font.bold: playerBar.statusEmphasized
+            }
         }
 
         // Marker and text change together on every turn: one Fast region.

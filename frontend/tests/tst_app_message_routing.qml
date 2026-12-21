@@ -14754,6 +14754,29 @@ TestCase {
         verify(detail.visible && detail.width > 0 && notice.width > 0)
     }
 
+    // The notice is 784 px and beside the status has about 430 on the 954
+    // px canvas. The band holds two lines, so it wraps whole rather than
+    // losing what the board shows, and stays clear of the status.
+    function test_theUnavailableFinishNoticeShowsWhole() {
+        app.openGame("second1")
+        var board = screen.item
+        var notice = findChild(board, "finalPositionNoticeText")
+        endpoint.reply(boardState("second1"))
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "second1", your_color: "white",
+                        outcome: {result: "black", reason: "Checkmate"}})
+        findChild(board, "viewFinalBoardButton").clicked()
+        verify(waitForRendering(board))
+        compare(notice.text, "Final position unavailable · showing last loaded position")
+        var detail = findChild(board, "statusDetail")
+        verify(detail.visible && notice.width > 0)
+        verify(notice.width < notice.implicitWidth, "the notice has less than a line's room")
+        verify(!notice.truncated, notice.text + " is cut short in " + notice.width + " px")
+        verify(notice.contentHeight <= notice.height)
+        var status = findChild(board, "playerStatusText")
+        verify(status.visible)
+        verify(status.mapToItem(board, status.width, 0).x <= detail.mapToItem(board, 0, 0).x + 0.5)
+    }
+
     // A replay opened without its game's summary takes no summary from a
     // lone rating change: with no side, result or seats to read it by,
     // Review shows no game card rather than "Side unavailable".

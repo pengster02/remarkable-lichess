@@ -2355,6 +2355,12 @@ Rectangle {
                     font.pixelSize: theme.fontSmall
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
+                    // "Final position unavailable · showing last loaded
+                    // position" is 784 px; beside the status it has about
+                    // 430. The band holds two lines, so it wraps rather than
+                    // losing what the board shows.
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                     color: theme.textMuted
                 }

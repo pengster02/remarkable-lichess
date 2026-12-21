@@ -666,6 +666,33 @@ descriptions would need 27–28 px. `tst_top_bar.qml`'s
 rows on the previous code. Full suites: 4,132 of 4,132 on Qt 6.4.2 and
 6.12.1.
 
+Round 195 took up the cuts in rare states. A failure beside an open offer
+is named after it ("Draw offered · The connection to Lichess failed. Try
+again."). Accept and Decline keep their 220 px each, which leaves the
+status 364 px on the 954×1696 canvas, so it needs three lines at the
+caption size. The status band is 108 px tall, and three lines at 30 px are
+111 px as Text lays them out (37 px each, a little more than the font's
+36.3 px line spacing). So "Try again." was cut. A status that needs three
+lines at the caption size now draws them about 4% closer, which is just
+enough (107.5 px). A hidden copy of the status, wrapped at that size and
+width, gives the line count and Text's own line height. One that fits in
+two lines keeps its size and spacing: the first try drew every wrapped
+status closer, and `test_aLongNoticeWrapsInTheBandBeforeItElides` caught
+two-line notices at the label size coming out 1 px short of two full
+lines. The final-position notice ("Final position unavailable · showing
+last loaded position", 784 px) sat on one elided line in its 432 px slot
+beside the status; it now wraps to the band's two lines. The review error
+in the waiting-review pair stays capped at two lines. Its height comes out
+of the board's room, and at 660 px only "PGN." is lost, beside the Export
+PGN button. On Home with both chips up (eight invitations and a saved
+draft) the app's name gets no room and lays out no line. Home needs no
+name to be recognised, so that stays too. New tests, each failing on the
+code before this round: `tst_board_prompts.qml`'s
+`test_aFailureBesideAnOpenOfferShowsWhole` (draw and takeback) and
+`tst_app_message_routing.qml`'s
+`test_theUnavailableFinishNoticeShowsWhole`. Full suites: 4,135 of 4,135
+on Qt 6.4.2 and 6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
