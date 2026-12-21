@@ -398,6 +398,29 @@ its time left. Dropping the finished games from the failed read's list, or
 treating every fresh row as moved on, now fails one of these; before, each
 passed the file's five tests.
 
+Hour clocks fit Review's score sheet (round 177, a scratch test on the six
+canvases, each move's clock at 1:30:20 or so). The sheet's cells are 178–183
+px wide, too narrow for the clock beside the move, so it sits under it, and
+its right edge reaches 111 px: it fits on every canvas. The only move that
+shrank was "Nbxd7+??", from 36 to 34 px (33 turned), which the cell's
+horizontal fit allows.
+
+Real games Lichess analysed come through Review as Lichess shows them
+(round 178): 226 analysed games from public Lichess exports (92 standard,
+109 From Position, 25 Chess960; 12,699 plies, 3,088 judgments), each turned
+into Review's per-move analysis by the backend's own code and opened from
+History, on the six canvases, under Qt 6.4.2 and 6.12.1. The backend's positions matched
+python-chess's at every ply; each side's counts of each kind matched
+Lichess's summary for that player; the jumps from the start (4,205) went
+through that side's moves of that kind in order and wrapped back to the
+first; every ply's evaluation read as lila's `renderEval` writes the
+export's score ("+0.7", "#-3"); and every judgment row held Lichess's
+comment and suggested line, numbered from the judged position as
+python-chess numbers it, cut only at whole moves. On the 954-px portrait
+canvas 3,042 lines lost moves and 46 fit whole; none was elided, and on the
+landscape canvases one line kept only its first move. Reading a move's side
+from its ply's parity instead of its position fails 9,310 of these checks.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
