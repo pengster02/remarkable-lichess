@@ -560,6 +560,29 @@ new `tst_dark_mode_edges.qml` holds each control and state the scan cannot
 reach. Full suites with the round's tests: 3,972 of 3,972 on Qt 6.4.2 and
 6.12.1.
 
+Round 190 checked two floors the theme sets, across the same 24 screens on
+all six canvases. One floor is the ~9 mm finger target (`touchTarget`, 96
+px). Measured on each panel's own density, every enabled control was 96 px
+or more across: 9.2 mm on the 264 PPI Paper Pro Move, 10.6 and 10.8 mm on
+the 229 and 226 PPI panels. The other is the caption size, the legibility
+floor (`fontCaption`, 30 px). No shown text was set below it. Both now hold
+in the suite on three canvases, as opened and turned.
+`tst_touch_bounds.qml`'s `test_everyControlIsAFingerWide` caught every
+screen with a planted 72 px touch target. `tst_text_bounds.qml`'s
+`test_everyTextIsAtLeastTheCaptionSize` caught 63 of 72 rows with the small
+role set 4 px under the floor. The three Home screens passed because they
+show no text in that role. Full suites with both tests: 4,116 of 4,116 on Qt
+6.4.2 and 6.12.1.
+
+The contrast and outline tests run on the 954×1696 canvas. Round 191 ran
+both checks in a scratch copy on the other five canvases, on paper and in
+dark mode (240 screen states). Every text held 4.5:1. Every control's
+outline held 3:1 except one reading. In landscape the top bar's "2
+challenges" chip ends 4 px above the bar's 2 px divider rule, and the
+check's sample point 4 px below the chip lands on that rule. Against the
+page on its other three sides the chip is 6.1:1 on paper and 7.8:1 in dark
+mode.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

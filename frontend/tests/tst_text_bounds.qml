@@ -1,5 +1,6 @@
 import QtQuick 2.5
 import QtTest 1.2
+import "../ui"
 
 // No shown text runs past its own width or off the screen. A text that
 // does paints over its card's border, or loses its end at the screen's edge
@@ -603,5 +604,57 @@ TestCase {
         verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
         compare(controlsBelowContrast(3), [])
         verify(controlsChecked.length > 0, "no control measured")
+    }
+
+    Theme { id: captionTheme }
+
+    // Shown texts set smaller than `floor` px, on the part of the app shown.
+    function textsSmallerThan(floor) {
+        var found = []
+        var measured = 0
+        function walk(item) {
+            if (!item || !item.visible || item.opacity === 0) return
+            if (item.text !== undefined && item.font !== undefined && item.lineCount !== undefined &&
+                    String(item.text).trim().length > 0 && item.width > 0 && item.height > 0) {
+                var corner = item.mapToItem(app, 0, 0)
+                if (corner.x < host.width && corner.y < host.height && corner.x + item.width > 0 && corner.y + item.height > 0) {
+                    measured++
+                    var size = item.font.pixelSize > 0 ? item.font.pixelSize : item.font.pointSize * 96 / 72
+                    if (size < floor)
+                        found.push(name(item) + " '" + String(item.text).slice(0, 30) + "' " + size + " px")
+                }
+            }
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i])
+        }
+        walk(app)
+        return {found: found, measured: measured}
+    }
+
+    // No shown text is set below the theme's caption size, its legibility
+    // floor (30 px, 2.9 mm on the densest panel), on any screen or canvas,
+    // as opened or turned. Round 190 found none below it.
+    function test_everyTextIsAtLeastTheCaptionSize_data() {
+        var canvases = [[954, 1696], [1404, 1872], [1620, 2160]]
+        var rows = []
+        for (var screenName in screens) for (var c of canvases)
+            rows.push({tag: screenName + " on " + c[0] + "x" + c[1], screen: screenName, w: c[0], h: c[1]})
+        return rows
+    }
+
+    function test_everyTextIsAtLeastTheCaptionSize(data) {
+        host.width = data.w
+        host.height = data.h
+        screens[data.screen]()
+        settle()
+        var expected = opened[data.screen]
+        verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
+        var floor = captionTheme.fontCaption
+        var upright = textsSmallerThan(floor)
+        compare(upright.found, [], "as opened")
+        verify(upright.measured > 0, "no text measured")
+        host.width = data.h
+        host.height = data.w
+        settle()
+        compare(textsSmallerThan(floor).found, [], "after turning")
     }
 }

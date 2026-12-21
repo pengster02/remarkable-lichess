@@ -420,4 +420,59 @@ TestCase {
         compare(tapsTakenByAnother(), [], "after turning")
         verify(tapped(part), part + " not among the controls tried after turning")
     }
+
+    // Each shown, enabled control's touch area, in millimetres across its
+    // narrower side at `ppi`, where that is under `limitMm`. Touch areas of
+    // the monkey's probes and the result guard's are left out; a control
+    // partly scrolled out of a pager is measured whole.
+    function controlsNarrowerThan(limitMm, ppi) {
+        var found = []
+        var measured = 0
+        function walk(item) {
+            if (!item || !item.visible || item.opacity === 0) return
+            var button = item.background !== undefined && item.pressed !== undefined
+            var area = item.acceptedButtons !== undefined && item.pressed !== undefined && item.background === undefined
+            if ((button || area) && item.enabled && item.width > 0 && item.height > 0 && item.z < 1000000 &&
+                    !/TapGuard$/.test(item.objectName)) {
+                var corner = item.mapToItem(app, 0, 0)
+                if (corner.x < host.width && corner.y < host.height && corner.x + item.width > 0 && corner.y + item.height > 0) {
+                    measured++
+                    var mm = Math.min(item.width, item.height) / ppi * 25.4
+                    if (mm < limitMm)
+                        found.push(name(item) + " " + Math.round(item.width) + "x" + Math.round(item.height) + " px, " + mm.toFixed(1) + " mm")
+                }
+            }
+            for (var i = 0; i < item.children.length; i++) walk(item.children[i])
+        }
+        walk(app)
+        return {found: found, measured: measured}
+    }
+
+    // Every control is at least the theme's ~9 mm finger target across, on
+    // each panel's own density: 96 px is 9.2 mm on the 264 PPI Paper Pro
+    // Move, the densest, and more on the 226 and 229 PPI panels. Round 190
+    // found every control on these screens at 96 px or more.
+    function test_everyControlIsAFingerWide_data() {
+        var canvases = [[954, 1696, 264], [1404, 1872, 226], [1620, 2160, 229]]
+        var rows = []
+        for (var screenName in screens) for (var c of canvases)
+            rows.push({tag: screenName + " on " + c[0] + "x" + c[1], screen: screenName, w: c[0], h: c[1], ppi: c[2]})
+        return rows
+    }
+
+    function test_everyControlIsAFingerWide(data) {
+        host.width = data.w
+        host.height = data.h
+        screens[data.screen]()
+        settle()
+        var expected = opened[data.screen]
+        verify(String(screen.source).indexOf(expected[0]) >= 0, String(screen.source))
+        var upright = controlsNarrowerThan(9, data.ppi)
+        compare(upright.found, [], "as opened")
+        verify(upright.measured > 0, "no control measured")
+        host.width = data.h
+        host.height = data.w
+        settle()
+        compare(controlsNarrowerThan(9, data.ppi).found, [], "after turning")
+    }
 }
