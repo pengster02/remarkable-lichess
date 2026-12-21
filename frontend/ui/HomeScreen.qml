@@ -121,8 +121,8 @@ Rectangle {
     // From the newest read (HomeState.more_on_lichess, unlisted_my_turn): a
     // full list may leave games out, and the backend counts those on your
     // move from Lichess's own count over every game. A games wait keeps both
-    // with its rows; a cached list says neither, so only its "50+" shows
-    // until the read lands.
+    // with its rows, as does the list last read that a Home opened again
+    // starts from; a cached list says neither, so leaves them as they are.
     property bool moreGamesOnLichess: false
     property int unlistedMyTurn: 0
     readonly property string unlistedGamesText: unlistedMyTurn > 0
@@ -307,8 +307,28 @@ Rectangle {
     // above), which its own watch sees soon after a sleep. Home's runs for
     // the longest the saved one can have left: a deadline read on the wall
     // clock reads late after a set-back.
-    function restoreReadWaits() {
+    // Otherwise Home starts from the games, ratings and challenges last
+    // read (readState.lastGames and lastChallenges, main.qml's ratings),
+    // shown as the backend's cached lists are until the reads land: those
+    // lists, asked for as before (see refresh), would otherwise follow a
+    // first frame that says "Loading your games…" and shows neither
+    // ratings nor challenges. The games seen to finish come along even
+    // with no game left, so a read that still lists one leaves it out.
+    // A challenge whose answer is still on its way (answering, its id) is
+    // left for Lichess's next list: until then the line under its section
+    // says what was asked, as before the list was kept.
+    function restoreReadWaits(lastRatings, answering) {
         var games = readState.gamesWait
+        var last = readState.lastGames
+        if (!games && last) {
+            displayingGamesCache = true
+            ongoingGames = last.games
+            moreGamesOnLichess = last.moreOnLichess === true
+            unlistedMyTurn = last.unlistedMyTurn > 0 ? last.unlistedMyTurn : 0
+            correspondenceClocks = last.clocks
+            correspondenceNowMs = SteadyClock.now()
+            finishedGameIds = last.finished
+        }
         if (games) {
             loadedOnce = true
             loadError = games.message
@@ -328,6 +348,14 @@ Rectangle {
             ratings = savedRatings.ratings
             ratingsNotice = savedRatings.message
             if (readState.ratingsHold.running) ratingsRetryDelay.extend(Math.max(1, readState.ratingsHold.longestLeft()))
+        } else if (Array.isArray(lastRatings) && lastRatings.length > 0) {
+            ratings = lastRatings
+        }
+        var challenges = readState.lastChallenges
+        if (challenges) {
+            var notAnswered = function(challenge) { return !answering || !challenge || challenge.id !== answering }
+            pendingChallenges = challenges.incoming.filter(notAnswered)
+            sentChallenges = challenges.outgoing.filter(notAnswered)
         }
     }
 
@@ -345,8 +373,11 @@ Rectangle {
         homeScreen.actionError = ""
         // Restarting ratings wastes a profile read. Blocking Refresh all
         // would also delay games and invitations.
+        // Games shown before a first read are a cached list (or the list
+        // last read, which stands in for it): the backend's own replaces them.
         if (gameRetryDelay.running) homeScreen.refreshRatings()
-        else homeScreen.refreshGames(homeScreen.ratingsRefreshBlocked, !homeScreen.loadedOnce && homeScreen.ongoingGames.length === 0)
+        else homeScreen.refreshGames(homeScreen.ratingsRefreshBlocked, !homeScreen.loadedOnce &&
+                                     (homeScreen.ongoingGames.length === 0 || homeScreen.displayingGamesCache))
         if (homeScreen.challengesRetryable)
             homeScreen.backendSender({type: "RequestChallenges", replay_cached: true})
     }

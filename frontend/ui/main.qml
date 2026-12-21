@@ -834,6 +834,7 @@ Rectangle {
         if (resolved && root.resolvedChallengeIds.indexOf(id) === -1) {
             root.resolvedChallengeIds = root.resolvedChallengeIds.concat([id])
         }
+        if (resolved) homeReadState.forgetChallenge(id)
         // An invitation a read left out during a failed answer was never
         // answered: Home reads its list again for a while, whatever shows now.
         if (homeReadState.leftWhileAnsweringId === id) {
@@ -1054,11 +1055,19 @@ Rectangle {
             root.accountGamesCachedThrough = msg.request_id
         }
         if (!root.hasToken || root.accountGamesRequestId <= 0 || msg.request_id !== root.accountGamesRequestId) return
+        // The list a Home opened next starts from: the backend's own, which
+        // a read makes and a cached list replays (turns seen since applied).
+        var receivedAtMs = SteadyClock.now()
         if (msg.type === "HomeGamesCached") {
-            if (root.accountGamesReadOpen) root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
+            if (!root.accountGamesReadOpen) return
+            root.accountOngoingGames = root.accountGameRows(msg.cached_games.games)
+            homeReadState.rememberGames(msg.cached_games.games, msg.cached_games.age_ms, null, receivedAtMs)
             return
         }
         root.accountGamesReadOpen = false
+        if (msg.type === "HomeState") homeReadState.rememberGames(msg.ongoing_games, 0, msg, receivedAtMs)
+        else if (msg.cached_games)
+            homeReadState.rememberGames(msg.cached_games.games, msg.cached_games.age_ms, null, receivedAtMs)
         // A refused read waits as Home's do, so a board's reread waits too.
         // The list Home saved is older than any answer here: Home reads on
         // opening (and is refused with the list as it is now), or saves
@@ -1841,6 +1850,8 @@ Rectangle {
                 }
                 if (msg.type === "ChallengesLoadFailed" && msg.retryable === false) {
                     root.challengeListUnreadable = true
+                    // Home empties both lists: one opened next starts empty.
+                    if (root.hasToken) homeReadState.lastChallenges = null
                 } else if (msg.type === "PendingChallenges" && msg.cached !== true) {
                     root.challengeListUnreadable = false
                 }
@@ -1879,6 +1890,7 @@ Rectangle {
                     if (Array.isArray(msg.outgoing)) msg.outgoing = sent.filter(unresolved)
                 }
                 if (root.hasToken && msg.type === "PendingChallenges") {
+                    homeReadState.rememberChallenges(msg)
                     var listedOffers = (msg.challenges || []).filter(function(challenge) {
                         return typeof challenge.rematch_of === "string" && challenge.rematch_of.length > 0
                     })
@@ -2353,7 +2365,7 @@ Rectangle {
             }
             if (item.hasOwnProperty("readState")) {
                 item.readState = homeReadState
-                item.restoreReadWaits()
+                item.restoreReadWaits(root.speedRatings, root.pendingInvitation ? root.pendingInvitation.challengeId : "")
             }
             root.readDueRatings()
             if (item.hasOwnProperty("backendSender")) {

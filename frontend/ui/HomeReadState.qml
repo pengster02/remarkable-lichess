@@ -6,6 +6,19 @@ QtObject {
     // A retained screen would keep retrying offscreen. Remembering notices alone loses clocks and cards.
     property var gamesWait: null
     property var ratingsWait: null
+    // The games as the backend's cached list holds them, in a wait's shape
+    // ({games, clocks, finished, moreOnLichess, unlistedMyTurn}): every
+    // games read main.qml tracks replaces them (rememberGames), and account
+    // events and board turns move them on as they do a wait's list. A Home
+    // opened again starts from them, so its first frame shows the games
+    // rather than "Loading your games…" a moment before that cached list
+    // lands. Kept by main.qml, not saved by a closing Home: a sign-out's
+    // reset() runs before that Home's teardown.
+    property var lastGames: null
+    // The challenge lists ({incoming, outgoing}) as the backend's last
+    // PendingChallenges gave them, less what main.qml has since seen
+    // answered, for the same first frame.
+    property var lastChallenges: null
     property var startup: null
     // The game list drops finished IDs after a read. A screen-local set also
     // forgets them on navigation, so keep scheduled and excluded updates here.
@@ -39,6 +52,8 @@ QtObject {
     function reset() {
         gamesWait = null
         ratingsWait = null
+        lastGames = null
+        lastChallenges = null
         startup = null
         ratingsSeenGameIds = []
         gamesHold.retryAt = 0
@@ -244,39 +259,99 @@ QtObject {
     // A board's turn, or a newer position at the same turn (moves made
     // elsewhere), moves the row on.
     function applyBoardTurn(gameId, myTurn, thumbnail) {
-        var wait = gamesWait
-        if (!wait) return
-        var index = wait.games.findIndex(function(game) { return game.game_id === gameId })
-        if (index === -1) return
-        var listed = wait.games[index]
-        if ((listed.is_my_turn === true) === myTurn && !positionMovedOn(listed, thumbnail)) return
-        var games = wait.games.slice()
+        var wait = listAfterBoardTurn(gamesWait, gameId, myTurn, thumbnail)
+        if (wait !== gamesWait) gamesWait = wait
+        var last = listAfterBoardTurn(lastGames, gameId, myTurn, thumbnail)
+        if (last !== lastGames) lastGames = last
+    }
+
+    // A saved list after a board's turn: the same list when it does not
+    // move a row on.
+    function listAfterBoardTurn(list, gameId, myTurn, thumbnail) {
+        if (!list) return list
+        var index = list.games.findIndex(function(game) { return game.game_id === gameId })
+        if (index === -1) return list
+        var listed = list.games[index]
+        if ((listed.is_my_turn === true) === myTurn && !positionMovedOn(listed, thumbnail)) return list
+        var games = list.games.slice()
         games[index] = rowAfterTurn(games[index], myTurn, thumbnail)
-        var clocks = Object.assign({}, wait.clocks)
+        var clocks = Object.assign({}, list.clocks)
         delete clocks[gameId]
-        gamesWait = Object.assign({}, wait, {games: games, clocks: clocks})
+        return Object.assign({}, list, {games: games, clocks: clocks})
     }
 
     function applyGameEvent(msg, receivedAtMs) {
         if (msg.type === "GameFinished" && (msg.rated === false || msg.aborted === true))
             rememberRatingGame(msg.game_id)
-        var wait = gamesWait
-        if (!wait) return
+        var wait = listAfterGameEvent(gamesWait, msg, receivedAtMs)
+        if (wait !== gamesWait) gamesWait = wait
+        var last = listAfterGameEvent(lastGames, msg, receivedAtMs)
+        if (last !== lastGames) lastGames = last
+    }
+
+    // A saved list after an account event: the same list when it changes
+    // nothing.
+    function listAfterGameEvent(list, msg, receivedAtMs) {
+        if (!list) return list
         if (msg.type === "GameFinished") {
-            if (msg.metadata_only === true) return
-            if (wait.finished.indexOf(msg.game_id) !== -1) return
-            var finished = wait.finished.concat([msg.game_id]).slice(-128)
-            var clocks = Object.assign({}, wait.clocks)
+            if (msg.metadata_only === true) return list
+            if (list.finished.indexOf(msg.game_id) !== -1) return list
+            var finished = list.finished.concat([msg.game_id]).slice(-128)
+            var clocks = Object.assign({}, list.clocks)
             delete clocks[msg.game_id]
-            gamesWait = Object.assign({}, wait, {
-                games: wait.games.filter(function(game) { return game.game_id !== msg.game_id }),
+            return Object.assign({}, list, {
+                games: list.games.filter(function(game) { return game.game_id !== msg.game_id }),
                 finished: finished,
                 clocks: clocks
             })
-            return
         }
         var game = msg.type === "HomeGameUpdated" ? msg.game : msg.home_game
-        if (!game || wait.finished.indexOf(game.game_id) !== -1) return
-        gamesWait = Object.assign({}, wait, mergePreview(wait.games, wait.clocks, game, receivedAtMs))
+        if (!game || list.finished.indexOf(game.game_id) !== -1) return list
+        return Object.assign({}, list, mergePreview(list.games, list.clocks, game, receivedAtMs))
+    }
+
+    // A challenge list the backend sent (as main.qml passes it on), for
+    // lastChallenges: a sent challenge without an ID is left out, as Home
+    // leaves it.
+    function rememberChallenges(msg) {
+        lastChallenges = {
+            incoming: Array.isArray(msg.challenges) ? msg.challenges : [],
+            outgoing: (Array.isArray(msg.outgoing) ? msg.outgoing : []).filter(function(challenge) {
+                return challenge && typeof challenge.id === "string" && challenge.id.length > 0
+            })
+        }
+    }
+
+    // A challenge answered, withdrawn or gone: neither list has it.
+    function forgetChallenge(id) {
+        var lists = lastChallenges
+        if (!lists) return
+        var keep = function(challenge) { return !challenge || challenge.id !== id }
+        lastChallenges = {incoming: lists.incoming.filter(keep), outgoing: lists.outgoing.filter(keep)}
+    }
+
+    // A games read the backend answered, for lastGames: a read's rows
+    // (`read`, its HomeState, also says how many games Lichess left out)
+    // or a cached list's, aged by its age. Games seen to finish stay out,
+    // as on Home, and a read that no longer lists one has caught up.
+    function rememberGames(rows, ageMs, read, receivedAtMs) {
+        var last = lastGames
+        var finished = last ? last.finished : []
+        var listed = Array.isArray(rows) ? rows : []
+        var games = listed.filter(function(game) {
+            return game && finished.indexOf(game.game_id) === -1
+        })
+        var clocks = {}
+        games.forEach(function(game) { state.recordGameClock(clocks, game, ageMs, receivedAtMs) })
+        var unlisted = read ? read.unlisted_my_turn : last ? last.unlistedMyTurn : 0
+        lastGames = {
+            games: games,
+            clocks: clocks,
+            finished: read ? finished.filter(function(id) {
+                return listed.some(function(game) { return game && game.game_id === id })
+            }) : finished,
+            moreOnLichess: read ? read.more_on_lichess === true : !!last && last.moreOnLichess === true,
+            unlistedMyTurn: Number.isInteger(unlisted) && unlisted > 0 ? unlisted : 0
+        }
     }
 }

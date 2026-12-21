@@ -145,6 +145,52 @@ sign-in off the main thread, once, that TokenVerified opens the compiled
 type, that the sign-in screen loads first, and that a sign-in that came
 first compiles nothing; eight mutations of it each failed.
 
+Filling Home is linear in its games (round 158): handling a HomeState took
+33–38 ms with 12 games, 52–57 with 30 and 79–99 with 50 (Lichess's most),
+plus 8–30 ms for the frame, on Qt 6.4.2 and 6.12.1; a re-read of the same
+games took 1–2 ms, as rows are kept by id. Each row costs about 1.5 ms, three
+quarters of it the mini board (1.15 ms: 0.3 for the 32 squares' Repeater,
+0.55–0.65 for the pieces, half of that the Repeater itself). The leanest
+mini board that keeps the items `tst_home_layout.qml` reads (32 dark
+squares, one image per piece) saves about 0.2 ms a board, some 10 ms of 50
+games, so it was left as it is. If a 50-game Home is slow on the tablet
+(every return to Home builds it again), the lever is building only the
+shown page's rows, at the price of the page count changing after the
+first frame, which costs e-ink a second refresh.
+
+Back to Home now draws its games, ratings and challenges in its first frame
+(round 159). Each return built a new Home whose first frame said "Loading
+your games…" with no ratings or challenges; the backend's cached lists
+landed a few ms later, then the reads. In the AppLoad emulator, with the
+stand-in holding the list read 0.5 s and the ratings read 0.3 s
+(`PLAYING_AFTER=0.5 SIGN_IN_AFTER=0.3`, plus `INCOMING=stay` for a
+challenge), that was three looks for e-ink: "Loading your games…" (frame
+23 ms after the tap), the cached rows with "Showing the last loaded
+games." (8 ms later) and the fresh rows at 0.52 s. `main.qml` now keeps
+what the backend's cached lists would replay: `HomeReadState.lastGames`
+(every games read and cached list it tracks, moved on by account events
+and board turns as a wait's list is, with the games seen to finish) and
+`lastChallenges` (each PendingChallenges after its answered-challenge
+filter, less those answered since), with its own `speedRatings`. A new Home
+starts from them, shown as a cached list is, and still asks for the cached
+lists, which replace them; a wait's list still wins. A challenge whose
+answer is still on its way is left out until Lichess lists it again, so
+the line under its section ("Accepting challenge…") says it, as before
+(`tst_app_message_routing` holds that line on a return). The first frame then
+held the game, ratings and challenge (33 ms after the tap), and the
+looks fell to two. They are the account's: kept by `main.qml` rather than
+saved by a closing Home, whose teardown runs after a sign-out's reset, and
+cleared with the rest of its state. A last list with no game still shows
+"Loading your games…", as the backend's empty cached list does, but keeps
+its finished games out of a late read. `tst_home_return.qml` (23 test
+rows) covers the first frame, a board's move, a finish, an account event,
+a board's read, a failed read, a cached list, clocks run meanwhile, a
+wait, answered, unreadable and in-flight challenges, sign-out and another
+account; 27 of 28 mutations failed it, and so does seeding the in-flight
+challenge. The survivor stops trimming the finished list to
+the games a read still lists, which only bounds the list; its 128-game cap
+already does that.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -3751,7 +3797,8 @@ proxy in front of lila does, then carries the request out all the same, and
 a status with seconds, such as `503:5`, names that wait in Retry-After),
 a board stream cut
 once a few seconds after it opens (`DROP_STREAM_AFTER`), and a sign-in check
-held as long as a round trip to lichess.org (`SIGN_IN_AFTER`). It needs python-chess;
+held as long as a round trip to lichess.org (`SIGN_IN_AFTER`, which holds the
+ratings read too), as is Home's list (`PLAYING_AFTER`). It needs python-chess;
 `python3 -m unittest discover -s scripts/tests` tests it along with the
 tablet packaging.
 
@@ -4407,6 +4454,14 @@ at all means xochitl keeps no cache, so every boot compiles (and the
 warm-up matters most). A count that holds across the reboot means boots
 reuse it. About 77 more after the reload is the 2 MB set each reload
 leaves behind, which only AppLoad could stop.
+
+On the same pass, go back to Home from a game: the panel should change once
+to Home with its games, ratings and any challenge, marked "Showing the last
+loaded games.", and once more when the read lands (the mark goes), never
+to "Loading your games…" first. With many games, note how long Back takes
+to show Home: the rows are now built before its first frame (about 1.5 ms
+a row here, so some 75 ms for 50 games before the tablet's own factor),
+where before that first frame came at once and the rows followed.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both

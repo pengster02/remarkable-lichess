@@ -189,7 +189,10 @@ Faults, to see how the app takes them:
   and open it again.
 - SIGN_IN_AFTER (seconds) holds the answers to the sign-in check (POST
   /api/token/test and GET /api/account) that long, as a round trip to
-  lichess.org takes: the app's startup screen waits for them.
+  lichess.org takes: the app's startup screen waits for them. GET
+  /api/account is also Home's ratings read.
+- PLAYING_AFTER (seconds) holds the answer to GET /api/account/playing,
+  Home's games list, that long: Home shows its cached list until it lands.
 
 Needs python-chess (pip install chess).
 
@@ -1486,6 +1489,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if key == "GET /api/account/playing":
+            time.sleep(env_float("PLAYING_AFTER", 0))
             with game.lock:
                 if game.playing_failures:
                     return self.fail(game.playing_failures.pop(0), path, lambda: None)
