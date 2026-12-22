@@ -1037,7 +1037,7 @@ The page top is now a flag, `keepSignOutInView`.
 
 The reviewer's five assertions fail on d015b28 and pass now, on Qt 6.4.2
 and 6.12.1. So do the 38 rows of the round-207 sweep and the settings
-file. The full suite passed on Qt 6.4.2 (4265 tests). Round 207's own test passed on
+file. The full suite passed on Qt 6.4.2 and 6.12.1 (4265 tests each). Round 207's own test passed on
 1696×954 without reaching the new rule: there the default anchor already
 kept the reader on Sign out. Two new tests keep these cases:
 `test_cancelKeepsSignOutInViewAfterAFailureAnsweredElsewhere` (both
