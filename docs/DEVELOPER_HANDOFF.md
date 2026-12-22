@@ -802,6 +802,67 @@ name's baseline.
 With the change the full suite passes, 4,255 of 4,255, on Qt 6.4.2 and
 6.12.1.
 
+Round 201 read every one of the 282 captures (`scripts/ui-screenshots.sh`)
+for how each screen looks and reads, three reviewers apart, and checked each
+point against the tests before changing anything. Five changes came of it,
+each with a test that fails without it on Qt 6.4.2 and passes on 6.4.2 and
+6.12.1:
+
+- **A failed save keeps the restored switch in view.** On the 954 px canvas
+  Board display and Gameplay share a page; a failed save of Premoves showed
+  the notice, and the plan the notice brings kept Board display at the top,
+  which pushed Premoves, the switch just put back, onto the next page.
+  While the notice stands and you have not moved since, the new plan opens
+  on the page that shows that switch (`SettingsScreen.replanAnchor`);
+  `test_aFailedSaveKeepsTheRestoredSwitchInViewAsTheNoticeReplans` in
+  `tst_settings_screen.qml`.
+- **Moves keeps its label while you look back.** Viewing an earlier move,
+  the row is Actions | Moves | Return to live, and Moves at a finger's width
+  (96 px) shrank "Moves" against its outline; it now takes its label's width
+  plus the small spacing on each side, and the other two keep the rest
+  (Actions still the wider); `test_movesKeepsItsLabelWhileViewingHistory` in
+  `tst_live_layout.qml`.
+- **Sign-in's step 2 follows a failure or a wait.** Beside "Sign-in didn't
+  finish" or "Lichess asked to wait", step 2 still said "The code appears
+  below in a moment." or "The code works for 5 minutes."; it now says "Try
+  again shows a new code." (`codeLifetimeText()` itself is unchanged);
+  `test_theCodeStepFollowsAFailureOrAWait` in `tst_login_screen.qml`.
+- **Export PGN names the file.** The dialog opened on "Save game abc12345 as
+  a PGN file."; it now reads "Save this game as a PGN file." over "It is
+  saved on this tablet as abc12345.pgn.", the name the backend gives the
+  file (`pgn_export.rs`); `test_exportNamesTheFileBeforeTheSave` in
+  `tst_app_message_routing.qml`.
+- **A failed sign-out says the tablet is still signed in.** The backend
+  removes the saved token first, so a failure leaves the account signed in
+  and usable; a muted line under the reason now says so
+  (`settingsLogOutStillSignedIn`); `test_aFailedSignOutSaysTheTabletIsStillSignedIn`
+  in `tst_settings_screen.qml`.
+
+Kept, because a test pins the present text or layout, or because the
+present design is deliberate: "Draw on board", Review's "Next ›", "Lines"
+and "Menu", New game's "Near:" and "no Rapid rating", History's filtered
+empty detail, "Opening game…", the no-start "First move deadline missed"
+(lila always names a winner for a no-start, so a History row without one
+cannot occur), "Drawing · tap or drag", the Actions state labels, "Move in
+~", "Disconnected", "Opponent left", the Explore wording, "Random color",
+"Casual · White", "Posting seek", the Game actions title that repeats the
+description (round 182), the result card's reserved chat line, the
+backend's own wording ("•", "limited"), the TRY marker's small capitals,
+and History's "Review unavailable · Export PGN" (tapping the row exports).
+Four more are left for the owner, each needing a test change or a design
+call: Home's ratings notice kept whole on the next page would move the
+ratings off the page that `tst_home_screen.qml:676` pins; the sign-out note
+keeping "lichess.org/account/oauth/…" whole on one line needs word joiners
+in the text that `tst_app_message_routing.qml` and `tst_login_layout.qml`
+compare exactly; two reviewers found the coordinates hard to read under the
+wide merida and chessnut pieces, but moving them above the pieces would
+clash with the contrast probes; and the TopBar's dot sits one dropped
+glyph's width from an elided account, which happens only past 40% of the
+bar (a 20-character Lichess name fits on the 954 px canvas), and moving it
+would break the dot-before-account rule the tests pin. A reader on the
+token page who has no camera loses its instructions under a token error;
+that needs a layout of its own and is left as is.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

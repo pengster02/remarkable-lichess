@@ -141,6 +141,16 @@ Rectangle {
         return "The code works for " + minutes + " minutes."
     }
 
+    // Step 2 under the code's slot. Once sign-in failed or Lichess asked to
+    // wait, the slot says why, and "The code appears below in a moment." or
+    // "The code works for 5 minutes." beside it would contradict it.
+    function codeStepDetail() {
+        if (loginScreen.phase === "failed" ||
+                (loginScreen.signInCoolingDown && loginScreen.phase !== "ready"))
+            return "Try again shows a new code."
+        return loginScreen.codeLifetimeText()
+    }
+
     function slotHeading() {
         if (loginScreen.signInCoolingDown && loginScreen.phase !== "ready") return "Lichess asked to wait"
         if (loginScreen.signingIn) return "Signing you in…"
@@ -271,7 +281,7 @@ Rectangle {
                                 darkMode: loginScreen.darkMode
                                 number: 2
                                 title: "Scan this code with your phone"
-                                detail: loginScreen.codeLifetimeText()
+                                detail: loginScreen.codeStepDetail()
                             }
 
                             LoginStep {

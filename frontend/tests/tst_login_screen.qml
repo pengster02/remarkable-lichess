@@ -289,6 +289,40 @@ TestCase {
         verify(!login.showingQr)
     }
 
+    // Step 2 never contradicts the slot beside it (round 201): once sign-in
+    // failed, or Lichess asked to wait before a code came, it points to Try
+    // again instead of "The code appears below in a moment." or "The code
+    // works for 5 minutes.", and a fresh code brings the lifetime back.
+    function test_theCodeStepFollowsAFailureOrAWait() {
+        function stepDetail() {
+            var details = []
+            function walk(item) {
+                if (!item) return
+                if (item.objectName === "loginStepDetail") details.push(item.text)
+                for (var i = 0; i < item.children.length; i++) walk(item.children[i])
+            }
+            walk(login)
+            return details.filter(function(text) {
+                return text.indexOf("code") !== -1
+            })
+        }
+        compare(stepDetail(), ["The code appears below in a moment."])
+        login.handleMessage(challenge(21))
+        compare(stepDetail(), ["The code works for 5 minutes."])
+        login.handleMessage({type: "LoginFailed", reason: "The sign-in code expired",
+                             request_id: login.signInRequestId})
+        compare(login.phase, "failed")
+        compare(stepDetail(), ["Try again shows a new code."])
+        findChild(login, "retryLoginButton").clicked()
+        compare(login.phase, "starting")
+        compare(stepDetail(), ["The code appears below in a moment."])
+        login.signInCoolingDown = true
+        compare(stepDetail(), ["Try again shows a new code."])
+        login.signInCoolingDown = false
+        login.handleMessage(challenge(21))
+        compare(stepDetail(), ["The code works for 5 minutes."])
+    }
+
     function test_newCodeWaitsOutASignInCooldown() {
         login.handleMessage(challenge(21))
         login.signInCoolingDown = true

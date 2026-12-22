@@ -496,6 +496,47 @@ TestCase {
         verify(!fullyVisible(settings, row))
     }
 
+    // The notice shortens every page, and the plan it brings used to keep
+    // the row at the top of the page: on this canvas Board display and
+    // Gameplay share a page, so a failed save of Premoves left the reader on
+    // Board display with the switch just put back on the next page (round
+    // 201). The restored switch stays in view once the plan settles, and
+    // dismissing the notice afterwards still leaves the reader where they are.
+    function test_aFailedSaveKeepsTheRestoredSwitchInViewAsTheNoticeReplans() {
+        // The app on the Paper Pro Move, signed in, as a tap on Premoves from
+        // the first page would leave it.
+        var canvas = createTemporaryObject(paperProMoveCanvas, testCase)
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        var app = createTemporaryObject(component, canvas)
+        var endpoint = findChild(app, "testAppLoadEndpoint")
+        var loader = findChild(app, "screenLoader")
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "AppInfo", version: "0.1.0"})
+        var screen = loader.item
+        var pager = findChild(screen, "settingsFlickable")
+        tryVerify(function() { return pager.pageCount > 1 })
+        var row = findChild(screen, "premovesSetting")
+        row.toggled()
+        compare(screen.lastChangedControl, row)
+        var save = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        endpoint.reply({type: "SettingsSaveFailed", request_id: save.request_id,
+                        message: "failed to save settings: Read-only file system (os error 30)",
+                        premoves_enabled: false})
+        compare(screen.saveError.length > 0, true)
+        wait(200)
+        verify(fullyVisible(screen, row), "Premoves is off the page at " + pager.contentY)
+        var account = findChild(screen, "accountGroup")
+        var withNotice = pager.effectivePageStops
+        pager.moveTo(withNotice[withNotice.length - 1])
+        verify(fullyVisible(screen, account))
+        findChild(screen, "dismissSettingsSaveErrorButton").clicked()
+        wait(50)
+        verify(fullyVisible(screen, account))
+    }
+
     function test_saveFailureCanBeDismissed() {
         var pager = findChild(settings, "settingsFlickable")
         var gameplay = findChild(settings, "gameplaySection")
@@ -948,6 +989,27 @@ TestCase {
         primary.clicked()
         compare(sentMessages.length, 2)
         compare(settings.logOutError, "")
+    }
+
+    // A failed sign-out leaves the account signed in and usable (the backend
+    // removes the saved sign-in first), and a line under the reason says so
+    // (round 201). It goes with the reason when the next try starts.
+    function test_aFailedSignOutSaysTheTabletIsStillSignedIn() {
+        var note = findChild(settings, "settingsLogOutStillSignedIn")
+        verify(note !== null)
+        verify(!note.visible)
+        settings.handleMessage({type: "LogoutFailed",
+                                message: "The tablet would not let the app remove its saved sign-in."})
+        var error = findChild(settings, "settingsLogOutError")
+        verify(error.visible && note.visible)
+        compare(note.text, "This tablet is still signed in.")
+        tryVerify(function() {
+            return note.mapToItem(settings, 0, 0).y >= error.mapToItem(settings, 0, 0).y + error.height
+        })
+        var account = findChild(settings, "accountGroup")
+        tryVerify(function() { return fullyVisible(settings, account) })
+        settings.logOutError = ""
+        verify(!note.visible)
     }
 
     function aboutRow(id) {

@@ -3884,6 +3884,19 @@ TestCase {
         compare(pgnRequests().length, 1)
     }
 
+    // Before a save the dialog names the file it writes, the game's ID with
+    // .pgn (the backend saves exports/<game id>.pgn), rather than opening on
+    // "Save game abc12345 as a PGN file." (round 201).
+    function test_exportNamesTheFileBeforeTheSave() {
+        app.openPgnExport("arch0002", false)
+        var dialog = findChild(app, "pgnExportDialog")
+        verify(dialog.visible && !dialog.saving)
+        compare(pgnRequests().length, 0)
+        compare(findChild(dialog, "pgnExportStatus").text, "Save this game as a PGN file.")
+        compare(findChild(dialog, "pgnExportDetail").text, "It is saved on this tablet as arch0002.pgn.")
+        dialog.dismissed()
+    }
+
     function test_exportOutageKeepsItsReasonAndUsesNeutralSharedFeedback() {
         var game = "archive1"
         app.openPgnExport(game, true)

@@ -1662,6 +1662,27 @@ TestCase {
         compare([rectIn(dock, board).y, dock.height], [0, board.height])
     }
 
+    // While you look back through the game, Moves keeps its label at the
+    // caption size: at a finger's width (96 px) "Moves" shrank against its
+    // outline (round 201). Return to live still takes the rest of the row,
+    // and its label ("Return to live" or "Back to move 3") fits whole too.
+    function test_movesKeepsItsLabelWhileViewingHistory() {
+        open(correspondence())
+        board.showHistoryPosition(1)
+        verify(board.viewingHistory)
+        var moves = findChild(board, "boardMovesButton")
+        var back = findChild(board, "boardReturnToLiveButton")
+        verify(moves.visible && back.visible && waitForRendering(back))
+        compare(moves.contentItem.fontInfo.pixelSize, theme.fontSmall)
+        verify(!moves.contentItem.truncated)
+        verify(moves.width >= theme.touchTarget)
+        compare(back.contentItem.fontInfo.pixelSize, theme.fontSmall)
+        verify(!back.contentItem.truncated)
+        board.returnToLive()
+        verify(!board.viewingHistory)
+        compare(moves.contentItem.fontInfo.pixelSize, theme.fontSmall)
+    }
+
     function test_dockedPromptsCoverTheRecentMoves() {
         app.setConfirmMoves("always")
         open()

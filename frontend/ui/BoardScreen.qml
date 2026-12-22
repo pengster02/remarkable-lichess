@@ -2573,8 +2573,13 @@ Rectangle {
         visible: !boardScreen.awaitingBoard
         // Reserve more width for longer labels. Equal thirds squeeze connection
         // details, and another row takes space from the board and notices.
+        // While you look back through the game, Moves keeps the width of its
+        // own label: at a finger's width (96 px) "Moves" (about 90 px at the
+        // caption size) shrank against its outline.
+        readonly property real historyMovesWidth: Math.max(theme.touchTarget,
+            Math.ceil(movesLabelMetrics.advanceWidth) + 2 * theme.spacingXs)
         readonly property real sideActionWidth: boardScreen.viewingHistory
-            ? width - 2 * spacing - theme.touchTarget : width - spacing
+            ? width - 2 * spacing - historyMovesWidth : width - spacing
         readonly property real gameActionWidth: sideActionWidth / 2 +
             (boardScreen.viewingHistory ? theme.spacingSmall : 0)
         // Next game takes a third slot in the same row (never with the
@@ -2603,10 +2608,16 @@ Rectangle {
                 }
             }
         }
+        TextMetrics {
+            id: movesLabelMetrics
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            text: "Moves"
+        }
         BoardToolButton {
             objectName: "boardMovesButton"
             visible: !boardScreen.exploring
-            width: boardScreen.viewingHistory ? theme.touchTarget
+            width: boardScreen.viewingHistory ? boardToolbar.historyMovesWidth
                 : boardScreen.nextGameOffered ? boardToolbar.thirdWidth : boardToolbar.gameActionWidth
             text: "Moves"
             onClicked: boardScreen.showMoves = true

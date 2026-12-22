@@ -21,6 +21,9 @@ AppDialog {
 
     // One status line leads, a quieter line explains what happens next, and
     // the saved file sits in its own outlined box so a long path stays legible.
+    // Before a save the game's ID is the file's name (the backend saves
+    // exports/<game id>.pgn), so the detail names the file rather than the
+    // lead naming "game abc12345".
     Text {
         objectName: "pgnExportStatus"
         width: parent.width
@@ -28,7 +31,7 @@ AppDialog {
             : dialog.errorMessage ? dialog.errorMessage
             : dialog.savedPath ? "PGN saved"
             : dialog.gameExportCoolingDown ? "Game exports are paused. Try again shortly."
-            : "Save game " + dialog.gameId + " as a PGN file."
+            : "Save this game as a PGN file."
         font.family: theme.fontFamily
         font.pixelSize: theme.fontBody
         font.bold: dialog.saving || dialog.saved || dialog.failed
@@ -46,7 +49,7 @@ AppDialog {
                                                 : "Nothing was saved.")
             : dialog.saved ? "Saved on this tablet:"
             : dialog.gameExportCoolingDown ? ""
-            : "The file is saved on this tablet."
+            : "It is saved on this tablet as " + dialog.gameId + ".pgn."
         font.family: theme.fontFamily
         font.pixelSize: theme.fontSmall
         color: theme.textMuted

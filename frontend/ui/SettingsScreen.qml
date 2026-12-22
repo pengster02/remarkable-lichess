@@ -89,8 +89,12 @@ Rectangle {
     // shared ConfirmAction's, which defaults to the 144 px page action size.
     readonly property bool denseActions: true
 
+    // The page top a failed save's reveal chose, -1 once the notice goes.
+    property real revealedTop: -1
+
     onSaveErrorChanged: {
         if (settingsScreen.saveError.length > 0) Qt.callLater(settingsScreen.revealLastChange)
+        else settingsScreen.revealedTop = -1
     }
 
     // Not Component.onCompleted: main.qml assigns the sender after loading.
@@ -170,6 +174,18 @@ Rectangle {
     function revealLastChange() {
         if (settingsScreen.discarded) return
         settingsScreen.showControl(settingsScreen.lastChangedControl)
+        settingsScreen.revealedTop = settingsPager.contentY
+    }
+
+    // The new plan's page that shows the control whole, or -1.
+    function stopShowing(control) {
+        if (!control || !control.visible) return -1
+        var y = settingsScreen.contentYOf(control)
+        var stops = settingsPager.effectivePageStops
+        for (var i = stops.length - 1; i >= 0; --i) {
+            if (stops[i] <= y + settingsPager.positionTolerance) return stops[i]
+        }
+        return -1
     }
 
     function revealAccount() {
@@ -273,7 +289,17 @@ Rectangle {
     // their page, not on the same page number: a save notice can add a page
     // for the Appearance card's last row, which renumbers every page after it.
     // A page that began inside the gap above a section anchors to that section.
+    // While a failed save's notice stands and the reader has not moved since
+    // it revealed the restored control, the plan the notice brings keeps that
+    // control in view: the notice shortens every page, and keeping the row
+    // at the top (Board display, on the 954 px canvas) pushed Premoves, the
+    // switch just put back, onto the next page.
     function replanAnchor(oldTop) {
+        if (settingsScreen.saveError.length > 0 && settingsScreen.revealedTop >= 0 &&
+                Math.abs(oldTop - settingsScreen.revealedTop) <= settingsPager.positionTolerance) {
+            var shown = settingsScreen.stopShowing(settingsScreen.lastChangedControl)
+            if (shown >= 0) return shown
+        }
         var groups = settingsScreen.pageGroups()
         for (var g = 0; g < groups.length; ++g) {
             var rows = groups[g].rows
@@ -884,6 +910,20 @@ Rectangle {
                         font.family: theme.fontFamily
                         font.pixelSize: theme.fontLabel
                         color: theme.errorText
+                        wrapMode: Text.WordWrap
+                    }
+
+                    // The backend removes the saved sign-in before anything
+                    // else, so a failed sign-out leaves the account signed in
+                    // and usable: the reason alone left that unsaid.
+                    Text {
+                        objectName: "settingsLogOutStillSignedIn"
+                        width: parent.width
+                        visible: settingsScreen.logOutError.length > 0
+                        text: "This tablet is still signed in."
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontSmall
+                        color: theme.textMuted
                         wrapMode: Text.WordWrap
                     }
                 }
