@@ -193,4 +193,32 @@ TestCase {
         fingerTap(centre(item("rowA")))
         compare(tappedA, 1)
     }
+
+    // Two resting fingers lift before the third, pressed on B, lets go:
+    // that is still the reader's tap, so what it changes is the reader's
+    // own and holds nothing back. The third point's watch stays on as
+    // those below it lift (round 218).
+    function test_aTapEndingAfterTheRestingFingersLiftIsTheReaders() {
+        var title = findChild(dialog, "dialogTitle")
+        var thumb = title.mapToItem(host, 10, title.height / 2)
+        var palm = title.mapToItem(host, title.width - 10, title.height / 2)
+        var onB = centre(item("rowB"))
+        var addNew = function() { host.showNew = true }
+        item("rowB").clicked.connect(addNew)
+        var touch = touchEvent(host)
+        touch.press(0, host, thumb.x, thumb.y).commit()
+        wait(20)
+        touch.stationary(0).press(1, host, palm.x, palm.y).commit()
+        wait(20)
+        touch.stationary(0).stationary(1).press(2, host, onB.x, onB.y).commit()
+        wait(20)
+        touch.release(0, host, thumb.x, thumb.y).release(1, host, palm.x, palm.y).stationary(2).commit()
+        wait(100)
+        touch.release(2, host, onB.x, onB.y).commit()
+        wait(100)
+        item("rowB").clicked.disconnect(addNew)
+        compare(tappedB, 1, "B took the third point's tap")
+        verify(showNew)
+        verify(!dialog.moveGuarded, "what the reader's own tap moved is not held back")
+    }
 }

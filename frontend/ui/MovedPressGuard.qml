@@ -91,8 +91,11 @@ Item {
                 anchors.fill: parent
 
                 PointHandler {
+                    id: watch
                     objectName: "movedPressGuardWatch"
-                    enabled: index <= guard.heldPoints
+                    // A watch holding a point stays on as those below it
+                    // lift, or that point would go uncounted.
+                    enabled: index <= guard.heldPoints || watch.active
                     onGrabChanged: (transition, point) => {
                         if (transition !== PointerDevice.GrabPassive) return
                         guard.pressStarting()

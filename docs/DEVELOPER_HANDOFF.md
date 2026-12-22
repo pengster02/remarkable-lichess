@@ -1429,6 +1429,24 @@ three times as it opens and fails on that warning: it fails on the code
 before under Qt 6.12 and passes on both; seeds 227 and 228 at 1000 steps
 log none.
 
+Round 219 checked the guard's three watches with points lifting out of
+order. With three down, the first two lifting turned off the third's watch
+(each slot's watch is on only while the slots below it hold a point), which
+dropped its point mid-press: the guard counted none held while a finger was
+still down, and the tap that finger then made was not counted as the
+reader's own, so what it changed was held back as if Lichess had moved it.
+A watch holding a point now stays on until that point lifts. The new test in
+`tst_dialog_moved_controls.qml` (two resting fingers lift, then the third,
+pressed on a button that adds a row, lets go: nothing is held back) fails on
+the code before on both Qt versions. Both full suites at round 218 (345f5bb)
+passed, 4342 tests each on Qt 6.4.2 and 6.12.1, and the monkey there
+(seeds 231–234, 3000 steps, Qt 6.12.1, fresh harvest of 90 message types)
+passed with no warning, the invalid-context ones of round 217 among them.
+The every-frame look was timed on the Moves dialog of a 300-ply game: about
+0.5 ms here (0.13 ms on Game actions), most of it the walk of each shown
+row's controls; it grows with the rows on the page, not with the game, and
+still frames guarded nothing.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -4288,7 +4306,8 @@ Minimum emulator smoke test:
   the column out before its look (`noteRowMoves(true)`), so an answer that
   has not yet had its frame is judged by where it will stand. The guard
   keeps three watch-and-swallow pairs, so a second or third finger down
-  while a thumb rests is judged as the first; Qt makes mouse presses of the
+  while a thumb rests is judged as the first (a watch holding a point stays
+  on as those below it lift, Round 219); Qt makes mouse presses of the
   first touch point only, so this matters for buttons and `TapHandler`s,
   which take touch themselves.
 - What the finger's own first tap puts under it is main.qml's
