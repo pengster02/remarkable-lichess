@@ -221,4 +221,156 @@ TestCase {
         verify(showNew)
         verify(!dialog.moveGuarded, "what the reader's own tap moved is not held back")
     }
+
+    // A thumb lands where A stood as an answer brings New there, so its
+    // press is swallowed, and it stays down. A second finger landing makes
+    // Qt's TapHandler let go of the thumb's press; the swallower stayed on
+    // and took every later press, wherever it landed, until the thumb
+    // lifted (round 220).
+    function test_aRestingSwallowedThumbLetsLaterTapsThrough() {
+        var aimed = centre(item("rowA"))
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        var touch = touchEvent(host)
+        touch.press(0, host, aimed.x, aimed.y).commit()
+        wait(30)
+        guardEnds()
+        wait(100)
+        var onB = centre(item("rowB"))
+        for (var i = 1; i <= 3; ++i) {
+            touch.stationary(0).press(1, host, onB.x, onB.y).commit()
+            wait(30)
+            touch.stationary(0).release(1, host, onB.x, onB.y).commit()
+            wait(100)
+            compare(tappedB, i, "tap " + i + " on B, with nothing held back")
+        }
+        touch.release(0, host, aimed.x, aimed.y).commit()
+        wait(50)
+        compare(tappedNew, 0, "the swallowed thumb took nothing")
+        compare(tappedA, 0)
+    }
+
+    // The same swallowed thumb, then a palm resting on the title: the
+    // first tap of a third finger on B goes through (round 220).
+    function test_aSwallowedThumbAndARestingPalmLetATapThrough() {
+        var aimed = centre(item("rowA"))
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        var title = findChild(dialog, "dialogTitle")
+        var palm = title.mapToItem(host, title.width - 10, title.height / 2)
+        var touch = touchEvent(host)
+        touch.press(0, host, aimed.x, aimed.y).commit()
+        wait(30)
+        touch.stationary(0).press(1, host, palm.x, palm.y).commit()
+        wait(30)
+        guardEnds()
+        wait(100)
+        var onB = centre(item("rowB"))
+        touch.stationary(0).stationary(1).press(2, host, onB.x, onB.y).commit()
+        wait(30)
+        touch.stationary(0).stationary(1).release(2, host, onB.x, onB.y).commit()
+        wait(100)
+        var tapped = tappedB
+        touch.release(0, host, aimed.x, aimed.y).release(1, host, palm.x, palm.y).commit()
+        wait(50)
+        compare(tapped, 1, "the third finger's tap on B went through")
+        compare(tappedNew, 0)
+    }
+
+    // Three fingers down and the first two lifted: with only the third
+    // slot holding a point, both free watches below it took the next
+    // finger, and a later finger aimed at A as an answer brought New there
+    // went by unjudged (round 220). Only the lowest free watch waits.
+    function test_aFingerAfterTheLowerOnesLiftedIsTakenOnce() {
+        var guard = findChild(dialog, "dialogMovedPressGuard")
+        var title = findChild(dialog, "dialogTitle")
+        var p0 = title.mapToItem(host, 10, title.height / 2)
+        var p1 = title.mapToItem(host, title.width - 10, title.height / 2)
+        var p2 = title.mapToItem(host, title.width / 2, title.height / 2)
+        var p3 = title.mapToItem(host, title.width / 4, title.height / 2)
+        var aimedAtA = centre(item("rowA"))
+        var touch = touchEvent(host)
+        touch.press(0, host, p0.x, p0.y).commit()
+        wait(20)
+        touch.stationary(0).press(1, host, p1.x, p1.y).commit()
+        wait(20)
+        touch.stationary(0).stationary(1).press(2, host, p2.x, p2.y).commit()
+        wait(20)
+        touch.release(0, host, p0.x, p0.y).release(1, host, p1.x, p1.y).stationary(2).commit()
+        wait(50)
+        touch.stationary(2).press(3, host, p3.x, p3.y).commit()
+        wait(50)
+        compare(guard.heldPoints, 2, "points counted with two fingers down")
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        touch.stationary(2).stationary(3).press(4, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.stationary(2).stationary(3).release(4, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.release(2, host, p2.x, p2.y).release(3, host, p3.x, p3.y).commit()
+        wait(30)
+        compare(tappedNew, 0, "a finger aimed at A took nothing that moved there")
+        compare(guard.heldPoints, 0)
+    }
+
+    // A thumb rests, a finger taps B (adding New), the thumb lifts, and
+    // the finger lets go in the same touch event as a palm lands: the
+    // palm's press, judged before B's click ran, cleared the mark of the
+    // reader's own tap, and New was held back (round 220).
+    function test_aTapLiftedAsAPalmLandsIsTheReaders() {
+        var title = findChild(dialog, "dialogTitle")
+        var thumb = title.mapToItem(host, 10, title.height / 2)
+        var palm = title.mapToItem(host, title.width - 10, title.height / 2)
+        var onB = centre(item("rowB"))
+        var addNew = function() { host.showNew = true }
+        item("rowB").clicked.connect(addNew)
+        var touch = touchEvent(host)
+        touch.press(0, host, thumb.x, thumb.y).commit()
+        wait(20)
+        touch.stationary(0).press(1, host, onB.x, onB.y).commit()
+        wait(20)
+        touch.release(0, host, thumb.x, thumb.y).stationary(1).commit()
+        wait(50)
+        touch.release(1, host, onB.x, onB.y).press(2, host, palm.x, palm.y).commit()
+        wait(100)
+        item("rowB").clicked.disconnect(addNew)
+        compare(tappedB, 1)
+        verify(showNew)
+        verify(!dialog.moveGuarded, "what the reader's own tap moved is not held back")
+        touch.release(2, host, palm.x, palm.y).commit()
+        wait(30)
+        fingerTap(centre(item("rowA")))
+        compare(tappedA, 1, "A, moved by the reader's own tap, takes a finger tap")
+    }
+
+    // Another device's press and release while a finger is down on B (a
+    // mouse here; on the tablet perhaps the pen while a palm rests) turned
+    // the finger's watch inactive: the finger went uncounted, and when it
+    // let go its own change to the dialog was held back (round 220).
+    function test_anotherDevicesTapLeavesAFingerCounted() {
+        var guard = findChild(dialog, "dialogMovedPressGuard")
+        var title = findChild(dialog, "dialogTitle")
+        var onB = centre(item("rowB"))
+        var addNew = function() { host.showNew = true }
+        item("rowB").clicked.connect(addNew)
+        var touch = touchEvent(host)
+        touch.press(0, host, onB.x, onB.y).commit()
+        wait(30)
+        var elsewhere = title.mapToItem(host, title.width - 10, title.height / 2)
+        mousePress(host, elsewhere.x, elsewhere.y)
+        wait(20)
+        mouseRelease(host, elsewhere.x, elsewhere.y)
+        wait(50)
+        compare(guard.heldPoints, 1, "the finger still down is counted")
+        touch.release(0, host, onB.x, onB.y).commit()
+        wait(100)
+        item("rowB").clicked.disconnect(addNew)
+        compare(tappedB, 1)
+        verify(showNew)
+        verify(!dialog.moveGuarded, "the reader's own tap on B is not judged foreign")
+        compare(guard.heldPoints, 0)
+    }
 }

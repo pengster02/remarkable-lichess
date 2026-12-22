@@ -1452,6 +1452,42 @@ failed with every dark module of a fresh code unpainted in the grab, the
 known stale-grab flake that `qr-code-retry-grabs.patch` handles (counts
 under Highest-value remaining work).
 
+Round 220 ran the touch monkey (a scratch copy of `tst_monkey.qml` that taps
+by finger at real speed; see Round 144) at 239177f with each tap a moved-row
+guard swallowed logged beside what changed the screen just before: 12
+seeds (9801–9812, 1500 steps, Qt 6.12.1 and 6.4.2), 21,617 steps and 8,892
+finger taps. The guards swallowed one tap, a Home card's, 46 ms after an
+injected game start had moved the cards: a change from Lichess, as it
+should be. The double-tap guard swallowed all 274 quick re-taps on a
+changed control and none of 239 slow ones; every tap Qt 6.4 lost was its
+lost quick re-tap (Round 144). One seed on 6.12.1 stopped on a tap whose
+target, the screen refresh's tap blocker, went as the refresh ended
+mid-tap; a probe pressed on the blocker, ended the refresh and released,
+and nothing beneath (a button, a `TapHandler`, a `MouseArea`) took it on
+either Qt, by finger or mouse, while the next tap went through.
+An independent review of rounds 218–219 then found four faults in the
+dialog guard's handling of several points, each failing on both Qt
+versions before the fix. A swallowed press let go of by Qt's `TapHandler`
+when a second finger landed inside it left its swallower on, which then
+swallowed every later press anywhere on the dialog until the first finger
+lifted. With only the third slot holding a point, both free watches below
+it took the next finger (two `PointHandler`s in sibling items both take a
+new point), so the guard counted three points with two down and a later
+finger went unjudged. A finger lifting in the same touch event as another
+landed lost the mark of the reader's own tap, as the new press, judged
+first, cleared it before the button's click ran. And another device's press
+(a mouse's in the test; on the tablet perhaps the pen's while a palm rests)
+turned a resting finger's `PointHandler` inactive, so the finger went
+uncounted and its own change was held back. A slot now holds from its
+watch's passive grab to the end of that grab, not by `active`; only the
+lowest free watch waits for a new point; a swallower lets go when its press
+ends; and the own-tap mark is set at the end of the grab, after the click.
+Five new tests in `tst_dialog_moved_controls.qml` fail on the code before
+on both versions. The review also timed the every-frame look on a dialog of
+14 shown rows: 0.3–0.4 ms, up to 0.6–0.7 ms with 600 rows in the column, as
+the look steps over every row, shown or not (Round 219's "not with the
+game" holds only for the walk of controls, which is of shown rows alone).
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -4311,8 +4347,11 @@ Minimum emulator smoke test:
   the column out before its look (`noteRowMoves(true)`), so an answer that
   has not yet had its frame is judged by where it will stand. The guard
   keeps three watch-and-swallow pairs, so a second or third finger down
-  while a thumb rests is judged as the first (a watch holding a point stays
-  on as those below it lift, Round 219); Qt makes mouse presses of the
+  while a thumb rests is judged as the first. A slot holds from its watch's
+  passive grab to that grab's end (not by `active`, which another device's
+  event turns off), only the lowest free watch waits for a new point, a
+  swallower lets go when its press ends, and the reader's own tap is marked
+  once the click has run (Rounds 219–220); Qt makes mouse presses of the
   first touch point only, so this matters for buttons and `TapHandler`s,
   which take touch themselves.
 - What the finger's own first tap puts under it is main.qml's

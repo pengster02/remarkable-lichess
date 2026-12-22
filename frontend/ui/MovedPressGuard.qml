@@ -70,21 +70,45 @@ Item {
     // One watch and one swallower per finger or pen down at once: a palm
     // or thumb resting on the screen held the single watch, and a second
     // finger's press went by unjudged (round 218). A PointHandler keeps the
-    // first point it took, so the next slot's watch waits until those
-    // below it each hold one: it then takes the newly pressed point.
+    // first point it took, and two free ones in sibling items both take the
+    // same new point, so only the lowest free slot's watch is on besides
+    // those holding a point (round 220).
+    // A slot holds from its watch's passive grab to the end of that grab,
+    // not by the watch's `active`: an event from another device (a mouse's
+    // here, perhaps the pen's while a palm rests) turns a PointHandler
+    // inactive with its finger still down, and that finger then went
+    // uncounted (round 220).
     property int heldPoints: 0
+    property int firstFree: 0
+    function countHeld() {
+        var held = 0
+        var free = -1
+        for (var i = 0; i < slots.count; ++i) {
+            var s = slots.itemAt(i)
+            if (s && s.grabs > 0) ++held
+            else if (free < 0) free = i
+        }
+        guard.heldPoints = held
+        guard.firstFree = free < 0 ? slots.count : free
+    }
     Repeater {
+        id: slots
         model: 3
         delegate: Item {
             id: slot
             anchors.fill: parent
             property bool voiding: false
+            property int grabs: 0
 
             TapHandler {
                 objectName: "movedPressGuardVoid"
                 enabled: slot.voiding
                 gesturePolicy: TapHandler.WithinBounds
                 grabPermissions: PointerHandler.TakeOverForbidden
+                // A second finger landing inside it makes Qt's TapHandler
+                // let go of the press it swallowed; left on, it took the
+                // next press anywhere, unjudged (round 220).
+                onPressedChanged: if (!pressed) slot.endPoint()
             }
 
             Item {
@@ -93,31 +117,44 @@ Item {
                 PointHandler {
                     id: watch
                     objectName: "movedPressGuardWatch"
-                    // A watch holding a point stays on as those below it
-                    // lift, or that point would go uncounted.
-                    enabled: index <= guard.heldPoints || watch.active
+                    enabled: slot.grabs > 0 || index === guard.firstFree
                     onGrabChanged: (transition, point) => {
-                        if (transition !== PointerDevice.GrabPassive) return
-                        guard.pressStarting()
-                        var at = guard.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
-                        slot.voiding = guard.guarded && !!point.device &&
-                            point.device.type !== PointerDevice.Mouse && guard.guards(at.x, at.y)
-                        guard.voiding = slot.voiding
-                        if (slot.voiding) ++guard.voidedCount
-                        if (guard.tracksOwnTaps) {
-                            guard.pressHeld = true
-                            guard.ownTapPending = false
+                        if (transition === PointerDevice.GrabPassive) {
+                            var holding = slot.grabs > 0
+                            ++slot.grabs
+                            guard.countHeld()
+                            guard.pressStarting()
+                            var at = guard.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
+                            var voids = guard.guarded && !!point.device &&
+                                point.device.type !== PointerDevice.Mouse && guard.guards(at.x, at.y)
+                            // A point of another device read as this one's
+                            // (Qt numbers each device's points from 0) keeps
+                            // a swallowed press swallowed.
+                            slot.voiding = (holding && slot.voiding) || voids
+                            guard.voiding = slot.voiding
+                            if (voids) ++guard.voidedCount
+                            if (guard.tracksOwnTaps) {
+                                guard.pressHeld = true
+                                guard.ownTapPending = false
+                            }
+                        } else if (transition === PointerDevice.UngrabPassive ||
+                                   transition === PointerDevice.CancelGrabPassive ||
+                                   transition === PointerDevice.OverrideGrabPassive) {
+                            if (slot.grabs <= 0) return
+                            --slot.grabs
+                            guard.countHeld()
+                            if (slot.grabs === 0) slot.endPoint()
+                            // The grab ends once the release has been
+                            // delivered, the control's click included: a
+                            // press landing in the same touch event, judged
+                            // before it, no longer clears the mark of the
+                            // reader's own tap (round 220).
+                            if (!guard.pressHeld) return
+                            guard.pressHeld = guard.heldPoints > 0
+                            guard.ownTapPending = true
+                            ownTapTimer.restart()
+                            if (guard.Window.window) guard.Window.window.update()
                         }
-                    }
-                    onActiveChanged: {
-                        guard.heldPoints = Math.max(0, guard.heldPoints + (active ? 1 : -1))
-                        if (active) return
-                        slot.endPoint()
-                        if (!guard.pressHeld) return
-                        guard.pressHeld = guard.heldPoints > 0
-                        guard.ownTapPending = true
-                        ownTapTimer.restart()
-                        if (guard.Window.window) guard.Window.window.update()
                     }
                 }
             }
