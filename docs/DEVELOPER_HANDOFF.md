@@ -925,6 +925,24 @@ lets Settings say "The tablet's storage is full." or "The tablet would
 not let the app save its settings."; carrying it for lines too would let
 Review say which.
 
+Round 204 took the shim further. It now reads the error to give from
+`EROFS_ERRNO` (30, read-only, unless set; 28 plays a full disk), which
+AppLoad passes on to the backend as it does the other `EROFS_*`
+variables. Starting with no saved token and the fault on, a token typed on
+"Sign in with a token" was checked with Lichess (`POST /api/token/test`,
+`GET /api/account`), then the page said "Could not save the verified
+sign-in on this device." and kept the typed token; the app stayed signed
+out and wrote nothing. Sign in again with the fault off opened Home and
+wrote the token and the settings seeded from the account. With
+`EROFS_ERRNO=28`, a settings toggle showed "SETTINGS NOT SAVED", "The
+tablet's storage is full." and "Your last saved settings are still in
+use.", with the switch back off. The sign-in page shows the backend's
+reason as it comes, so a second option for the backend owner: that reason
+is the app's only text that says "device" where 30 others say "tablet",
+and like a failed line save it drops the OS error, which
+`sign_in_removal_failure` already turns into "The tablet would not let
+the app …" for sign-out.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
