@@ -1072,6 +1072,100 @@ TestCase {
         verify(fullyVisible(screen, findChild(findChild(screen, "settingsLogOutAction"), "confirmActionCancel")))
     }
 
+    // The whole app on a canvas, signed in, with Settings open (round 209).
+    function openSettingsApp(width, height) {
+        var canvas = createTemporaryObject(signOutCanvas, testCase, {width: width, height: height})
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        var app = createTemporaryObject(component, canvas)
+        var endpoint = findChild(app, "testAppLoadEndpoint")
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "AppInfo", version: "0.1.0"})
+        var screen = findChild(app, "screenLoader").item
+        var pager = findChild(screen, "settingsFlickable")
+        tryVerify(function() { return pager.pageCount > 1 })
+        var action = findChild(screen, "settingsLogOutAction")
+        return {canvas: canvas, endpoint: endpoint, screen: screen, pager: pager,
+                primary: findChild(action, "confirmActionPrimary"),
+                cancel: findChild(action, "confirmActionCancel")}
+    }
+
+    function signOutAndItsLinesShown(o) {
+        return fullyVisible(o.screen, o.primary) &&
+            fullyVisible(o.screen, findChild(o.screen, "settingsLogOutError")) &&
+            fullyVisible(o.screen, findChild(o.screen, "settingsLogOutStillSignedIn"))
+    }
+
+    // A failure answered while the reader looked at page one brings Sign out
+    // back with its reason. Arming it again and cancelling then left the
+    // reader on the page before it, About alone or Board display (round 209).
+    function test_cancelKeepsSignOutInViewAfterAFailureAnsweredElsewhere_data() {
+        return [
+            {tag: "Paper Pro Move landscape", width: 1696, height: 954},
+            {tag: "Paper Pro", width: 1620, height: 2160}
+        ]
+    }
+
+    function test_cancelKeepsSignOutInViewAfterAFailureAnsweredElsewhere(data) {
+        var o = openSettingsApp(data.width, data.height)
+        o.pager.lastPage()
+        tryVerify(function() { return fullyVisible(o.screen, o.primary) })
+        o.primary.clicked()
+        o.primary.clicked()
+        compare(o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1].type, "LogOut")
+        o.pager.firstPage()
+        o.endpoint.reply({type: "LogoutFailed", message: "The tablet would not let the app remove its saved sign-in."})
+        wait(200)
+        verify(signOutAndItsLinesShown(o), "the failure left the reader at " + o.pager.contentY)
+        o.primary.clicked()
+        verify(o.screen.logOutArmed)
+        wait(200)
+        verify(fullyVisible(o.screen, o.cancel), "the armed Sign out is off the page at " + o.pager.contentY)
+        o.cancel.clicked()
+        wait(200)
+        verify(signOutAndItsLinesShown(o), "Cancel moved the reader to " + o.pager.contentY)
+    }
+
+    // Revealing a failed sign-out holds the page plan to Sign out only until
+    // the reader turns a page. A page top kept from the reveal matched the page
+    // before Sign out's, so after one Previous a dismissed notice or a screen
+    // turn pulled the reader back to Sign out (round 209).
+    function test_aPageTurnEndsTheHoldOnSignOut() {
+        var o = openSettingsApp(1620, 2160)
+        o.pager.lastPage()
+        tryVerify(function() { return fullyVisible(o.screen, o.primary) })
+        o.primary.clicked()
+        o.primary.clicked()
+        o.endpoint.reply({type: "LogoutFailed", message: "The tablet would not let the app remove its saved sign-in."})
+        wait(200)
+        verify(signOutAndItsLinesShown(o))
+        o.pager.pageUp()
+        var chosen = o.pager.contentY
+        var row = findChild(o.screen, "premovesSetting")
+        verify(fullyVisible(o.screen, row))
+        row.toggled()
+        var save = o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        o.endpoint.reply({type: "SettingsSaveFailed", request_id: save.request_id,
+                          message: "failed to save settings: Read-only file system (os error 30)",
+                          premoves_enabled: !save.premoves_enabled})
+        wait(200)
+        compare(o.pager.contentY, chosen)
+        findChild(o.screen, "dismissSettingsSaveErrorButton").clicked()
+        wait(200)
+        compare(o.pager.contentY, chosen, "dismissing the notice moved the reader")
+        verify(fullyVisible(o.screen, row))
+
+        // Turned sideways, the reader stays with the switches they were on.
+        o.canvas.width = 2160
+        o.canvas.height = 1620
+        wait(300)
+        verify(fullyVisible(o.screen, findChild(o.screen, "displaySection")) ||
+               fullyVisible(o.screen, findChild(o.screen, "gameplaySection")),
+               "the turn moved the reader to " + o.pager.contentY)
+    }
+
     function aboutRow(id) {
         return findChild(findChild(settings, "aboutSection"), "aboutRow-" + id)
     }

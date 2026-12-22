@@ -91,12 +91,17 @@ Rectangle {
 
     // The page top a failed save's reveal chose, -1 once the notice goes.
     property real revealedTop: -1
-    // The page top revealAccount chose, -1 once Sign out says nothing more
-    // than its name (not armed, busy or failed).
-    property real accountRevealedTop: -1
+    // Sign out has more to say than its name: armed, busy or failed.
     readonly property bool signOutSpeaks: logOutAction.armed || settingsScreen.logOutPending ||
                                           settingsScreen.logOutError.length > 0
-    onSignOutSpeaksChanged: if (!settingsScreen.signOutSpeaks) settingsScreen.accountRevealedTop = -1
+    // Set while the page plan must keep Sign out in view, from revealAccount
+    // until the reader turns a page, a failed save reveals its switch, or
+    // Sign out says nothing more than its name. A flag, not a page top: the
+    // reason is laid out after the reveal, so the page that shows Sign out is
+    // known only once the plan settles, and a page top kept from the reveal
+    // matched the page before it once the reader paged back (round 209).
+    property bool keepSignOutInView: false
+    onSignOutSpeaksChanged: if (!settingsScreen.signOutSpeaks) settingsScreen.keepSignOutInView = false
 
     onSaveErrorChanged: {
         if (settingsScreen.saveError.length > 0) Qt.callLater(settingsScreen.revealLastChange)
@@ -181,6 +186,7 @@ Rectangle {
         if (settingsScreen.discarded) return
         settingsScreen.showControl(settingsScreen.lastChangedControl)
         settingsScreen.revealedTop = settingsPager.contentY
+        settingsScreen.keepSignOutInView = false
     }
 
     // The new plan's page that shows the control whole, or -1.
@@ -202,7 +208,10 @@ Rectangle {
     function revealAccount() {
         if (settingsScreen.discarded) return
         settingsScreen.showControl(signOutRow)
-        settingsScreen.accountRevealedTop = settingsPager.contentY
+        if (!settingsScreen.signOutSpeaks) return
+        // The latest reveal wins: Sign out, not a switch restored earlier.
+        settingsScreen.keepSignOutInView = true
+        settingsScreen.revealedTop = -1
     }
 
     // Page rows in settingsColumn coordinates. Offsets are summed from y
@@ -315,8 +324,7 @@ Rectangle {
         // A failed sign-out's reason is laid out after the reveal: the plan it
         // brings can split the account group, and keeping About at the top
         // left Sign out, the reason and the note on the next page.
-        if (settingsScreen.signOutSpeaks && settingsScreen.accountRevealedTop >= 0 &&
-                Math.abs(oldTop - settingsScreen.accountRevealedTop) <= settingsPager.positionTolerance) {
+        if (settingsScreen.keepSignOutInView && settingsScreen.signOutSpeaks) {
             var signOutTop = settingsScreen.stopShowing(signOutRow)
             if (signOutTop >= 0) return signOutTop
         }
@@ -481,6 +489,12 @@ Rectangle {
         keepRowsTogether: true
         pageStops: settingsScreen.settingsPageStops()
         replanAnchor: settingsScreen.replanAnchor
+        // The reader chose a page: no earlier reveal holds the plan to its
+        // control any more.
+        onPageNavigationRequested: {
+            settingsScreen.keepSignOutInView = false
+            settingsScreen.revealedTop = -1
+        }
 
         Column {
             id: settingsColumn

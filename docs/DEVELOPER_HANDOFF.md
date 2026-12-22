@@ -1009,6 +1009,44 @@ removal (405×540 window).
   on 3/3 with Sign out, the reason and the note.
 The app log had no QML errors.
 
+Round 209 had a fresh reader review round 207's fix (d015b28), who
+confirmed two defects with one cause. `accountRevealedTop` stored the page
+top that `revealAccount` chose. The fix compared it with the pager's
+`replanOrigin`, but nothing kept the two in step, and neither was cleared
+when the reader turned a page.
+- **After a page back.** The reveal runs before the reason is laid out, so
+  the stored top was the old plan's page: 2649 on 1696×954, 1896 on
+  1620×2160. That is the page just before Sign out's. One Previous from
+  Sign out's page landed on it exactly, and the next plan (a dismissed or
+  cleared save notice, or a screen turn) pulled the reader back to Sign out.
+- **Cancel after a failure answered elsewhere.** The reader signed out from
+  the last page, turned to page one, and the failure brought them back to
+  Sign out. Arming again and cancelling then left them on the page before
+  it: About alone on 1696×954, Board display on 1620×2160. The arm's
+  reveal stored the new page, but `replanOrigin` still held the old one,
+  so the rule missed and the default anchor applied. On 1620×2160 this was
+  a regression.
+
+The page top is now a flag, `keepSignOutInView`.
+- `revealAccount` sets it whenever Sign out has more to say than its name.
+- It is cleared by the reader's own page turns (the pager's
+  `pageNavigationRequested`), by a failed save's reveal, and by Sign out
+  falling silent.
+- The latest reveal wins: `revealAccount` also clears `revealedTop`, and a
+  page turn clears both.
+
+The reviewer's five assertions fail on d015b28 and pass now, on Qt 6.4.2
+and 6.12.1. So do the 38 rows of the round-207 sweep and the settings
+file. The full suite passed on Qt 6.4.2 (4265 tests). Round 207's own test passed on
+1696×954 without reaching the new rule: there the default anchor already
+kept the reader on Sign out. Two new tests keep these cases:
+`test_cancelKeepsSignOutInViewAfterAFailureAnsweredElsewhere` (both
+canvases) and `test_aPageTurnEndsTheHoldOnSignOut` (Previous, a failed
+save, Dismiss, then a turn to landscape). Both fail on d015b28 and pass now.
+Left as it was: with Sign out armed, a failed save shows the switch it put
+back and leaves the armed button on another page, as before round 207. The
+save is the later action, so it wins.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
