@@ -907,6 +907,24 @@ it asked for), then the moves with each one's `[%clk]` and the result.
 `scripts/tests/test_standin_lichess.py` checks it (it fails on the old
 stand-in), and the file's 58 tests pass.
 
+Round 203 used the same shim on Review's saved lines. In Explore, 1. d4
+with the fault on showed "Could not save variations." in red under "Line
+from the starting position · 1 move", the line stayed on the board, and
+no file was written; 1… d5 with the fault off cleared the error and saved
+both moves. With the fault on again, 2. c4 failed the same way; Back to
+History then showed "Unsaved variations · Reopen" in the top bar, and
+Reopen brought Review back with the line, whose Lines dialog showed the
+failure, "Retry saving" and "1. d4 d5 2. c4". With the fault off, Retry
+saving wrote all three moves, the error and the button went away, and no
+temporary file was left. Unsaved lines live only for the session (see the
+note on `reviewVariationDrafts` in `main.qml`), so a restart while the
+tablet refuses writes loses them; that is the design. One option for the
+backend owner: a failed line save always reads "Could not save
+variations.", while a failed settings save carries the OS error, which
+lets Settings say "The tablet's storage is full." or "The tablet would
+not let the app save its settings."; carrying it for lines too would let
+Review say which.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
