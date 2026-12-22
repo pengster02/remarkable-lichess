@@ -992,6 +992,23 @@ nothing else confirmed in round 201's changes: the four suites,
 `replanAnchor` and `revealedTop` over 48 states, toolbar widths on six
 canvases, and the PGN detail were all sound.
 
+Round 208 ran the round-207 Settings in the AppLoad emulator: the packaged
+rcc at d015b28, the real backend, and the shim refusing the sign-in's
+removal (405×540 window).
+- A failed sign-out made the account group too tall for page 2. The plan
+  gained page 3 and the app showed it whole: About, Sign out, the reason
+  and "This tablet is still signed in.".
+- With the fault off, Sign out removed the sign-in file, revoked the token
+  once (`DELETE /api/token`) and opened "Scan to sign in".
+- After signing in again, a refused settings save put the notice up and the
+  switch back off, still in view on page 3/4.
+- On page 4/4 with the notice standing, the armed Sign out showed its
+  Cancel row, and a failed sign-out kept the reason and the note on that
+  page.
+- Dismissing the notice took the plan to three pages, and the reader stayed
+  on 3/3 with Sign out, the reason and the note.
+The app log had no QML errors.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
