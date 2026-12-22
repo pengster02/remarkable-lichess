@@ -1093,9 +1093,10 @@ The reviewer's tests fail on c35578f and pass now, on Qt 6.4.2 and 6.12.1:
 - their 38-row scenario file and swipe file, which passed before as well;
 - the earlier repro file.
 
-The round-207 sweep, tst_settings_screen and tst_double_tap pass too.
-Three new tests keep the cases, with 12 rows in all, and 5 of the rows
-fail on c35578f:
+The round-207 sweep, tst_settings_screen and tst_double_tap pass too, and
+the full suite passed on Qt 6.4.2 and 6.12.1 (4275 tests each). Three new
+tests keep the cases, with 12 rows in all, and 5 of the rows fail on
+c35578f:
 - `test_aSecondRefusalInTheSameWordsKeepsItsSwitchInView` (three portrait
   canvases);
 - `test_aSecondRefusalOnAnotherPageKeepsItsTileInView`;
