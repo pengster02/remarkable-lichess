@@ -1522,6 +1522,22 @@ guards, double taps, touch bounds, swipes, live board prompts, chat and
 layout, Review, Rematch, message routing: 2,448 tests) pass on both versions
 with the new guard, as do the reviews' scratch probes (teardown with a
 press held, swipes, swallowed presses dragged off and back, hide and show).
+A third review, of the rebuilt guard, found that a swallower stayed armed
+until a 0 ms timer ran after its press ended. Qt delivers input queued while
+the screen is busy (as when an answer has just moved the rows) one event
+after another, before any timer runs, so in such a run the swallowers were
+all still taken and a press judged there went to what had moved: with real
+touch events delivered back to back (the C++ probe; QtTest's touch commit
+always runs the event loop between events, so the suite cannot show it),
+four quick taps where A had moved, or a palm and thumb resting and two
+taps, gave A one tap on both versions, and none on e6067d4. A swallower
+now lets go as its press ends; both runs give A none, and the pen,
+platform-cancel and review probes pass on both versions. The review found
+the rest sound: three fingers in one event, a swallowed finger lifting as
+another press lands, a second finger slid into a swallower's box, touch
+cancel, a swipe begun on a swallowed press in a paged dialog (the page
+turns, nothing is tapped), Settings, teardown with a press held, and the
+cost of the three swallowers (300 taps took the same time as on e6067d4).
 
 ## Run locally
 

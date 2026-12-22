@@ -141,7 +141,8 @@ Item {
     }
     // One armed for a press it did not take lets go once the touch event
     // has been delivered; a timer, not Qt.callLater, which on Qt 6.12
-    // still runs once a dialog the tap closed is let go.
+    // still runs once a dialog the tap closed is let go. One that took its
+    // press lets go as that press ends (below).
     Timer {
         id: disarmTimer
         interval: 0
@@ -170,7 +171,12 @@ Item {
                 enabled: swallower.armed
                 gesturePolicy: TapHandler.ReleaseWithinBounds
                 grabPermissions: PointerHandler.TakeOverForbidden
-                onPressedChanged: if (!pressed) disarmTimer.restart()
+                // Free again at once: Qt delivers taps queued while the
+                // screen was busy one after another, before any timer
+                // runs, and with each swallower still armed for a press
+                // already over, a press judged in that run found none
+                // free and went to what had moved there (round 220).
+                onPressedChanged: if (!pressed) swallower.armed = false
             }
         }
     }
