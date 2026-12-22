@@ -859,9 +859,13 @@ wide merida and chessnut pieces, but moving them above the pieces would
 clash with the contrast probes; and the TopBar's dot sits one dropped
 glyph's width from an elided account, which happens only past 40% of the
 bar (a 20-character Lichess name fits on the 954 px canvas), and moving it
-would break the dot-before-account rule the tests pin. A reader on the
-token page who has no camera loses its instructions under a token error;
-that needs a layout of its own and is left as is.
+would break the dot-before-account rule the tests pin. On the token page a
+token error takes the slot of the no-camera instructions, so a reader with
+no camera loses them just when the token was refused; showing both would
+grow the form toward the keyboard, and `tst_login_screen.qml` pins the
+shared slot (its height is the notice's), so this too is the owner's call.
+With the changes the full suite passes, 4,260 of 4,260, on Qt 6.4.2 and
+6.12.1, and qmllint reports nothing in the four changed screens.
 
 ## Run locally
 
