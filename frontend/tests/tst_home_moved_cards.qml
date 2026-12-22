@@ -342,4 +342,36 @@ TestCase {
         fingerTap(aimed)
         compare(responses, [])
     }
+
+    // A failed action's note stays as the list answers after a failed read:
+    // the failure card above it goes, the note moves up, and a sent
+    // challenge listed in the same answer comes to stand where its Dismiss
+    // was (round 222).
+    function test_aSentChallengeWhereDismissStoodIsNotWithdrawn() {
+        challenges([invitation("ann00001", "Ann")], [sent("old00001", "Ola")])
+        settle()
+        home.challengesError = "Lichess did not answer."
+        settle()
+        home.actionError = "Lichess refused that."
+        settle()
+        var aimed = centre(findChild(home, "homeDismissActionError"))
+        challenges([], [sent("sss00001", "Sam")])
+        settle()
+        verify(!findChild(home, "challengeListStatusCard").visible)
+        verify(findChild(home, "homeActionErrorCard").visible)
+        var row = card("homeSentChallengesSection", "sss00001")
+        var withdraw = findChild(row, "homeWithdrawChallenge")
+        verify(withdraw.contains(withdraw.mapFromItem(home, aimed.x, aimed.y)), "Withdraw stands where Dismiss did")
+        verify(row.moveGuarded)
+        fingerTap(aimed)
+        compare(responses, [])
+        guardEnds(row)
+        fingerTap(aimed)
+        compare(responses, ["withdraw sss00001"])
+    }
+
+    // The test above leaves its note up if it fails part way.
+    function cleanup() {
+        home.actionError = ""
+    }
 }

@@ -551,8 +551,11 @@ Rectangle {
     // A control of Home's own that went counts as a card that left: the
     // challenge list's failure card goes as the list answers, and a sent
     // challenge's Withdraw stood where its Retry had (round 221). One that
-    // only moved does not, as "Your games" moving down under a first
-    // invitation does not.
+    // only moved counts too when something left in the same change: the
+    // failure card going moves a failed action's note up, and a sent
+    // challenge listed in that answer stood where its Dismiss had (round
+    // 222). In a change that only adds, a control moving down under a first
+    // invitation guards nothing, as "Your games" moving down does not.
     // A card left in one read and another arriving in a later one are two
     // changes the panel shows in turn: the second is not guarded. Each press
     // on a card runs this first too: queued after a layout, the look could
@@ -603,6 +606,14 @@ Rectangle {
         }
         for (var name in homeScreen.controlPlaces)
             if (controlPlaces[name] === undefined) left.push(homeScreen.controlPlaces[name])
+        if (left.length > 0) {
+            for (var kept in homeScreen.controlPlaces) {
+                var then = homeScreen.controlPlaces[kept]
+                var now = controlPlaces[kept]
+                if (now !== undefined && (Math.abs(then[0] - now[0]) > 0.5 || Math.abs(then[1] - now[1]) > 0.5))
+                    left.push(then)
+            }
+        }
         homeScreen.controlPlaces = controlPlaces
         homeScreen.leftPlaces = unplaced ? left : []
         for (var f = 0; f < fresh.length; ++f) {

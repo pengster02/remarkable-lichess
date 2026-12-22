@@ -4411,7 +4411,12 @@ Minimum emulator smoke test:
   challenge list's failure card with its Retry, the action-error card, the
   seek notices, Retry ratings, Refresh all: `controlBlocks`) counts as a
   place a card left, so a sent challenge's Withdraw standing where Retry
-  stood is guarded (Round 221); a control that only moved does not count.
+  stood is guarded (Round 221). A control that only moved counts too when
+  something left in the same change (Round 222): the failure card going
+  moves the action-error card up, and a sent challenge listed in that answer
+  stood where its Dismiss had. In a change that only adds, a control that
+  moved does not count, as the tests expect a first invitation on an empty
+  Home to answer at once.
 - Settings does the same for its rows (Rounds 215–216). A refused save
   turns the page to the switch it put back and its notice, and Dismiss,
   plan the pages anew. `SettingsScreen.noteRowMoves` compares the rows shown
