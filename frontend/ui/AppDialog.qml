@@ -118,6 +118,80 @@ Item {
     Theme { id: theme; darkMode: dialog.darkMode }
     z: 100
 
+    // An answer from Lichess can move a card's rows while the reader's
+    // finger is on its way: the opponent's takeback or draw offer puts its
+    // answers at the top of Game actions, a list fills in above Close. A tap
+    // aimed at Offer takeback then accepted the opponent's takeback, and one
+    // aimed at Flip board declined it (round 217). As Settings' rows
+    // (SettingsScreen.noteRowMoves), after each layout the rows shown, the
+    // page bar and the footer are compared with the last look; rows that
+    // moved or are new take no finger or pen press for
+    // theme.liveDecisionArmDelay (MovedPressGuard), unless the reader's own
+    // tap or page turn made the change, or the card was just made or turned.
+    // Each row as last seen: [{item, top, height}], in this dialog's
+    // coordinates, with the part of it shown.
+    property var shownRows: []
+    property real shownWidth: -1
+    property var movedRects: []
+    readonly property bool moveGuarded: moveGuardTimer.running
+    Timer {
+        id: moveGuardTimer
+        interval: theme.liveDecisionArmDelay
+        onTriggered: dialog.movedRects = []
+    }
+
+    function noteRowMoves() {
+        if (!dialog.visible || dialog.width <= 0) return
+        var top = dialogFlickable.mapToItem(dialog, 0, 0).y
+        var bottom = top + dialogFlickable.visiblePageHeight
+        var contentTop = dialogContent.mapToItem(dialog, 0, 0).y
+        var rows = []
+        var children = dialogContent.children
+        for (var c = 0; c < children.length; ++c) {
+            var item = children[c]
+            if (!item.visible || item.height <= 0) continue
+            var y = contentTop + item.y
+            var shownTop = Math.max(y, top)
+            var shownBottom = Math.min(y + item.height, bottom)
+            if (shownBottom - shownTop <= 0.5) continue
+            rows.push({item: item, top: y, height: item.height, shownTop: shownTop, shownBottom: shownBottom})
+        }
+        // A layout under way stacks rows on one another: wait for the one
+        // it settles into.
+        for (var k = 1; k < rows.length; ++k)
+            if (rows[k].top < rows[k - 1].top + rows[k - 1].height - 0.5) return
+        var extras = [dialogFlickable.pageControls, footerArea]
+        for (var e = 0; e < extras.length; ++e) {
+            var extra = extras[e]
+            if (!extra.visible || extra.height <= 0) continue
+            var extraTop = extra.mapToItem(dialog, 0, 0).y
+            rows.push({item: extra, top: extraTop, height: extra.height,
+                       shownTop: extraTop, shownBottom: extraTop + extra.height})
+        }
+        var was = dialog.shownRows
+        var turned = Math.abs(dialog.shownWidth - dialog.width) > 0.5
+        dialog.shownRows = rows
+        dialog.shownWidth = dialog.width
+        if (turned || was.length === 0 || dialogMovedPressGuard.ownTap) return
+        var moved = []
+        for (var i = 0; i < rows.length; ++i) {
+            var before = null
+            for (var w = 0; w < was.length && !before; ++w)
+                if (was[w].item === rows[i].item) before = was[w]
+            if (!before || Math.abs(before.top - rows[i].top) > 0.5 ||
+                    Math.abs(before.height - rows[i].height) > 0.5)
+                moved.push(rows[i])
+        }
+        if (moved.length === 0) return
+        var rects = moveGuardTimer.running ? dialog.movedRects.slice() : []
+        for (var m = 0; m < moved.length; ++m)
+            rects.push(Qt.rect(panel.x, moved[m].shownTop, panel.width,
+                               moved[m].shownBottom - moved[m].shownTop))
+        dialog.movedRects = rects
+        moveGuardTimer.restart()
+    }
+    function scheduleRowMoveCheck() { dialogMovedPressGuard.lookDue = true }
+
     onVisibleChanged: {
         if (visible) dialogFlickable.moveTo(0)
         syncOverlay(false)
@@ -171,8 +245,14 @@ Item {
         border.color: theme.text
         radius: theme.dialogRadius
         // Without a backdrop the card alone is what a flash must cover.
-        onYChanged: dialog.retrackOverlay()
-        onHeightChanged: dialog.retrackOverlay()
+        onYChanged: {
+            dialog.retrackOverlay()
+            dialog.scheduleRowMoveCheck()
+        }
+        onHeightChanged: {
+            dialog.retrackOverlay()
+            dialog.scheduleRowMoveCheck()
+        }
 
         MouseArea {
             anchors.fill: parent
@@ -240,6 +320,7 @@ Item {
             anchors.bottomMargin: footerArea.visible ? 0 : panel.padding
             contentHeight: dialogContent.height
             onPageHeightChanged: updatePageStops()
+            onContentYChanged: dialog.scheduleRowMoveCheck()
 
             function updatePageStops() {
                 if (dialog.pageByRow && dialogContent) pageStops = rowPageStops(pageRows(), true)
@@ -270,7 +351,10 @@ Item {
                 id: dialogContent
                 width: dialogFlickable.width
                 spacing: theme.spacingXs
-                onPositioningComplete: dialogFlickable.updatePageStops()
+                onPositioningComplete: {
+                    dialogFlickable.updatePageStops()
+                    dialog.scheduleRowMoveCheck()
+                }
             }
         }
 
@@ -293,5 +377,17 @@ Item {
                 sourceComponent: dialog.footer
             }
         }
+    }
+
+    // Over the card and its backdrop.
+    MovedPressGuard {
+        id: dialogMovedPressGuard
+        objectName: "dialogMovedPressGuard"
+        anchors.fill: parent
+        tracksOwnTaps: true
+        guarded: dialog.moveGuarded
+        rects: dialog.movedRects
+        onPressStarting: dialog.noteRowMoves()
+        onLookAfterLayout: dialog.noteRowMoves()
     }
 }

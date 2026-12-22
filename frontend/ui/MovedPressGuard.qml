@@ -24,12 +24,34 @@ Item {
     // Cancel its arming had just added, and guarded Cancel (round 216).
     property bool lookDue: false
     signal lookAfterLayout()
+    // For a screen that tells the reader's own changes from others' (a
+    // dialog: arming Resign adds Keep playing under it, an answer from
+    // Lichess adds rows above it): whether what the next look sees may be
+    // the reader's own doing. Its controls and page swipes act when the
+    // finger is let go, and that change is laid out in the next frame, so
+    // only a look from the release to the end of that frame counts; the
+    // release asks for that frame, so a tap that changed nothing leaves no
+    // mark. While the finger is down nothing the reader does moves a row
+    // (round 217).
+    property bool tracksOwnTaps: false
+    property bool pressHeld: false
+    property bool ownTapPending: false
+    readonly property bool ownTap: guard.ownTapPending
+    Timer {
+        id: ownTapTimer
+        // Only if no frame comes (a hidden window).
+        interval: 1000
+        onTriggered: guard.ownTapPending = false
+    }
     Connections {
         target: guard.Window.window
-        enabled: guard.lookDue
+        enabled: guard.lookDue || guard.ownTapPending
         function onAfterAnimating() {
-            guard.lookDue = false
-            guard.lookAfterLayout()
+            if (guard.lookDue) {
+                guard.lookDue = false
+                guard.lookAfterLayout()
+            }
+            guard.ownTapPending = false
         }
     }
 
@@ -60,6 +82,17 @@ Item {
                 guard.voiding = guard.guarded && !!point.device &&
                     point.device.type !== PointerDevice.Mouse && guard.guards(at.x, at.y)
                 if (guard.voiding) ++guard.voidedCount
+                if (guard.tracksOwnTaps) {
+                    guard.pressHeld = true
+                    guard.ownTapPending = false
+                }
+            }
+            onActiveChanged: {
+                if (active || !guard.pressHeld) return
+                guard.pressHeld = false
+                guard.ownTapPending = true
+                ownTapTimer.restart()
+                if (guard.Window.window) guard.Window.window.update()
             }
         }
     }

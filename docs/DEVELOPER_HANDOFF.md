@@ -1337,6 +1337,40 @@ tile, Next after Dismiss, Cancel and the confirming tap just after arming,
 rows let in below the cut); all four fail on the code before. Both full
 suites at round 215 (428e27f) passed, 4315 tests on each Qt version.
 
+Round 217 ran that probe over every test that loads `main.qml`, keeping only
+controls a finger could aim at (on top at their centre) and frames of the
+same screen, and checked each lead with finger taps on drawn frames. Game
+actions was the one that acted: with it open, the opponent's takeback
+request puts Accept takeback and Decline takeback at its top, so a finger
+aimed at Offer takeback accepted the takeback and one aimed at Flip board or
+Draw on board declined it; the opponent's draw offer turned a tap at Offer
+takeback into declining the draw and one at Flip board into offering a
+takeback. Each takes a single tap. Every dialog now guards its moved and new
+rows as Settings does (see the design notes, beside `TapGuard`). The other
+leads choose or move only: New game's time-control and mode tiles shifting
+under a notice (a tile only selects), Review's score sheet under an
+evaluation (a cell only steps), History's rows under a failure notice (a row
+opens Review), a dialog closing as its answer lands (an export's Close
+falling on Review's Previous), and Game actions closing as the stream fails
+(the board then takes no moves). Home's one was the documented two-read case
+after the reader's own Decline. Run again with the fix, the probe's dialog
+leads were the opening explorer's and the variation dialog's rows, where
+those tests answer with no frame drawn after the dialog opened (its first
+look only takes note; with a frame between, the explorer's new rows and the
+Close they push down are guarded), and a failed chat line growing Game
+actions just after the reader's own preset tap, which counts with the tap
+(at worst a tap aimed at the backdrop arms Resign). The new
+`tst_dialog_moved_rows.qml` has nine tests (a takeback request, a draw
+offer, a row that stayed, the reader's own arming, a page the reader turns,
+the mouse, a new dialog, an answer landing while a finger is held down, and
+one landing just after a tap that changed nothing). On the code before, the
+takeback and draw tests fail on the wrong answer sent and the stayed-row and
+mouse tests on the guard they look for; with `tracksOwnTaps` off, the arming
+and page-turn tests fail. A first version counted a held press, and a
+release until whatever frame came next, as the reader's: the last two tests
+caught a takeback accepted after each, and the rule was narrowed as above.
+The full suite at round 216 (89958b2) passed on Qt 6.4.2, 4319 tests.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -4169,6 +4203,22 @@ Minimum emulator smoke test:
   the room the plan keeps for it. A look taken while rows overlap is a
   layout under way (the screen just made) and is skipped. A failed sign-out
   guards its row for a moment, as its reason grows the row below the button.
+- Every dialog does the same for its rows (Round 217): an answer from
+  Lichess puts the opponent's takeback or draw answers at the top of Game
+  actions, a list fills in above Close. `AppDialog.noteRowMoves` runs after
+  each layout of the card (its rows, scroll, size), compares the rows shown,
+  the page bar and the footer with the last look, and guards rows that moved
+  or are new for `Theme.liveDecisionArmDelay` with a `MovedPressGuard` over
+  the dialog. The reader's own changes are left alone: arming a
+  `ConfirmAction` adds its Cancel and moves the rows under it, and a page
+  turn moves them all. A dialog's controls and its page swipe act when the
+  finger is let go, so `MovedPressGuard.tracksOwnTaps` counts a look as the
+  reader's only from the release to the end of the next frame (where that
+  tap's change is laid out); the release asks for that frame, so a tap that
+  changed nothing leaves no mark, and what moves while a finger is held down
+  is never the reader's. An answer from the backend that lands before that
+  frame counts with the tap. The first look after the card opens, and one
+  after it is turned to a new width, only take note.
 - What the finger's own first tap puts under it is main.qml's
   `DoubleTapGuard`: a press sooner than the platform's double-tap time
   (`Qt.styleHints.mouseDoubleClickInterval`, by the events' own timestamps,
