@@ -1251,6 +1251,31 @@ Run alone ten times on 6.12.1, that file failed once in the same way.
 Monkey on Qt 6.12.1: seeds 219–222 at 3000 steps found nothing. Its harvest
 run of the suite passed 4292 of 4292.
 
+Round 214 looked at Home's cards moving under a finger. Home keeps its
+cards by ID, so a card keeps its place in the item tree through a re-read,
+but a change above it moves it on screen, and the e-ink panel shows that
+only after its refresh. A scratch test made each case with a tap 20 ms
+after the change: an invitation arriving above Ann's took a tap aimed at
+Ann's Accept and accepted Cat's challenge; Ann's challenger cancelling
+handed a tap aimed at her Decline to Bob's, moved up into its place; and a
+reordered game list opened the other game. Cards that moved, and cards new
+in a layout that moved one, now take no finger or pen press for
+`Theme.liveDecisionArmDelay` (see the note beside the board's `TapGuard`
+under "UI rules that matter"). Two things on the way: a first version ran its look
+straight from each card's position change, before the section had laid
+the new cards out, so a first fill looked like a move; it now runs from
+each section's `positioningComplete` (HomeScreen.qml's import went from
+QtQuick 2.5 to 2.9 for it, as 14 other files have). And on Qt 6.12.1 a
+section can report a layout before it has placed a card it has just made,
+so a card still at its section's top (where the heading stands) is skipped
+until placed. A mouse is not guarded: five Home tests (judge files) click
+a card straight after a list change and expect it to answer, and the
+tablet has no mouse. The new `tst_home_moved_cards.qml` (9 tests, touch
+taps) covers the cases above, a moved Withdraw, a notice appearing above,
+first fills, cards added below, page turns and the mouse; six of them fail
+before the change. The Home, double-tap, swipe and touch-bounds files pass
+on both Qt versions.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -4047,6 +4072,16 @@ Minimum emulator smoke test:
   the result card's do so again whenever the card's dock moves while it
   shows (a turn, or a line or notice it has no room for), so a tap aimed at
   one button cannot land on another that moved under it.
+- Home's cards do the same when the list moves them (Round 214). After each
+  layout, `HomeScreen.noteCardMoves` compares each invitation's and game
+  row's top and height with the last layout's; a card that moved or changed
+  height, and a card new to the list in a layout that moved one, is guarded
+  for `Theme.liveDecisionArmDelay`. A finger's or the pen's press on a
+  guarded card's Accept, Decline or Withdraw (`CardAction`), or on a guarded
+  game row, is void; `FingerPressWatch` (a lurking `PointHandler`) tells
+  those from a mouse, which is not guarded: the tablet has none, and the
+  Home tests click with the mouse straight after a list change. A first
+  fill, a card added below the others, and page turns move nothing.
 - What the finger's own first tap puts under it is main.qml's
   `DoubleTapGuard`: a press sooner than the platform's double-tap time
   (`Qt.styleHints.mouseDoubleClickInterval`, by the events' own timestamps,
