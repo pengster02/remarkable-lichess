@@ -1617,7 +1617,11 @@ the new `tst_home_moved_controls.qml` (landscape canvas) has the second
 case and the first invitation reaching into Refresh all's upper edge. All
 three fail on the code before. The six Home test files pass on Qt 6.4.2
 and 6.12.1, and the probe over 216 pushed-down layouts finds every case
-guarded.
+guarded. At 054a57a the widened fuzz finds nothing (550 checks on 6.4.2 with
+the seeds that found the second case, 472 on 6.12.1 with new ones), and the
+full suites pass 4,359 of 4,359 on Qt 6.4.2 and 6.12.1. The backend's tests
+pass too (658 with the transport feature, the 128 router scenarios, clippy
+clean), and every UI file is in the resource list and lints clean.
 
 ## Run locally
 
