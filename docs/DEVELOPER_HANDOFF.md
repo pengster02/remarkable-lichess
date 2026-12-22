@@ -1545,6 +1545,45 @@ re-tap the double-tap guard must swallow swallowed (113 of 113 on 6.12.1,
 93 of 93 on 6.4.2), no tap lost on 6.12.1, and on 6.4.2 18 lost taps, each
 Qt 6.4's lost quick re-tap with the retry going through.
 
+Round 221 checked the guard on the Qt versions between those two, the ones
+the tablet can run (its SDK needs 6.5 or later and AppLoad calls a 6.7
+function). The guard's sibling rule, three watches in one item with no
+property of their own, was confirmed on 6.4.2 and 6.12.1 only. Its 15 probe
+files (the dialog, Settings and Home guard tests and the three reviews'
+scratch probes, 155 tests) pass with no warning on 6.5.3, 6.7.3, 6.8.3,
+6.9.3 and 6.11.0 too. A scratch copy of the touch monkey then aimed taps at
+what the last frame showed: it picks a control, a backend message arrives,
+and after 0 to 400 ms a finger lands where the control stood; whatever fires
+that did not stand under the finger in that frame is a miss. In 1,273 such
+taps over eleven runs of seeds 9831–9836 on 6.4.2 and 6.12.1, nothing
+that sends anything to Lichess fired. The misses were screens a message
+replaces or builds anew (the same button again, on a new Home): a sign-out
+puts the sign-in page under the finger (its Sign in, with the token field
+empty, only asks for a token), and an account switch puts Home's top bar
+where Review's was (it opens History). Across a screen change a single tap
+only selects, opens a menu or navigates: Berserk, resign and the like ask
+to be confirmed, and a new board takes a move only as two taps. A probe of
+Home's own controls found the one gap. The challenge list's failure card
+offers Retry; when the list answers with a challenge the account sent, the
+failure card goes and the sent challenge's Withdraw stands where Retry did,
+on all six canvases, and a finger aimed at Retry withdrew the challenge.
+Home's look counted only places that cards left. It now also counts the
+place of one of Home's own controls that went (the failure card, the
+action-error card, the seek notices, Retry ratings, Refresh all), so a card
+new to the list standing there is guarded. One that only moved does not
+count: "Your games" moves down under a first invitation, which the tests
+expect to answer at once. Home's read hides Retry while it runs, but its
+card stays until the answer, so the realistic order (Retry hidden, then
+the answer) is caught as well. `tst_home_moved_cards.qml` gained two tests
+(Retry hidden by the read, then a sent challenge; Retry still shown as an
+invitation lands); both fail on the code before. The probe then finds no
+unguarded card control under any control's place on the six canvases, over
+twelve list changes (first invitations and games, failure cards, the
+action-error card, a loading list, an invitation leaving as a sent challenge
+arrives). The new monkey's two "tap not delivered" warnings were its own
+doing: its extra tap a few milliseconds before changed the screen, and the
+next control it picked was hidden or disabled when the finger landed.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -4360,6 +4399,11 @@ Minimum emulator smoke test:
   place in between unless the reads come within its refresh, and the Home
   tests fill a just-emptied list and expect it to answer at once. A look
   queued as Home is let go returns (`HomeScreen.discarded`, Round 218).
+  The place of one of Home's own controls outside the cards that went (the
+  challenge list's failure card with its Retry, the action-error card, the
+  seek notices, Retry ratings, Refresh all: `controlBlocks`) counts as a
+  place a card left, so a sent challenge's Withdraw standing where Retry
+  stood is guarded (Round 221); a control that only moved does not count.
 - Settings does the same for its rows (Rounds 215–216). A refused save
   turns the page to the switch it put back and its notice, and Dismiss,
   plan the pages anew. `SettingsScreen.noteRowMoves` compares the rows shown

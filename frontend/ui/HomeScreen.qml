@@ -531,6 +531,13 @@ Rectangle {
     // Where cards that left the list stood, kept from one look to the next
     // only while a card just made waits to be placed (see noteCardMoves).
     property var leftPlaces: []
+    // Where Home's own controls outside the cards stood after the last
+    // layout, keyed by name, as [top, height] (see noteCardMoves).
+    property var controlPlaces: ({})
+    function controlBlocks() {
+        return [challengeListStatusCard, actionErrorCard, postedSeeksNotice, failedSeekNotice,
+                ratingsRetryButton, refreshAllButton]
+    }
 
     // After each layout, a card that moved or changed height (its Accept and
     // Decline sit at its foot) is guarded for a moment, and so is a card new
@@ -541,6 +548,11 @@ Rectangle {
     // tap aimed at one card to the next: Accept on a challenge from someone
     // else, or the wrong game opened. A first fill, a page turn, or a card
     // added below the others moves nothing, so taps stay as quick as before.
+    // A control of Home's own that went counts as a card that left: the
+    // challenge list's failure card goes as the list answers, and a sent
+    // challenge's Withdraw stood where its Retry had (round 221). One that
+    // only moved does not, as "Your games" moving down under a first
+    // invitation does not.
     // A card left in one read and another arriving in a later one are two
     // changes the panel shows in turn: the second is not guarded. Each press
     // on a card runs this first too: queued after a layout, the look could
@@ -582,6 +594,16 @@ Rectangle {
         var left = homeScreen.leftPlaces.slice()
         for (var gone in homeScreen.cardPlaces)
             if (places[gone] === undefined) left.push(homeScreen.cardPlaces[gone])
+        var controls = homeScreen.controlBlocks()
+        var controlPlaces = {}
+        for (var c = 0; c < controls.length; ++c) {
+            var block = controls[c]
+            if (block.visible && block.height > 0)
+                controlPlaces[block.objectName] = [block.mapToItem(contentColumn, 0, 0).y, block.height]
+        }
+        for (var name in homeScreen.controlPlaces)
+            if (controlPlaces[name] === undefined) left.push(homeScreen.controlPlaces[name])
+        homeScreen.controlPlaces = controlPlaces
         homeScreen.leftPlaces = unplaced ? left : []
         for (var f = 0; f < fresh.length; ++f) {
             var at = fresh[f].place
@@ -727,6 +749,7 @@ Rectangle {
             onPositioningComplete: homeScreen.scheduleCardMoveCheck()
 
             SectionCard {
+                id: challengeListStatusCard
                 objectName: "challengeListStatusCard"
                 darkMode: homeScreen.darkMode
                 title: homeScreen.challengeRefreshPaused ? "Challenge updates paused"
@@ -779,6 +802,7 @@ Rectangle {
             }
 
             SectionCard {
+                id: actionErrorCard
                 objectName: "homeActionErrorCard"
                 darkMode: homeScreen.darkMode
                 title: "Action not completed"
@@ -1131,6 +1155,7 @@ Rectangle {
                     }
                 }
                 AppButton {
+                    id: ratingsRetryButton
                     objectName: "homeRatingsRetryButton"
                     width: parent.width
                     compact: true
@@ -1147,6 +1172,7 @@ Rectangle {
             // everything it refreshes; next to Refresh games the pair read as
             // two names for one action.
             AppButton {
+                id: refreshAllButton
                 objectName: "homeRefreshButton"
                 anchors.horizontalCenter: parent.horizontalCenter
                 compact: true

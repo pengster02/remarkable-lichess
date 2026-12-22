@@ -300,4 +300,46 @@ TestCase {
         wait(20)
         compare(opened, [], "the press in the frame of the reorder opened Second Owl's game")
     }
+
+    // The challenge list failed and its card offers Retry. The read Home
+    // makes next hides Retry while it runs, then its answer takes the card
+    // away and lists a sent challenge, whose Withdraw now stands where Retry
+    // did: a finger aimed at Retry withdraws nothing. Once the moment has
+    // passed, a tap there withdraws it.
+    function test_aSentChallengeWhereRetryStoodIsNotWithdrawn() {
+        home.challengesError = "Lichess did not answer."
+        settle()
+        var retry = findChild(home, "retryChallengesButton")
+        verify(retry.visible)
+        var aimed = centre(retry)
+        home.challengesLoading = true
+        settle()
+        verify(!retry.visible)
+        home.challengesLoading = false
+        challenges([], [sent("sss00001", "Sam")])
+        settle()
+        verify(!findChild(home, "challengeListStatusCard").visible)
+        var row = card("homeSentChallengesSection", "sss00001")
+        var withdraw = findChild(row, "homeWithdrawChallenge")
+        verify(withdraw.contains(withdraw.mapFromItem(home, aimed.x, aimed.y)), "Withdraw stands where Retry did")
+        verify(row.moveGuarded)
+        fingerTap(aimed)
+        compare(responses, [])
+        guardEnds(row)
+        fingerTap(aimed)
+        compare(responses, ["withdraw sss00001"])
+    }
+
+    // The same with Retry still shown as the list answers: an invitation
+    // standing where the failure card was is guarded too.
+    function test_anInvitationWhereTheFailureCardStoodTakesNoTap() {
+        home.challengesError = "Lichess did not answer."
+        settle()
+        var aimed = centre(findChild(home, "retryChallengesButton"))
+        challenges([invitation("ann00001", "Ann")])
+        settle()
+        verify(invitationCard("ann00001").moveGuarded)
+        fingerTap(aimed)
+        compare(responses, [])
+    }
 }
