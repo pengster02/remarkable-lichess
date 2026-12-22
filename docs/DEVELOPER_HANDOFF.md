@@ -1648,7 +1648,11 @@ was. `tst_live_chat.qml` gained a test that the presets stay put through
 "Not sent"; both fail on the code before. With the fix the fuzz finds
 nothing in 1,129 checks, and the live chat (73), live layout (149) and
 touch-bounds (290) tests pass on Qt 6.4.2, the live chat ones on 6.12.1
-too.
+too. At 03b7ff1 the full suites pass 4,361 of 4,361 on Qt 6.4.2 and
+6.12.1, and the touch monkey passes seeds 9851–9854 on each (about 3,600
+steps a seed; 6,047 finger taps on 6.4.2 and 6,115 on 6.12.1), every quick
+re-tap the double-tap guard must swallow swallowed (210 of 210 and 209 of
+209), with no warning but the backend errors the monkey injects.
 
 ## Run locally
 
