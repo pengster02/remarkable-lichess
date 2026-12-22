@@ -1538,6 +1538,12 @@ another press lands, a second finger slid into a swallower's box, touch
 cancel, a swipe begun on a swallowed press in a paged dialog (the page
 turns, nothing is tapped), Settings, teardown with a press held, and the
 cost of the three swallowers (300 taps took the same time as on e6067d4).
+At 0389cef the full suites pass 4,352 of 4,352 on Qt 6.4.2 and 6.12.1 (as
+they did at d2fc3b9), and the touch monkey passes four seeds on each
+(9821–9824, 1500 steps): 14,300 steps and 5,932 finger taps, every quick
+re-tap the double-tap guard must swallow swallowed (113 of 113 on 6.12.1,
+93 of 93 on 6.4.2), no tap lost on 6.12.1, and on 6.4.2 18 lost taps, each
+Qt 6.4's lost quick re-tap with the retry going through.
 
 ## Run locally
 
