@@ -1583,6 +1583,14 @@ action-error card, a loading list, an invitation leaving as a sent challenge
 arrives). The new monkey's two "tap not delivered" warnings were its own
 doing: its extra tap a few milliseconds before changed the screen, and the
 next control it picked was hidden or disabled when the finger landed.
+At 3726253 the full suites pass 4,354 of 4,354 on Qt 6.4.2 and 6.12.1, and
+the touch monkey passes seeds 9841–9844 (1500 steps) on each: 5,917 finger
+taps, every quick re-tap the double-tap guard must swallow swallowed (103
+of 103 on 6.12.1, 102 of 102 on 6.4.2). On 6.4.2 31 taps were lost, each
+Qt 6.4's lost quick re-tap with the retry going through; on 6.12.1 one,
+whose target the tap 5 ms before had hidden (the sign-in page's Previous,
+gone with its page bar), the retry swallowed as a quick re-tap on a changed
+spot.
 
 ## Run locally
 
