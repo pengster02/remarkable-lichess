@@ -213,6 +213,8 @@ Rectangle {
     // HomeChallengeRow's moveGuarded and HomeScreen.noteCardMoves).
     readonly property bool moveGuarded: moveGuardTimer.running
     function armMoveGuard() { moveGuardTimer.restart() }
+    // A press on the row, before it is judged (as CardAction's).
+    signal pressStarting()
     Timer {
         id: moveGuardTimer
         interval: theme.liveDecisionArmDelay
@@ -234,6 +236,7 @@ Rectangle {
         // nothing (see moveGuarded and CardAction).
         FingerPressWatch { id: pressWatch }
         onPressed: {
+            gameRow.pressStarting()
             pressMoved = gameRow.moveGuarded && pressWatch.byFingerOrPen
             pressPoint = mapToItem(null, pressX, pressY)
         }

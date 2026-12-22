@@ -124,7 +124,78 @@ Rectangle {
         settingsScreen.keepSignOutInView = false
         settingsScreen.keepChangedControlInView = false
         settingsScreen.anchoredControl = null
+        // They see the new page whole: nothing on it moved under them.
+        settingsScreen.readerTurned = true
+        moveGuardTimer.stop()
+        settingsScreen.movedRects = []
     }
+
+    // A refused save turns the page to the switch it put back, and its
+    // notice, and later Dismiss, plan the pages anew: rows move on screen
+    // while the panel may still show the page before, so a second tap aimed
+    // at one switch toggled the one moved into its place (round 215). After
+    // each layout or move of the view, rows that moved on screen without the
+    // reader turning a page are guarded for theme.liveDecisionArmDelay, with
+    // rows new to the screen in a layout that moved one, and the notice when
+    // it appears. MovedPressGuard voids a finger's or the pen's press there,
+    // and has this look run first, as Home's cards do (HomeScreen).
+    // Each row as last seen: [{item, top, height}], in this screen's
+    // coordinates, wholly inside the page shown.
+    property var shownRows: []
+    property var movedRects: []
+    property bool readerTurned: false
+    readonly property bool moveGuarded: moveGuardTimer.running
+    Timer {
+        id: moveGuardTimer
+        interval: theme.liveDecisionArmDelay
+        onTriggered: settingsScreen.movedRects = []
+    }
+
+    function noteRowMoves() {
+        if (settingsScreen.discarded) return
+        var top = settingsPager.mapToItem(settingsScreen, 0, 0).y
+        var bottom = top + settingsPager.pageHeight
+        var rows = []
+        var groups = settingsScreen.pageGroups()
+        for (var g = 0; g < groups.length; ++g) {
+            for (var r = 0; r < groups[g].rows.length; ++r) {
+                var row = groups[g].rows[r]
+                var y = settingsColumn.mapToItem(settingsScreen, 0, row.y).y
+                if (y < top - 0.5 || y + row.height > bottom + 0.5) continue
+                rows.push({item: row.item, top: y, height: row.height})
+            }
+        }
+        // A layout under way (the screen just made) stacks rows on one
+        // another: wait for the one it settles into.
+        for (var k = 1; k < rows.length; ++k)
+            if (rows[k].top < rows[k - 1].top + rows[k - 1].height - 0.5) return
+        if (saveErrorCard.visible)
+            rows.push({item: saveErrorCard, top: saveErrorCard.y, height: saveErrorCard.height})
+        var was = settingsScreen.shownRows
+        var turned = settingsScreen.readerTurned
+        settingsScreen.shownRows = rows
+        settingsScreen.readerTurned = false
+        if (turned || was.length === 0) return
+        var moved = []
+        var fresh = []
+        for (var i = 0; i < rows.length; ++i) {
+            var before = null
+            for (var w = 0; w < was.length && !before; ++w)
+                if (was[w].item === rows[i].item) before = was[w]
+            if (!before) fresh.push(rows[i])
+            else if (Math.abs(before.top - rows[i].top) > 0.5 || Math.abs(before.height - rows[i].height) > 0.5)
+                moved.push(rows[i])
+        }
+        if (moved.length > 0) moved = moved.concat(fresh)
+        else moved = fresh.filter(function(row) { return row.item === saveErrorCard })
+        if (moved.length === 0) return
+        var rects = moveGuardTimer.running ? settingsScreen.movedRects.slice() : []
+        for (var m = 0; m < moved.length; ++m)
+            rects.push(Qt.rect(0, moved[m].top, settingsScreen.width, moved[m].height))
+        settingsScreen.movedRects = rects
+        moveGuardTimer.restart()
+    }
+    function scheduleRowMoveCheck() { Qt.callLater(settingsScreen.noteRowMoves) }
 
     // Where the reader's page starts: the page row there and how far into
     // it, with its section as a fallback; null before the view first moves.
@@ -509,6 +580,8 @@ Rectangle {
     SectionCard {
         id: saveErrorCard
         objectName: "settingsSaveErrorCard"
+        onVisibleChanged: settingsScreen.scheduleRowMoveCheck()
+        onHeightChanged: settingsScreen.scheduleRowMoveCheck()
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
@@ -585,12 +658,17 @@ Rectangle {
         // the viewport clips there instead of showing half a card.
         keepRowsTogether: true
         pageStops: settingsScreen.settingsPageStops()
+        // The plan follows every row's move and size: so does the look at
+        // what moved on screen.
+        onPageStopsChanged: settingsScreen.scheduleRowMoveCheck()
+        onPageHeightChanged: settingsScreen.scheduleRowMoveCheck()
         replanAnchor: settingsScreen.replanAnchor
         // The view moves only by a page turn, a reveal of this screen's or a
         // new plan (replanning). Not replanOrigin: a held plan leaves it at
         // the reveal's page, and a page turn back onto that page left it
         // unchanged, so the hold outlived the turn (round 211).
         onContentYChanged: {
+            settingsScreen.scheduleRowMoveCheck()
             if (settingsPager.replanning) return
             settingsScreen.pageAnchor = settingsScreen.anchorAt(settingsPager.contentY)
             if (!settingsScreen.revealing) settingsScreen.readerMoved()
@@ -1121,6 +1199,16 @@ Rectangle {
                 onClicked: choiceDialog.closed()
             }
         }
+    }
+
+    // Over the pages and the notice, under the choice dialogs.
+    MovedPressGuard {
+        objectName: "settingsMovedPressGuard"
+        anchors.fill: parent
+        z: 50
+        guarded: settingsScreen.moveGuarded
+        rects: settingsScreen.movedRects
+        onPressStarting: settingsScreen.noteRowMoves()
     }
 
     Loader {

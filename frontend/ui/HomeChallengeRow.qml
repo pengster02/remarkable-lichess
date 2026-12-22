@@ -58,6 +58,8 @@ Rectangle {
     // for a decision that arrives under the finger.
     readonly property bool moveGuarded: moveGuardTimer.running
     function armMoveGuard() { moveGuardTimer.restart() }
+    // A press on one of its actions, before it is judged (CardAction).
+    signal pressStarting()
     Timer {
         id: moveGuardTimer
         interval: theme.liveDecisionArmDelay
@@ -207,6 +209,7 @@ Rectangle {
         y: challengeRow.verticalPadding + Math.max(0, (challengeRow.contentHeight - height) / 2)
         cardIndex: challengeRow.index
         moveGuarded: challengeRow.moveGuarded
+        onPressStarting: challengeRow.pressStarting()
         compact: true
         width: Math.max(naturalWidth, Math.ceil(withdrawingLabel.advanceWidth) + leftPadding + rightPadding,
                         theme.touchTarget * 2)
@@ -231,6 +234,7 @@ Rectangle {
             objectName: "homeAcceptChallenge"
             cardIndex: challengeRow.index
             moveGuarded: challengeRow.moveGuarded
+            onPressStarting: challengeRow.pressStarting()
             width: (actions.width - actions.spacing) / 2
             compact: true
             text: challengeRow.accepting ? "Accepting…" : "Accept"
@@ -242,6 +246,7 @@ Rectangle {
             objectName: "homeDeclineChallenge"
             cardIndex: challengeRow.index
             moveGuarded: challengeRow.moveGuarded
+            onPressStarting: challengeRow.pressStarting()
             width: (actions.width - actions.spacing) / 2
             compact: true
             text: challengeRow.declining ? "Declining…" : "Decline"

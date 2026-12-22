@@ -1276,6 +1276,37 @@ first fills, cards added below, page turns and the mouse; six of them fail
 before the change. The Home, double-tap, swipe and touch-bounds files pass
 on both Qt versions.
 
+Round 215 had round 214 reviewed and carried it to Settings. The review
+found two gaps, each reproduced on both Qt versions: a card new to the list
+on the exact place a card had just left (Ann's invitation replaced by Cat's
+in one read, a game ending as another starts) moved nothing and so was not
+guarded, and Cat's Accept took the tap aimed at Ann's; and the look at what
+moved ran queued after the layout, so a press Qt handles first slipped
+through. A small probe showed the order depends on the event loop: with
+glib the queued look runs first, with Qt's own loop (`QT_NO_GLIB=1`) a
+press queued while the moving frame is drawn is handed on before it, and
+which one xochitl's Qt uses is unknown. Home now guards a new card on a
+place left in the same change, and each press on a card runs the look
+first. Kept across reads, the left places also guarded the first fill of a
+just-emptied list, which `tst_home_moved_cards.qml`'s own init makes before
+each test, so the rule covers one change of the list only. Settings had the
+same fault: on the 954 px canvas, refusing Premoves, Live clock or Confirm
+resign on the second page turns the page (the notice shortens it and the
+plan keeps the restored switch in view), and a finger aimed at Captured
+pieces or Last move toggled Premoves or Live clock instead (a sweep of six
+pairs on each of two canvases; none on the third). The same happened after
+Dismiss. Settings now guards its moved rows and the new notice
+(see the note beside the board's `TapGuard`). A first version counted the
+first look after the screen opened, taken before its first layout, as a
+move and guarded the first page; looks with overlapping rows are now
+skipped. `tst_home_moved_cards.qml` gained five tests (a replacement in
+place, one long after, a game replaced, a sent challenge on an invitation's
+place, presses in the frame of a move) and the new
+`tst_settings_moved_rows.qml` has nine (moved switch, new notice, Dismiss,
+unmoved rows, opening and page turns, the mouse, a press in the frame of
+the move); five of those fail on the code before, and the frame case fails
+without the look at the press.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -4075,13 +4106,31 @@ Minimum emulator smoke test:
 - Home's cards do the same when the list moves them (Round 214). After each
   layout, `HomeScreen.noteCardMoves` compares each invitation's and game
   row's top and height with the last layout's; a card that moved or changed
-  height, and a card new to the list in a layout that moved one, is guarded
-  for `Theme.liveDecisionArmDelay`. A finger's or the pen's press on a
-  guarded card's Accept, Decline or Withdraw (`CardAction`), or on a guarded
-  game row, is void; `FingerPressWatch` (a lurking `PointHandler`) tells
-  those from a mouse, which is not guarded: the tablet has none, and the
-  Home tests click with the mouse straight after a list change. A first
-  fill, a card added below the others, and page turns move nothing.
+  height is guarded for `Theme.liveDecisionArmDelay`, and so is a card new
+  to the list in a layout that moved one or on a place a card left in the
+  same change (Ann's invitation replaced by Cat's, a game ending as another
+  starts). A finger's or the pen's press on a guarded card's Accept, Decline
+  or Withdraw (`CardAction`), or on a guarded game row, is void;
+  `FingerPressWatch` (a lurking `PointHandler`) tells those from a mouse,
+  which is not guarded: the tablet has none, and the Home tests click with
+  the mouse straight after a list change. A first fill, a card added below
+  the others, and page turns move nothing. The look is queued after the
+  layout, so each press on a card runs it first (`pressStarting`): Qt's own
+  event loop (without glib) hands on a press made while the move is drawn
+  before queued calls. A card that left in one read and another arriving on
+  its place in a later read are not guarded: the panel shows the empty
+  place in between unless the reads come within its refresh, and the Home
+  tests fill a just-emptied list and expect it to answer at once.
+- Settings does the same for its rows (Round 215). A refused save turns the
+  page to the switch it put back and its notice, and Dismiss, plan the pages
+  anew. `SettingsScreen.noteRowMoves` compares the rows shown whole on the
+  page with the last look; rows that moved without the reader turning a page
+  (`readerMoved`), rows new to the screen in a look that moved one, and the
+  notice as it appears are guarded for `Theme.liveDecisionArmDelay`.
+  `MovedPressGuard`, over the pages and the notice and under the choice
+  dialogs, voids a finger's or the pen's press there (built like
+  `DoubleTapGuard`'s swallower) and runs the look first. A look taken while
+  rows overlap is a layout under way (the screen just made) and is skipped.
 - What the finger's own first tap puts under it is main.qml's
   `DoubleTapGuard`: a press sooner than the platform's double-tap time
   (`Qt.styleHints.mouseDoubleClickInterval`, by the events' own timestamps,

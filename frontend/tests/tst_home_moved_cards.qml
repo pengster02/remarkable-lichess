@@ -21,6 +21,8 @@ TestCase {
     property var opened: []
     property int requestSequence: 0
 
+    Theme { id: theme }
+
     HomeScreen {
         id: home
         width: 1404
@@ -202,5 +204,100 @@ TestCase {
         verify(invitationCard("bob00002").moveGuarded)
         mouseClick(home, aimed.x, aimed.y)
         compare(responses, ["decline bob00002"])
+    }
+
+    // A card new to the list on the place a card has just left moved
+    // nothing else, but stands where the finger was aimed (round 215).
+    function test_anInvitationReplacedInPlaceTakesNoTap() {
+        challenges([invitation("ann00001", "Ann")])
+        settle()
+        var aimed = centre(findChild(invitationCard("ann00001"), "homeAcceptChallenge"))
+        challenges([invitation("cat00003", "Cat")])
+        settle()
+        var cat = invitationCard("cat00003")
+        verify(cat.moveGuarded)
+        fingerTap(aimed)
+        compare(responses, [], "a finger aimed at Ann's Accept accepted Cat's challenge")
+        guardEnds(cat)
+        fingerTap(centre(findChild(cat, "homeAcceptChallenge")))
+        compare(responses, ["accept cat00003"])
+    }
+
+    // A game ends as another starts: the new one takes its place.
+    function test_aGameReplacedInPlaceOpensNothing() {
+        challenges([invitation("bob00002", "Bob")])
+        home.ongoingGames = [game("first001", "First Owl"), game("second02", "Second Owl")]
+        settle()
+        var aimed = centre(findChild(gameCard("first001"), "homeResumeButton"))
+        home.ongoingGames = [game("third003", "Third Owl"), game("second02", "Second Owl")]
+        settle()
+        verify(gameCard("third003").moveGuarded)
+        verify(!gameCard("second02").moveGuarded, "Second Owl's game did not move")
+        fingerTap(aimed)
+        compare(opened, [], "a finger aimed at First Owl's game opened Third Owl's")
+    }
+
+    // Ann's invitation goes as a sent challenge to Dee comes: Dee's card
+    // stands where Ann's stood.
+    function test_aSentChallengeOnAnInvitationsPlaceIsNotWithdrawn() {
+        challenges([invitation("ann00001", "Ann")])
+        settle()
+        var aimed = centre(findChild(invitationCard("ann00001"), "homeDeclineChallenge"))
+        challenges([], [sent("out00001", "Dee")])
+        settle()
+        verify(card("homeSentChallengesSection", "out00001").moveGuarded)
+        fingerTap(aimed)
+        compare(responses, [], "a finger aimed at Ann's Decline withdrew Dee's challenge")
+    }
+
+    // Home's look at what a layout moved is queued after it, and Qt can
+    // hand on a press made while the move is drawn before that look runs
+    // (its own event loop, without glib). The press makes Home look first.
+    // Here a finger comes down on Ann's Decline in the frame that draws Bob's
+    // card moving up into her place, before the queued look.
+    function test_aPressInTheFrameThatMovesTheCardIsVoid() {
+        challenges([invitation("ann00001", "Ann"), invitation("bob00002", "Bob")])
+        settle()
+        var aimed = centre(findChild(invitationCard("ann00001"), "homeDeclineChallenge"))
+        var win = home.Window.window
+        var touch = touchEvent(home)
+        var state = {pressed: false}
+        var onFrame = function() {
+            if (state.pressed) return
+            var at = centre(findChild(invitationCard("bob00002"), "homeDeclineChallenge"))
+            if (Math.abs(at.y - aimed.y) > 1) return
+            state.pressed = true
+            touch.press(0, home, aimed.x, aimed.y).commit()
+        }
+        win.afterAnimating.connect(onFrame)
+        challenges([invitation("bob00002", "Bob")])
+        tryVerify(function() { return state.pressed }, 2000, "pressed in the frame of the move")
+        win.afterAnimating.disconnect(onFrame)
+        touch.release(0, home, aimed.x, aimed.y).commit()
+        wait(20)
+        compare(responses, [], "the press in the frame of the move declined Bob's challenge")
+    }
+
+    // The same press on a game row in the frame of a reorder.
+    function test_aPressInTheFrameThatReordersGamesIsVoid() {
+        home.ongoingGames = [game("first001", "First Owl"), game("second02", "Second Owl")]
+        settle()
+        var aimed = centre(findChild(gameCard("first001"), "homeResumeButton"))
+        var win = home.Window.window
+        var touch = touchEvent(home)
+        var state = {pressed: false}
+        var onFrame = function() {
+            if (state.pressed) return
+            if (Math.abs(centre(gameCard("second02")).y - aimed.y) > 1) return
+            state.pressed = true
+            touch.press(0, home, aimed.x, aimed.y).commit()
+        }
+        win.afterAnimating.connect(onFrame)
+        home.ongoingGames = [game("second02", "Second Owl"), game("first001", "First Owl")]
+        tryVerify(function() { return state.pressed }, 2000, "pressed in the frame of the reorder")
+        win.afterAnimating.disconnect(onFrame)
+        touch.release(0, home, aimed.x, aimed.y).commit()
+        wait(20)
+        compare(opened, [], "the press in the frame of the reorder opened Second Owl's game")
     }
 }

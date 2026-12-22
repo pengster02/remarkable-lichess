@@ -54,6 +54,7 @@
         <file>ui/HomeReadState.qml</file>
         <file>ui/CardAction.qml</file>
         <file>ui/FingerPressWatch.qml</file>
+        <file>ui/MovedPressGuard.qml</file>
         <file>ui/SeekScreen.qml</file>
         <file>ui/SettingsScreen.qml</file>
         <file>ui/GameHistoryScreen.qml</file>

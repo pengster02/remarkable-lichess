@@ -522,20 +522,29 @@ Rectangle {
     // Where each card sat in the list after the last layout, keyed by its
     // section and card ID, as [top, height] (see noteCardMoves).
     property var cardPlaces: ({})
+    // Where cards that left the list stood, kept from one look to the next
+    // only while a card just made waits to be placed (see noteCardMoves).
+    property var leftPlaces: []
 
     // After each layout, a card that moved or changed height (its Accept and
-    // Decline sit at its foot) is guarded for a moment, and so is every card
-    // new to the list in a layout that moved one: it now stands where
-    // another card was. An invitation arriving above, one its challenger
-    // cancelled, or a reordered game list would otherwise hand a finger's
+    // Decline sit at its foot) is guarded for a moment, and so is a card new
+    // to the list that stands where another card was: in a layout that moved
+    // one, or on a place a card left in the same change of the list. An
+    // invitation arriving above, one its challenger cancelled, one replaced
+    // by another, or a reordered game list would otherwise hand a finger's
     // tap aimed at one card to the next: Accept on a challenge from someone
     // else, or the wrong game opened. A first fill, a page turn, or a card
     // added below the others moves nothing, so taps stay as quick as before.
+    // A card left in one read and another arriving in a later one are two
+    // changes the panel shows in turn: the second is not guarded. Each press
+    // on a card runs this first too: queued after a layout, the look could
+    // otherwise come after a press Qt handles before it (round 215).
     // (HomeChallengeRow's moveGuarded says which presses it voids.)
     function noteCardMoves() {
         var places = {}
         var moved = false
         var fresh = []
+        var unplaced = false
         var sections = [challengesSection, sentChallengesSection, gamesSection]
         for (var s = 0; s < sections.length; ++s) {
             var section = sections[s]
@@ -546,19 +555,34 @@ Rectangle {
                 // is one the section has yet to place (newer Qt can report
                 // a layout before it places a card just made): it counts
                 // once placed.
-                if (card.y < 0.5) continue
+                if (card.y < 0.5) {
+                    unplaced = true
+                    continue
+                }
                 var key = section.objectName + "/" + card.cardId
                 var place = [section.y + card.y, card.height]
                 places[key] = place
                 var was = homeScreen.cardPlaces[key]
-                if (was === undefined) fresh.push(card)
+                if (was === undefined) fresh.push({card: card, place: place})
                 else if (Math.abs(was[0] - place[0]) > 0.5 || Math.abs(was[1] - place[1]) > 0.5) {
                     card.armMoveGuard()
                     moved = true
                 }
             }
         }
-        if (moved) for (var f = 0; f < fresh.length; ++f) fresh[f].armMoveGuard()
+        // A card that left, and one just made that stands, or will stand,
+        // where it was: the new one may be placed only at a later look.
+        var left = homeScreen.leftPlaces.slice()
+        for (var gone in homeScreen.cardPlaces)
+            if (places[gone] === undefined) left.push(homeScreen.cardPlaces[gone])
+        homeScreen.leftPlaces = unplaced ? left : []
+        for (var f = 0; f < fresh.length; ++f) {
+            var at = fresh[f].place
+            var onALeftPlace = left.some(function(spot) {
+                return at[0] < spot[0] + spot[1] - 0.5 && spot[0] < at[0] + at[1] - 0.5
+            })
+            if (moved || onALeftPlace) fresh[f].card.armMoveGuard()
+        }
         homeScreen.cardPlaces = places
     }
     // Run once the layout under way has settled: a section's own layout can
@@ -843,6 +867,7 @@ Rectangle {
                 Repeater {
                     model: challengeCardIds
                     HomeChallengeRow {
+                        onPressStarting: homeScreen.noteCardMoves()
                         modelData: challengeCardIds.rowsById.get(cardId) || ({})
                         darkMode: homeScreen.darkMode
                         boardTheme: homeScreen.boardTheme
@@ -910,6 +935,7 @@ Rectangle {
                 Repeater {
                     model: sentChallengeCardIds
                     HomeChallengeRow {
+                        onPressStarting: homeScreen.noteCardMoves()
                         objectName: "homeSentChallengeRow"
                         sent: true
                         modelData: sentChallengeCardIds.rowsById.get(cardId) || ({})
@@ -1017,6 +1043,7 @@ Rectangle {
                 Repeater {
                     model: gameCardIds
                     HomeGameRow {
+                        onPressStarting: homeScreen.noteCardMoves()
                         modelData: gameCardIds.rowsById.get(cardId) || ({})
                         boardDue: !homeScreen.boardsByPage || index < homeScreen.boardsOnAPage ||
                             (y > 0 && gamesSection.y + y < homeScreen.boardsDueThrough)

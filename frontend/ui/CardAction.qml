@@ -14,11 +14,16 @@ AppButton {
     property bool pressMoved: false
     property var pressPoint: null
     signal activated()
+    // At each press, before it is judged: Home looks first at what its last
+    // layout moved, as its own look waits its turn behind the press
+    // (HomeScreen.noteCardMoves).
+    signal pressStarting()
 
     FingerPressWatch { id: pressWatch }
 
     onCardIndexChanged: if (pressed) pressMoved = true
     onPressed: {
+        pressStarting()
         pressMoved = moveGuarded && pressWatch.byFingerOrPen
         pressPoint = mapToItem(null, pressX, pressY)
     }
