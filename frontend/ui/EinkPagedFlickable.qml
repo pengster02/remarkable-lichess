@@ -55,6 +55,9 @@ Item {
     // hidden, so this can be shorter than pageHeight.
     readonly property real visiblePageHeight: keepRowsTogether ? viewport.height : pageClip.height
     readonly property real pageControlsHeight: pageBar.height + theme.spacingXs
+    // The bar of page controls under the page. Settings guards it for a
+    // moment when it moves under a finger (SettingsScreen.noteRowMoves).
+    readonly property Item pageControls: pageBar
     readonly property real pageStep: Math.max(1, (keepRowsTogether ? pageHeight : viewport.height) - theme.spacingSmall)
     // Default mode reads the last page start straight from the plan: going
     // through viewport.contentHeight - height briefly mixed an old content

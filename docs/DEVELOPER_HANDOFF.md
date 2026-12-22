@@ -1307,6 +1307,36 @@ unmoved rows, opening and page turns, the mouse, a press in the frame of
 the move); five of those fail on the code before, and the frame case fails
 without the look at the press.
 
+Round 216 had round 215 reviewed again, and put a probe in a scratch copy
+of `main.qml`: on each frame drawn after a backend message it asks, of the
+centre of every control in the frame before, whether another control now
+takes it and whether a guard covers it, running the screen's look as each
+message arrives and again where a press would, as the tablet does. Both
+found the page bar. The notice shortens the pages, so it lifts Previous and
+Next onto the page's bottom row: on the three portrait canvases a finger
+aimed at a piece set turned the page back. Dismiss drops the bar again, and
+the tiles come back where Next stood: a finger aimed at Next picked a board
+or a piece set and saved it. The review also found arming Sign out guarding
+its own row for a second. The look, queued with `Qt.callLater` from the
+plan's change, read the row before the column had laid out Cancel, saw it
+shorter than the room the plan keeps for Cancel, and so voided a finger's
+Cancel or "Tap again" made within the second. A sweep of six canvases and
+eight switches through a refusal, a second refusal in other words and
+Dismiss counted 103 unguarded spots where the control under a point had
+changed; besides the bar, rows new to the screen went unguarded where
+nothing moved. A second refusal turned to a page sharing no row with the
+one before, and a new plan let rows in below where the page had been cut,
+which the look counted as shown already because it measured the page
+height and not the cut. The look now runs after the frame's layout, counts
+the page bar, measures to the cut and guards every row new to the screen;
+the sweep then finds no spot, and the probe no unguarded move over the
+Settings tests. Opening Settings on the six canvases with AppInfo
+early or late, Dark mode, the choice dialogs and screen turns arm no guard.
+`tst_settings_moved_rows.qml` gained four tests (the bar lifted onto a
+tile, Next after Dismiss, Cancel and the confirming tap just after arming,
+rows let in below the cut); all four fail on the code before. Both full
+suites at round 215 (428e27f) passed, 4315 tests on each Qt version.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -4121,16 +4151,24 @@ Minimum emulator smoke test:
   its place in a later read are not guarded: the panel shows the empty
   place in between unless the reads come within its refresh, and the Home
   tests fill a just-emptied list and expect it to answer at once.
-- Settings does the same for its rows (Round 215). A refused save turns the
-  page to the switch it put back and its notice, and Dismiss, plan the pages
-  anew. `SettingsScreen.noteRowMoves` compares the rows shown whole on the
-  page with the last look; rows that moved without the reader turning a page
-  (`readerMoved`), rows new to the screen in a look that moved one, and the
-  notice as it appears are guarded for `Theme.liveDecisionArmDelay`.
-  `MovedPressGuard`, over the pages and the notice and under the choice
-  dialogs, voids a finger's or the pen's press there (built like
-  `DoubleTapGuard`'s swallower) and runs the look first. A look taken while
-  rows overlap is a layout under way (the screen just made) and is skipped.
+- Settings does the same for its rows (Rounds 215–216). A refused save
+  turns the page to the switch it put back and its notice, and Dismiss,
+  plan the pages anew. `SettingsScreen.noteRowMoves` compares the rows shown
+  whole on the page, down to where the page is cut at the next one's start
+  (`visiblePageHeight`), with the last look. Rows that moved without the
+  reader turning a page (`readerMoved`), every row new to the screen (the
+  notice among them), and the page bar when the notice's coming or going
+  moves it (`EinkPagedFlickable.pageControls`) are guarded for
+  `Theme.liveDecisionArmDelay`. `MovedPressGuard`, over the pages and the
+  notice and under the choice dialogs, voids a finger's or the pen's press
+  there (built like `DoubleTapGuard`'s swallower) and runs the look first.
+  The look itself runs once the next frame's layout has run
+  (`MovedPressGuard.lookDue`, on the window's `afterAnimating`): queued with
+  `Qt.callLater` it ran before the column had laid out what a change added,
+  and read the Sign out row short of the Cancel its arming had just put in
+  the room the plan keeps for it. A look taken while rows overlap is a
+  layout under way (the screen just made) and is skipped. A failed sign-out
+  guards its row for a moment, as its reason grows the row below the button.
 - What the finger's own first tap puts under it is main.qml's
   `DoubleTapGuard`: a press sooner than the platform's double-tap time
   (`Qt.styleHints.mouseDoubleClickInterval`, by the events' own timestamps,

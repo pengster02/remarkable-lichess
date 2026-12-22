@@ -17,6 +17,21 @@ Item {
     // At each press, before it is judged: the screen looks first at what its
     // last layout moved, as its own look waits its turn behind the press.
     signal pressStarting()
+    // Set by the screen when something may have moved: lookDue is signalled
+    // once the next frame's layout has run (afterAnimating), so the screen
+    // reads where rows settled, not a column still to be laid out. A look
+    // queued with Qt.callLater ran first, read the Sign out row without the
+    // Cancel its arming had just added, and guarded Cancel (round 216).
+    property bool lookDue: false
+    signal lookAfterLayout()
+    Connections {
+        target: guard.Window.window
+        enabled: guard.lookDue
+        function onAfterAnimating() {
+            guard.lookDue = false
+            guard.lookAfterLayout()
+        }
+    }
 
     function guards(x, y) {
         for (var i = 0; i < guard.rects.length; ++i) {

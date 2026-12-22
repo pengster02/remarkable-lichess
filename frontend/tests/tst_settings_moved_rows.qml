@@ -236,4 +236,116 @@ TestCase {
         compare(saves().length, sent, "the press in the frame of the move toggled Premoves")
         compare(premoves.value, premovesOn)
     }
+
+    // The page bar sits under the page: the notice shortens the pages and
+    // lifts it onto the bottom row, here the piece sets, as the page turns
+    // to the tile put back. A finger aimed at a tile turned the page back
+    // (round 216).
+    function test_thePageBarLiftedByTheNoticeTakesNoFingerTap() {
+        open(954, 1696)
+        var aimed = centre(control("pieceSetOption-cburnett"))
+        mouseClick(control("pieceSetOption-merida"))
+        var save = saves()[saves().length - 1]
+        compare(save.piece_set, "merida")
+        var sent = saves().length
+        endpoint.reply(Object.assign({}, save, {type: "SettingsSaveFailed",
+            message: "failed to save settings: Read-only file system (os error 30)", piece_set: "cburnett"}))
+        settle()
+        var previous = findChild(pager, "pageUpButton")
+        var onPrevious = previous.mapFromItem(host, aimed.x, aimed.y)
+        verify(previous.enabled && previous.contains(onPrevious), "Previous moved under the finger aimed at a tile")
+        var view = pager.contentY
+        verify(screen.moveGuarded)
+        fingerTap(aimed)
+        compare(pager.contentY, view, "a finger aimed at a piece set turned the page")
+        compare(saves().length, sent)
+        guardEnds()
+        fingerTap(aimed)
+        verify(pager.contentY < view, "once shown, Previous answers a finger")
+    }
+
+    // Dismiss drops the page bar back down: the tiles come back where Next
+    // stood. A finger aimed at Next picked a board or a piece set
+    // (round 216).
+    function test_nextAfterDismissTakesNoFingerTap() {
+        open(954, 1696)
+        refuse("darkModeSetting", "dark_mode")
+        guardEnds()
+        var next = findChild(pager, "pageDownButton")
+        var aimed = centre(next)
+        var page = pager.currentPage
+        fingerTap(centre(control("dismissSettingsSaveErrorButton")))
+        wait(50)
+        verify(!control("settingsSaveErrorCard").visible)
+        verify(centre(next).y > aimed.y + next.height / 2, "Dismiss moved Next down")
+        wait(100)
+        var sent = saves().length
+        fingerTap(aimed)
+        compare(saves().length, sent, "a finger aimed at Next changed a setting")
+        compare(pager.currentPage, page)
+        guardEnds()
+        fingerTap(centre(next))
+        compare(pager.currentPage, page + 1, "once shown, Next answers a finger")
+    }
+
+    // Arming Sign out moves nothing: its Cancel fills room the plan kept for
+    // it. A look made before the column had laid Cancel out read the row
+    // short, and guarded Cancel and "Tap again" for a moment (round 216).
+    function test_armingSignOutLeavesCancelAndConfirmAnswering() {
+        open(954, 1696)
+        pager.lastPage()
+        settle()
+        var action = control("settingsLogOutAction")
+        var primary = findChild(action, "confirmActionPrimary")
+        var primaryTop = primary.mapToItem(host, 0, 0).y
+        fingerTap(centre(primary))
+        wait(50)
+        verify(screen.logOutArmed)
+        compare(primary.mapToItem(host, 0, 0).y, primaryTop, "Sign out did not move")
+        verify(!screen.moveGuarded, "arming Sign out guarded the row")
+        wait(600)
+        fingerTap(centre(findChild(action, "confirmActionCancel")))
+        verify(!screen.logOutArmed, "a finger's Cancel just after arming was voided")
+        wait(600)
+        fingerTap(centre(primary))
+        wait(50)
+        verify(screen.logOutArmed)
+        wait(600)
+        fingerTap(centre(primary))
+        compare(endpoint.sentMessages.filter(function(m) { return m.type === "LogOut" }).length, 1,
+                "a finger's \"Tap again to sign out\" just after arming was voided")
+    }
+
+    // A page is cut where the next one starts. A second refusal in other
+    // words plans the pages anew and lets rows in below the old cut, though
+    // no row moved: they counted as shown already and took a finger's tap at
+    // once (round 216).
+    function test_rowsANewPlanLetsInBelowThePageCutTakeNoFingerTap() {
+        open(954, 1696)
+        pager.pageDown()
+        settle()
+        refuse("minimalHighlightsSetting", "minimal_highlights")
+        guardEnds()
+        var viewport = findChild(pager, "pagedViewport")
+        var cut = viewport.mapToItem(host, 0, viewport.height).y
+        var premoves = control("premovesSetting")
+        verify(premoves.mapToItem(host, 0, 0).y >= cut, "Premoves starts below the page's cut")
+        var premovesTop = premoves.mapToItem(host, 0, 0).y
+        mouseClick(control("coordinatesSetting"))
+        var save = saves()[saves().length - 1]
+        var reply = Object.assign({}, save, {type: "SettingsSaveFailed",
+            message: "failed to save settings: No space left on device (os error 28)"})
+        reply.show_coordinates = !save.show_coordinates
+        endpoint.reply(reply)
+        settle()
+        compare(premoves.mapToItem(host, 0, 0).y, premovesTop, "Premoves did not move")
+        verify(viewport.mapToItem(host, 0, viewport.height).y >= premovesTop + premoves.height,
+               "the new plan shows Premoves")
+        var sent = saves().length
+        fingerTap(centre(premoves))
+        compare(saves().length, sent, "a row let in below the old cut took a finger's tap at once")
+        guardEnds()
+        fingerTap(centre(premoves))
+        compare(saves().length, sent + 1, "once shown, Premoves answers a finger")
+    }
 }
