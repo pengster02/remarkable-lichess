@@ -1012,6 +1012,66 @@ TestCase {
         verify(!note.visible)
     }
 
+    Component {
+        id: signOutCanvas
+        Item {}
+    }
+
+    // On the Paper Pro Move held sideways and the Paper Pro upright, the
+    // reason a sign-out failed and the note under it make the account group
+    // taller than the room left on its page, and on the Move a save notice
+    // shortens every page, so the group pages between the About card and
+    // Sign out. Revealing the group's top then showed About alone: the
+    // reason, the note, or the button just armed went to the next page
+    // (round 207). Sign out and what it says stay in view.
+    function test_signOutStaysInViewWhenTheAccountGroupPages_data() {
+        return [
+            {tag: "Paper Pro Move landscape", width: 1696, height: 954},
+            {tag: "Paper Pro", width: 1620, height: 2160}
+        ]
+    }
+
+    function test_signOutStaysInViewWhenTheAccountGroupPages(data) {
+        var canvas = createTemporaryObject(signOutCanvas, testCase, {width: data.width, height: data.height})
+        var component = Qt.createComponent("../ui/main.qml")
+        compare(component.status, Component.Ready, component.errorString())
+        var app = createTemporaryObject(component, canvas)
+        var endpoint = findChild(app, "testAppLoadEndpoint")
+        var loader = findChild(app, "screenLoader")
+        endpoint.reply({type: "TokenVerified", username: "Player"})
+        app.navigateTo("SettingsScreen.qml")
+        endpoint.reply({type: "AppInfo", version: "0.1.0"})
+        var screen = loader.item
+        var pager = findChild(screen, "settingsFlickable")
+        tryVerify(function() { return pager.pageCount > 1 })
+        var signOut = findChild(screen, "settingsSignOut")
+        var primary = findChild(findChild(screen, "settingsLogOutAction"), "confirmActionPrimary")
+        var stops = pager.effectivePageStops
+        pager.moveTo(stops[stops.length - 1])
+        tryVerify(function() { return fullyVisible(screen, signOut) })
+
+        primary.clicked()
+        primary.clicked()
+        compare(endpoint.sentMessages[endpoint.sentMessages.length - 1].type, "LogOut")
+        endpoint.reply({type: "LogoutFailed", message: "The tablet would not let the app remove its saved sign-in."})
+        verify(findChild(screen, "settingsLogOutStillSignedIn").visible)
+        wait(200)
+        verify(fullyVisible(screen, signOut), "Sign out and its reason are off the page at " + pager.contentY)
+        verify(fullyVisible(screen, findChild(screen, "settingsLogOutStillSignedIn")))
+
+        screen.logOutError = ""
+        screen.saveError = "failed to save settings: Read-only file system (os error 30)"
+        wait(50)
+        stops = pager.effectivePageStops
+        pager.moveTo(stops[stops.length - 1])
+        tryVerify(function() { return fullyVisible(screen, primary) })
+        primary.clicked()
+        verify(screen.logOutArmed)
+        wait(200)
+        verify(fullyVisible(screen, primary), "the armed Sign out is off the page at " + pager.contentY)
+        verify(fullyVisible(screen, findChild(findChild(screen, "settingsLogOutAction"), "confirmActionCancel")))
+    }
+
     function aboutRow(id) {
         return findChild(findChild(settings, "aboutSection"), "aboutRow-" + id)
     }

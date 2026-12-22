@@ -966,6 +966,32 @@ both. A second stand-in test,
 `test_save_pgn_of_a_game_from_a_position_names_its_variant_and_start`,
 keeps the From Position export so; the file's 59 tests pass.
 
+Round 207 had round 201's frontend changes reviewed by a fresh reader, who
+confirmed one defect: a failed sign-out could leave Sign out, its reason
+and "This tablet is still signed in." on a page the reader was not shown.
+The reason and the note are laid out after `revealAccount` has run, so the
+plan they bring (with the Cancel row an armed sign-out reserves) can split
+the account group between the About card and Sign out. `replanAnchor` then
+kept About at the top of the page. On the Paper Pro Move held sideways
+(1696×954) the reader stayed at 2649 with Sign out at 3021. A sweep over
+the six canvases also found the Paper Pro upright (1620×2160) doing the
+same: About at 1896, Sign out on the page at 3145. A second case was found
+on 1696×954: with a save notice standing, arming Sign out on the last page
+went back to About's page. `revealAccount` now shows the page holding the
+Sign out row. While Sign out is armed, busy or failed, a new plan made
+before the reader moves keeps that row in view, as a failed save's plan
+keeps the restored switch (`accountRevealedTop`, `signOutSpeaks`). The
+committed code failed 7 of the sweep's 38 rows. The fix passes all 38 on
+Qt 6.4.2 and 6.12.1: failed sign-out from the last page and from page one,
+then a second failure, and arming then cancelling, each with and without a
+save notice. A new data-driven test,
+`test_signOutStaysInViewWhenTheAccountGroupPages`, covers both canvases. It
+fails on the committed code and passes on the fix. The full suite passed,
+4262 tests, on Qt 6.4.2 and 6.12.1. The reviewer found
+nothing else confirmed in round 201's changes: the four suites,
+`replanAnchor` and `revealedTop` over 48 states, toolbar widths on six
+canvases, and the PGN detail were all sound.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

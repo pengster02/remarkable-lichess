@@ -91,6 +91,12 @@ Rectangle {
 
     // The page top a failed save's reveal chose, -1 once the notice goes.
     property real revealedTop: -1
+    // The page top revealAccount chose, -1 once Sign out says nothing more
+    // than its name (not armed, busy or failed).
+    property real accountRevealedTop: -1
+    readonly property bool signOutSpeaks: logOutAction.armed || settingsScreen.logOutPending ||
+                                          settingsScreen.logOutError.length > 0
+    onSignOutSpeaksChanged: if (!settingsScreen.signOutSpeaks) settingsScreen.accountRevealedTop = -1
 
     onSaveErrorChanged: {
         if (settingsScreen.saveError.length > 0) Qt.callLater(settingsScreen.revealLastChange)
@@ -188,9 +194,15 @@ Rectangle {
         return -1
     }
 
+    // Shows Sign out with what it says (armed, busy or failed). Where About
+    // and Sign out share a page that page is the account group's; where the
+    // group pages between them (a failed sign-out's reason and note, or a
+    // save notice, on the Paper Pro Move held sideways), the group's top page
+    // showed About alone and left the button and its lines on the next one.
     function revealAccount() {
         if (settingsScreen.discarded) return
-        settingsScreen.showControl(accountGroup)
+        settingsScreen.showControl(signOutRow)
+        settingsScreen.accountRevealedTop = settingsPager.contentY
     }
 
     // Page rows in settingsColumn coordinates. Offsets are summed from y
@@ -299,6 +311,14 @@ Rectangle {
                 Math.abs(oldTop - settingsScreen.revealedTop) <= settingsPager.positionTolerance) {
             var shown = settingsScreen.stopShowing(settingsScreen.lastChangedControl)
             if (shown >= 0) return shown
+        }
+        // A failed sign-out's reason is laid out after the reveal: the plan it
+        // brings can split the account group, and keeping About at the top
+        // left Sign out, the reason and the note on the next page.
+        if (settingsScreen.signOutSpeaks && settingsScreen.accountRevealedTop >= 0 &&
+                Math.abs(oldTop - settingsScreen.accountRevealedTop) <= settingsPager.positionTolerance) {
+            var signOutTop = settingsScreen.stopShowing(signOutRow)
+            if (signOutTop >= 0) return signOutTop
         }
         var groups = settingsScreen.pageGroups()
         for (var g = 0; g < groups.length; ++g) {
@@ -871,6 +891,7 @@ Rectangle {
 
                 // One page row: the explanation never pages away from its button.
                 Column {
+                    id: signOutRow
                     objectName: "settingsSignOut"
                     width: parent.width
                     spacing: theme.spacingXs
