@@ -1200,7 +1200,8 @@ fail on c4213f8:
 - `test_aTurnKeepsThePalettesAtThePageTop`.
 
 At dd25da7 the whole suite passed 4289 of 4289 on Qt 6.4.2 and on
-6.12.1.
+6.12.1. The monkey passed on 6.12.1 with a fresh harvest: seeds 215–218,
+about 2,960 steps each.
 
 ## Run locally
 
