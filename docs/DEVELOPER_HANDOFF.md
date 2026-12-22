@@ -1446,6 +1446,11 @@ The every-frame look was timed on the Moves dialog of a 300-ply game: about
 0.5 ms here (0.13 ms on Game actions), most of it the walk of each shown
 row's controls; it grows with the rows on the page, not with the game, and
 still frames guarded nothing.
+Both full suites at round 219 (7529109): 4343 of 4343 on Qt 6.4.2; on
+6.12.1, 4342 passed and `tst_qr_code`'s `test_nothingIsDrawnWithoutAWholeMatrix`
+failed with every dark module of a fresh code unpainted in the grab, the
+known stale-grab flake that `qr-code-retry-grabs.patch` handles (counts
+under Highest-value remaining work).
 
 ## Run locally
 
@@ -5815,6 +5820,9 @@ were checked here; neither is applied:
   helper grabs again until a grab is right. Under load on Qt 6.12.1 the
   current helper failed 5 of 80 runs, the patched one 0 of 120, and it
   still fails a canvas that drops a span or leaves an edge unpainted.
+  Run alone on Qt 6.12.1 in round 219, the current helper failed 1 of 10
+  runs at 7529109 and 4 of 20 at aa91ab6 (the QR files are the same in
+  both); with the patch applied at 7529109, 30 of 30 passed.
 - `monkey-hidden-and-deleted-targets.patch`, for the stock monkey: a
   target that hid as the tap landed (the board's Home button, when its
   wait ends mid-tap) is logged rather than failed, and `label()` stops
