@@ -805,6 +805,22 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual([move.uci() for move in game.mainline_moves()], ["e2e4", "e7e5", "g1f3"])
         self.assertEqual([round(node.clock()) for node in game.mainline()], [clock // 100 for clock in clocks])
 
+    def test_save_pgn_of_a_game_from_a_position_names_its_variant_and_start(self):
+        import chess.pgn
+        fen = "7k/P7/8/8/8/8/8/K7 w - - 0 1"
+        self.start(FEN=fen, OPPONENT_RESIGNS="1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/a7a8q")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        asked = urllib.request.Request(self.base + "/game/export/StandIn1?clocks=true", headers={"Accept": "application/x-chess-pgn"})
+        with urllib.request.urlopen(asked, timeout=WAIT) as response:
+            game = chess.pgn.read_game(io.StringIO(response.read().decode()))
+        self.assertEqual(game.errors, [])
+        self.assertEqual((game.headers["Variant"], game.headers["FEN"], game.headers["SetUp"]), ("From Position", fen, "1"),
+                         "lila names the variant and the start, so the moves replay from it")
+        self.assertEqual(game.board().fen(), fen)
+        self.assertEqual([move.uci() for move in game.mainline_moves()], ["a7a8q"])
+
     def test_an_analysed_game_judges_a_move_that_loses_material(self):
         self.start(ANALYSIS="1", OPPONENT_MOVES="e7e5,b7a6")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

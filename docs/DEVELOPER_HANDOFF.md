@@ -955,6 +955,17 @@ kept aside in another file, and new lines save afresh."; a new line in
 Explore saved to a fresh file beside it, and Review reopened from History
 drew the line without the notice. Nothing needed fixing.
 
+Round 206 saved the PGN of the two variant games Review opens. A Chess960
+game (`VARIANT=chess960`) castled king onto rook (`e1h1`, "4. O-O" in
+Review); Export PGN saved `[Variant "Chess960"]`, its FEN and `[SetUp
+"1"]`, and python-chess replayed the saved file as Chess960 through the
+castle. A From Position game (`FEN=7k/P7/8/8/8/8/8/K7 w - - 0 1`)
+promoted with check (`a7a8q`, "1. a8=Q+"); the saved file named `From
+Position` and its FEN and replayed from it. The backend's PGN check took
+both. A second stand-in test,
+`test_save_pgn_of_a_game_from_a_position_names_its_variant_and_start`,
+keeps the From Position export so; the file's 59 tests pass.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
