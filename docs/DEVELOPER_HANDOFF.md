@@ -1047,6 +1047,18 @@ Left as it was: with Sign out armed, a failed save shows the switch it put
 back and leaves the armed button on another page, as before round 207. The
 save is the later action, so it wins.
 
+The fix also ran in the AppLoad emulator: the packaged rcc at c35578f
+with the real backend, which saw refused writes through the EROFS shim.
+- A refused sign-out added page 3/3 with About, Sign out, the reason and
+  the note.
+- Previous led to 2/3 (Board display and Gameplay). A refused Premoves
+  save put the switch back and showed the notice, and the reader stayed
+  on those switches.
+- Dismiss left the reader on 2/3, where d015b28 pulled them to Sign out.
+- On 3/3, arming Sign out showed Cancel next to it. Cancel kept Sign out,
+  the reason and the note in view.
+- The app log had no QML errors.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
