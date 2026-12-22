@@ -1592,6 +1592,33 @@ whose target the tap 5 ms before had hidden (the sign-in page's Previous,
 gone with its page bar), the retry swallowed as a quick re-tap on a changed
 spot.
 
+Round 222 fuzzed Home's list changes at random, as no test sequence does:
+on each of the six canvases, 120 to 200 steps of invitation and sent lists,
+game lists, failure cards, a loading list, a retry, the action-error card,
+answered invitations, New game's posted and failed seek notices, ratings
+retry, going offline and an answer pending, a frame drawn between steps.
+After each step it looked under the centre of every control the frame
+before showed, and counted a card's control now standing there unguarded
+(scratch probe, guard cut to 300 ms). It found two cases, both a finger
+aimed at a Dismiss withdrawing a sent challenge. In the first, the list's
+answer after a failed read clears the failure card, the action-error card
+moves up, and the challenge listed in the same answer comes to where its
+Dismiss was (every canvas, with or without invitations). In the second, two
+or three sent challenges listed above a posted seek's notice and a failed
+seek's notice push them down, and one's Withdraw lands on the failed seek's
+Dismiss (five canvases; not 1404×1872, where Withdraw stops short of it).
+Home's look now counts the place of each of its own controls that moved, as
+of one that went. A first version counted a moved control only when
+something left in the same change, which covered the first case but not
+the second; the measured places showed the portrait first-invitation test
+needs no such exception. `tst_home_moved_cards.qml` gained a test of the
+first case and a cleanup that clears the action-error note after each test;
+the new `tst_home_moved_controls.qml` (landscape canvas) has the second
+case and the first invitation reaching into Refresh all's upper edge. All
+three fail on the code before. The six Home test files pass on Qt 6.4.2
+and 6.12.1, and the probe over 216 pushed-down layouts finds every case
+guarded.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -4411,12 +4438,13 @@ Minimum emulator smoke test:
   challenge list's failure card with its Retry, the action-error card, the
   seek notices, Retry ratings, Refresh all: `controlBlocks`) counts as a
   place a card left, so a sent challenge's Withdraw standing where Retry
-  stood is guarded (Round 221). A control that only moved counts too when
-  something left in the same change (Round 222): the failure card going
-  moves the action-error card up, and a sent challenge listed in that answer
-  stood where its Dismiss had. In a change that only adds, a control that
-  moved does not count, as the tests expect a first invitation on an empty
-  Home to answer at once.
+  stood is guarded (Round 221). So does the place of one that moved (Round
+  222): the failure card going moves the action-error card up, and sent
+  challenges listed above New game's notices push them down, each putting a
+  Withdraw where a Dismiss was. Only a card standing on such a place is
+  guarded; on the portrait canvases a first invitation on an empty Home
+  stands just above where Refresh all was and answers at once, while on the
+  landscape one it reaches into Refresh all's upper edge and is guarded.
 - Settings does the same for its rows (Rounds 215–216). A refused save
   turns the page to the switch it put back and its notice, and Dismiss,
   plan the pages anew. `SettingsScreen.noteRowMoves` compares the rows shown
