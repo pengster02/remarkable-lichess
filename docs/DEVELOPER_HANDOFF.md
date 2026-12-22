@@ -943,6 +943,18 @@ and like a failed line save it drops the OS error, which
 `sign_in_removal_failure` already turns into "The tablet would not let
 the app …" for sign-out.
 
+Round 205 started the emulator with damaged files put in the config folder
+before the app opened. A settings file cut off mid-value opened on the
+defaults without a word (the backend's choice: settings never block a
+start), and the next toggle wrote a whole file in its place. An empty
+token file opened "Scan to sign in" without a call to Lichess, as no
+saved sign-in does. A saved-lines file cut off mid-position was renamed
+`<name>.json.<n>.set-aside` when the game's Review opened, which said
+"Earlier saved variations for this game could not be read. They were
+kept aside in another file, and new lines save afresh."; a new line in
+Explore saved to a fresh file beside it, and Review reopened from History
+drew the line without the notice. Nothing needed fixing.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
