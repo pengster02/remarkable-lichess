@@ -2071,4 +2071,132 @@ TestCase {
         testCase.width = 954
         testCase.height = 1696
     }
+
+    // The three-up card keeps every label whole on every canvas. "Accept
+    // rematch" needs 225 px at the smallest size, and a landscape card's
+    // cell leaves 215-217, so it takes two lines inside the same button,
+    // as Review's cooldown labels beside it do (round 224). The rows keep
+    // their heights, and the card stays one page.
+    function test_theThreeUpCardsLabelsFitOnEveryCanvas_data() {
+        return [
+            {tag: "954x1696", width: 954, height: 1696},
+            {tag: "1696x954", width: 1696, height: 954},
+            {tag: "1620x2160", width: 1620, height: 2160},
+            {tag: "2160x1620", width: 2160, height: 1620},
+            {tag: "1404x1872", width: 1404, height: 1872},
+            {tag: "1872x1404", width: 1872, height: 1404}
+        ]
+    }
+
+    function test_theThreeUpCardsLabelsFitOnEveryCanvas(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        try {
+            open({legal_moves: [], outcome: {result: "white", reason: "Resignation"},
+                  rematch: {username: "Rival", minutes: 5, increment: 3, rated: true, color: "black", new_opponent: true}})
+            var result = findChild(board, "gameOverLoader")
+            verify(result.item !== null && waitForRendering(result.item))
+            var names = ["reviewFinishedGameButton", "rematchButton", "gameOverNewGameButton",
+                         "viewFinalBoardButton", "newOpponentButton", "gameOverHomeButton"]
+            var buttons = names.map(function(name) { return findChild(result.item, name) })
+            var heights = buttons.map(function(button) { return button.height })
+            var checkWhole = function(state) {
+                for (var i = 0; i < buttons.length; i++) {
+                    var button = buttons[i]
+                    var label = button.contentItem
+                    var room = label.width - label.leftPadding - label.rightPadding
+                    verify(button.visible, state + ": " + names[i])
+                    verify(!label.truncated, state + ": " + button.text + " is cut in " + Math.round(room) + " px")
+                    verify(label.lineCount <= 2, state + ": " + button.text + " takes " + label.lineCount + " lines")
+                    verify(label.contentWidth <= room + 0.5, state + ": " + button.text + " runs past its button")
+                    verify(label.contentHeight <= label.height + 0.5, state + ": " + button.text + " runs out of its button")
+                    compare(button.height, heights[i], state + ": " + button.text + " changed the button's height")
+                    verify(button.font.pixelSize >= theme.fontSmall, button.text)
+                }
+                compare(buttons[1].height, buttons[0].height, state)
+                verify(findChild(result.item, "dialogPager").pageCount <= 1, state + ": the card pages")
+            }
+            checkWhole("Rematch")
+            endpoint.reply({type: "PendingChallenges", challenges: [{id: "next1234", challenger: "Rival",
+                limit_seconds: 300, increment_seconds: 3, time_control: "clock", rated: true, board_supported: true,
+                rematch_of: "layout"}]})
+            verify(waitForRendering(result.item))
+            compare(buttons[1].text, "Accept rematch")
+            checkWhole("Accept rematch")
+            board.finalPositionUnavailable = true
+            verify(waitForRendering(result.item))
+            compare(buttons[3].text, "Last position")
+            checkWhole("Last position")
+            tryVerify(function() { return board.resultActionsArmed }, 3000)
+            mouseClick(buttons[1], buttons[1].width / 2, buttons[1].height / 2)
+            verify(waitForRendering(result.item))
+            compare(buttons[1].text, "Accepting…")
+            checkWhole("Accepting")
+        } finally {
+            testCase.width = 954
+            testCase.height = 1696
+        }
+    }
+
+    Component {
+        id: noticeWrapComponent
+        Text { wrapMode: Text.WordWrap }
+    }
+
+    // A finish without its final position says so beside the status once
+    // the card is put away. A status longer than "You won · Resignation"
+    // left the whole notice too little room for two lines, and it lost its
+    // end after "showing". It now takes three lines, and the status wraps
+    // to leave room for them where it still shows whole; where it can't and
+    // the notice would need more, it says "Final position unavailable",
+    // which fits the slot's narrowest room (round 224). Where the status
+    // leaves no readable room, the notice steps aside as every detail does.
+    function test_theUnavailableFinishNoticeIsNeverCut_data() {
+        var canvases = [[954, 1696], [1696, 954], [1620, 2160], [2160, 1620], [1404, 1872], [1872, 1404]]
+        var endings = [{result: "white", reason: "Resignation"}, {result: "black", reason: "Time forfeit"},
+                       {result: "draw", reason: "Threefold repetition"}, {result: "draw", reason: "Draw by agreement"},
+                       {result: "white", reason: "Opponent left the game"}]
+        var rows = []
+        for (var c = 0; c < canvases.length; c++)
+            for (var e = 0; e < endings.length; e++)
+                rows.push({tag: canvases[c][0] + "x" + canvases[c][1] + " " + endings[e].reason,
+                           width: canvases[c][0], height: canvases[c][1], outcome: endings[e]})
+        return rows
+    }
+
+    function test_theUnavailableFinishNoticeIsNeverCut(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        try {
+            open()
+            endpoint.reply({type: "FinalPositionUnavailable", game_id: "layout", your_color: "white",
+                            outcome: data.outcome})
+            verify(board.gameOver && board.finalPositionUnavailable)
+            var result = findChild(board, "gameOverLoader")
+            verify(result.item !== null && waitForRendering(result.item))
+            findChild(result.item, "viewFinalBoardButton").clicked()
+            verify(waitForRendering(board))
+            var whole = "Final position unavailable · showing last loaded position"
+            var notice = findChild(board, "finalPositionNoticeText")
+            var detail = findChild(board, "statusDetail")
+            verify(detail.visible)
+            if (detail.width === 0) return
+            verify(notice.width >= theme.touchTarget * 2, notice.width)
+            verify(!notice.truncated, notice.text + " is cut short in " + notice.width + " px")
+            verify(notice.lineCount <= 3, notice.text)
+            verify(notice.contentHeight <= notice.height + 0.5, notice.text + " is " + notice.contentHeight + " px tall")
+            var copy = createTemporaryObject(noticeWrapComponent, testCase,
+                                             {width: notice.width, text: whole, font: notice.font})
+            if (copy.lineCount <= 3) compare(notice.text, whole)
+            else compare(notice.text, "Final position unavailable")
+            var status = findChild(board, "playerStatusText")
+            verify(status.visible)
+            verify(!status.truncated, status.text + " is cut beside the notice")
+            verify(status.contentHeight <= status.height + 0.5, status.text)
+            verify(status.mapToItem(board, status.width, 0).x <= detail.mapToItem(board, 0, 0).x + 0.5)
+        } finally {
+            testCase.width = 954
+            testCase.height = 1696
+        }
+    }
 }

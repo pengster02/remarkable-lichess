@@ -54,6 +54,11 @@ Item {
     // Filled marker + bold text when the player has to act; hollow otherwise.
     property bool statusEmphasized: false
     property Item statusAccessory: null
+    // Room the accessory needs to show whole. The status keeps the line
+    // first, but where it still shows whole on two caption-size lines
+    // beside this much room it wraps to leave it (the final-position
+    // notice beside "You lost · Checkmate · −5 rating", round 224). 0: none.
+    property real statusAccessoryMinimumWidth: 0
     property Item statusActions: null
     // The live screen reserves a touch-height band; the default fits one line.
     property real statusLineHeight: theme.liveStatusLineHeight
@@ -494,13 +499,34 @@ Item {
                     Math.ceil(playStatusMetrics.advanceWidth) + theme.spacingSmall
                 : theme.spacingSmall
             readonly property real room: Math.max(0, statusLine.width - theme.spacingXs - statusNeeds)
+            readonly property real minimum: Math.min(wanted, playerBar.statusAccessoryMinimumWidth)
+            // The status's room beside a slot of `minimum`, and whether it
+            // shows whole there: two lines at the caption size, no word
+            // wider than the room.
+            readonly property real statusRoomBesideMinimum: Math.max(0, statusLine.width - theme.spacingXs - minimum -
+                (theme.spacingSmall + statusMarker.width + theme.spacingXs + theme.spacingSmall))
+            readonly property bool statusYields: minimum > room && playStatus.visible && playStatus.twoLines &&
+                statusBesideMinimum.width > 0 && statusBesideMinimum.lineCount <= 2 &&
+                statusBesideMinimum.contentWidth <= statusBesideMinimum.width + 0.5
             anchors.right: actionsSlot.shown ? actionsSlot.left : parent.right
             anchors.rightMargin: theme.spacingXs
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             visible: !actionsSlot.shown
             width: actionsSlot.shown ? 0
+                : statusYields ? minimum
                 : room >= Math.min(wanted, theme.touchTarget * 2) ? Math.min(wanted, room) : 0
+
+            Text {
+                id: statusBesideMinimum
+                visible: false
+                width: accessorySlot.statusRoomBesideMinimum
+                text: playerBar.statusText
+                wrapMode: Text.WordWrap
+                font.family: theme.fontFamily
+                font.pixelSize: theme.fontSmall
+                font.bold: playerBar.statusEmphasized
+            }
         }
 
         // Decisions keep their full touch size at the right end; the status

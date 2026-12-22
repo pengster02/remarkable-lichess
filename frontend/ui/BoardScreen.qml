@@ -1367,6 +1367,42 @@ Rectangle {
         return "Actions"
     }
 
+    // The narrowest width at which `text` wraps to `lines` lines at the
+    // caption size, word by word as Text wraps it, with a pixel or two to
+    // spare for Text's own layout.
+    function captionWidthForLines(text, lines) {
+        var words = text.split(" ")
+        var linesAt = function(width) {
+            var count = 1
+            var line = ""
+            for (var i = 0; i < words.length; i++) {
+                var candidate = line.length > 0 ? line + " " + words[i] : words[i]
+                if (line.length > 0 && captionMetrics.advanceWidth(candidate) > width) {
+                    count++
+                    line = words[i]
+                } else {
+                    line = candidate
+                }
+            }
+            return count
+        }
+        var low = 0
+        for (var i = 0; i < words.length; i++) low = Math.max(low, Math.ceil(captionMetrics.advanceWidth(words[i])))
+        var high = Math.max(low, Math.ceil(captionMetrics.advanceWidth(text)))
+        while (low < high) {
+            var middle = Math.floor((low + high) / 2)
+            if (linesAt(middle) <= lines) high = middle
+            else low = middle + 1
+        }
+        return high + 2
+    }
+
+    FontMetrics {
+        id: captionMetrics
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontSmall
+    }
+
     function topStatusText() {
         if (boardScreen.gameOver && boardScreen.showGameOverDialog) return ""
         if (boardScreen.streamError.length > 0)
@@ -2279,6 +2315,10 @@ Rectangle {
             statusLineHeight: boardScreen.loadedStreamNotice.length > 0
                 ? theme.liveStatusLineHeight : theme.liveStatusBandHeight
             statusText: boardScreen.loadedStreamNotice.length > 0 ? "" : boardScreen.topStatusText()
+            // The final-position notice shows whole in three lines this wide,
+            // and the status wraps to leave the room where it can.
+            statusAccessoryMinimumWidth: boardScreen.finalPositionNotice.length > 0
+                ? boardScreen.captionWidthForLines(boardScreen.finalPositionNotice, 3) : 0
             statusEmphasized: boardScreen.statusNeedsYou()
             pieceSet: boardScreen.pieceSet
             // The opponent's offer is answered where it is named, one tap
@@ -2337,18 +2377,49 @@ Rectangle {
                 height: parent ? parent.height : 0
                 // Both widths are read every time. Read only once the notice
                 // had text, its implicitWidth stayed 0 (Qt 6.4 and 6.12), the
-                // slot gave it no room and the notice never drew.
+                // slot gave it no room and the notice never drew. The slot
+                // asks for the whole notice's width, measured apart: the
+                // notice picks its words by the room it gets, so asking for
+                // the words it shows looped (round 224).
                 implicitWidth: {
                     var notice = finalPositionNoticeText.implicitWidth
                     var chat = chatLineText.implicitWidth
-                    return finalPositionNoticeText.text.length > 0 ? notice : chat
+                    return boardScreen.finalPositionNotice.length > 0
+                        ? Math.max(notice, Math.ceil(finalPositionNoticeMetrics.advanceWidth)) : chat
                 }
 
+                TextMetrics {
+                    id: finalPositionNoticeMetrics
+                    font: finalPositionNoticeText.font
+                    text: boardScreen.finalPositionNotice
+                }
+
+                // The notice wrapped at its width, to count its lines.
+                Text {
+                    id: finalPositionNoticeWrap
+                    visible: false
+                    width: finalPositionNoticeText.width
+                    text: boardScreen.finalPositionNotice
+                    font: finalPositionNoticeText.font
+                    wrapMode: Text.WordWrap
+                }
                 Text {
                     id: finalPositionNoticeText
                     objectName: "finalPositionNoticeText"
                     anchors.fill: parent
-                    text: boardScreen.finalPositionNotice
+                    // Whole it needs about 420 px for two lines, and a status
+                    // longer than "You won · Resignation" leaves less ("Draw ·
+                    // Threefold repetition" 337 px in portrait, a landscape
+                    // panel 243-372), which cut it after "showing". It takes
+                    // three lines from about 308 px, which the status leaves
+                    // where it can (statusAccessoryMinimumWidth). Where it
+                    // can't and the notice would need more, it keeps what the
+                    // board can't show, which fits two lines in the slot's
+                    // narrowest room: "Final position" is 188 px of 192
+                    // (round 224). The result card and Show last position
+                    // said the rest.
+                    text: finalPositionNoticeWrap.lineCount > 3 ? "Final position unavailable"
+                        : boardScreen.finalPositionNotice
                     // No visibility toggle: an elided Text that starts hidden keeps
                     // a zero implicitWidth in Qt 6.4. Empty text already measures 0.
                     font.family: theme.fontFamily
@@ -2357,10 +2428,15 @@ Rectangle {
                     verticalAlignment: Text.AlignVCenter
                     // "Final position unavailable · showing last loaded
                     // position" is 784 px; beside the status it has about
-                    // 430. The band holds two lines, so it wraps rather than
-                    // losing what the board shows.
+                    // 430. The band holds two lines, or three drawn a few
+                    // percent closer as the status's are (PlayerBar: three
+                    // caption-size lines are 111 px and the band 108), so it
+                    // wraps rather than losing what the board shows.
                     wrapMode: Text.WordWrap
-                    maximumLineCount: 2
+                    maximumLineCount: 3
+                    lineHeight: finalPositionNoticeWrap.lineCount === 3
+                        ? Math.max(0.95, Math.min(1, (height - 1.5) /
+                            (3 * finalPositionNoticeWrap.contentHeight / finalPositionNoticeWrap.lineCount))) : 1
                     elide: Text.ElideRight
                     color: theme.textMuted
                 }
@@ -3012,6 +3088,14 @@ Rectangle {
         font.pixelSize: narrow ? theme.fontSmall : compact ? theme.fontLabel : theme.fontButton
         leftPadding: narrow ? theme.spacingXs : compact ? theme.spacingSmall : theme.buttonPaddingH
         rightPadding: leftPadding
+        // Like Review's cooldown labels beside it: "Accept rematch" needs
+        // 225 px at the smallest size, and a landscape card's three-up cell
+        // leaves 215-217, so it takes two lines. With no padding above and
+        // below, a centred one-line label stays where it was and two lines
+        // get the button's height (round 224).
+        maximumLabelLines: 2
+        topPadding: 0
+        bottomPadding: 0
     }
 
     Loader {

@@ -1654,6 +1654,55 @@ steps a seed; 6,047 finger taps on 6.4.2 and 6,115 on 6.12.1), every quick
 re-tap the double-tap guard must swallow swallowed (210 of 210 and 209 of
 209), with no warning but the backend errors the monkey injects.
 
+Round 224 fuzzed the board for texts cut short. A scratch test played
+random board states, live and finished, on the six canvases: offers,
+claims, a gone opponent, correspondence clocks, long names and titles,
+long descriptions, chat lines in several scripts, sent and refused
+presets, the opponent's rematch, Game actions and the final position
+missing. After each change it listed every shown text whose layout said
+it was cut. In 720 states it found 25 distinct cuts. Most were known
+choices: the opponent's chat line is one elided line in the status band
+and on the card, the widest names beside the landscape board (Round 196),
+and a finished game's longest variant descriptions in the 954 px title
+(Round 193). Two were not. A measurement of the result card's labels in
+seven button combinations on every canvas found "Accept rematch" cut on
+the three landscape canvases: it needs 225 px at the caption size, and a
+three-up cell there leaves 215–217. The card's buttons now take up to two
+lines with no padding above and below, as Review's cooldown labels beside
+them already did, so a one-line label stays where it was and "Accept /
+rematch" fits the same 96 px button. The final-position notice in the
+status band ("Final position unavailable · showing last loaded position")
+needs about 420 px for two lines. Round 195 gave it 432 px beside "You won
+· Resignation", but a longer status leaves less ("Draw · Threefold
+repetition" 337 px in portrait; a landscape panel 243–372, nothing beside
+"You won · Opponent left the game"), and it lost its end after "showing"
+in 14 of 30 ending and canvas pairs. It now takes three lines, drawn a few
+percent closer as the status's are (three caption-size lines are 111 px
+and the band 108), which it can from about 308 px. `PlayerBar` gained
+`statusAccessoryMinimumWidth`: the status keeps the line first, but where
+it still shows whole on two caption-size lines beside that much room, it
+wraps to leave it. The board asks for the width at which the whole notice
+takes three lines (`captionWidthForLines`, FontMetrics and the same word
+wrap Text does). A first try that showed "Final position unavailable"
+wherever two lines weren't enough failed
+`test_unavailableFinalPositionKeepsKnownResultAndReview`, which pins the
+card's whole sentence in the band beside "You lost · Checkmate · −5
+rating" (248 px there); and before that, a slot that asked for the words
+shown looped, which
+`test_aSecondUnavailableFinishLaysOutTheStatusInOnePass` caught. The slot
+asks for the whole notice's width, measured apart. A probe of eight
+endings on the six canvases now shows the whole sentence in every one, in
+one, two or three lines, with the status whole on one or two lines beside
+it. Only where the status can't make room and the notice would need more
+than three lines does it say "Final position unavailable", which fits two
+lines in the slot's narrowest room ("Final position" is 188 px of 192);
+the result card and its Show last position button said the rest. New tests in
+`tst_live_layout.qml`: `test_theThreeUpCardsLabelsFitOnEveryCanvas` (six
+canvases; Rematch, Accept rematch, Last position and Accepting…) and
+`test_theUnavailableFinishNoticeIsNeverCut` (six canvases × five endings,
+through the backend's `FinalPositionUnavailable` and Show last position).
+On the code before they fail 3 and 14 rows.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -5106,7 +5155,9 @@ Minimum emulator smoke test:
   a retry then work as for
   Challenge a friend. A kept position start shows as a note, and another mode
   or Rated drops it. The card's two rows go three-up at `fontSmall` instead of
-  gaining a third row, which would push the card over the board.
+  gaining a third row, which would push the card over the board. A label
+  too wide for a three-up cell ("Accept rematch" in a landscape card) takes
+  two lines inside the same button (Round 224).
 - Quick pairing's Opponents row (Near, ±200, ±400) sits under the rating line
   and sends `CreateSeek.rating_range: {min, max}`: your rating at the chosen
   speed (correspondence for Days) ± the choice, clamped to lila's Glicko
