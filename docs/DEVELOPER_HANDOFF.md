@@ -1234,6 +1234,16 @@ Three new tests keep the cases, and all three fail on dd25da7:
 - `test_aChangedSwitchStaysInViewThroughATurn`;
 - `test_cancelAfterADismissedRefusalKeepsSignOutThroughATurn`.
 
+The reviewer's files pass at 9eb6289 on Qt 6.4.2 and 6.12.1: 194 hold
+rows, 38 Sign out rows, the notice, sweep and save-after-paging files,
+and every earlier reviewer file. Two cases still fail, both left as they
+are: the refusal after returning, and Dismiss after paging on
+2160×1620. The reviewer's random walks (100 walks of 45 steps over the
+six canvases) expected a turn after a saved tap to keep the top row,
+which was the round 211 rule. With that check changed to the round 213
+rule, all 100 pass on Qt 6.4.2: the control touched is kept, and an
+armed Sign out's hold wins while it stands.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
