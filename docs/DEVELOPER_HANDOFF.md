@@ -1203,6 +1203,37 @@ At dd25da7 the whole suite passed 4289 of 4289 on Qt 6.4.2 and on
 6.12.1. The monkey passed on 6.12.1 with a fresh harvest: seeds 215–218,
 about 2,960 steps each.
 
+Round 213 had a fresh reader review round 212 (dd25da7). They confirmed
+one new defect and one older one, each failing on Qt 6.4.2 and 6.12.1:
+- **New: Cancel after a dismissed refusal lost Sign out on a turn.** On
+  1620×2160, Sign out shares page 1896 with Premoves. The reader armed
+  Sign out, a Premoves save was refused, and they tapped Dismiss and then
+  Cancel. Premoves stayed as the control kept in view, so a turn showed
+  Premoves (1400) and left Sign out, which the reader had just tapped, on
+  page 2649.
+- **Older: a piece set saved after paging went off the page.** On
+  2160×1620 with a Premoves notice standing, the reader paged to Merida
+  (1048) and picked it. The save cleared the notice, and the plan kept the
+  palettes row at the top, which put the view at 0 and the piece sets on
+  the next page. A switch changed and then turned away the same way
+  (1404×1872, Extra resign confirmation).
+
+The change:
+- Any control the reader touches now becomes the control kept in view,
+  until they move. That covers switches, tiles, and Sign out with its
+  Cancel.
+- The holds still win while they stand, so an armed Sign out stays in
+  view whatever the reader changes beside it.
+- Dismiss after paging, with nothing tapped, still keeps the row at the
+  top of the page. On 2160×1620, no full-height page shows both the
+  palettes and the piece sets, so the palettes stay on page 0. This is
+  recorded and not changed.
+
+Three new tests keep the cases, and all three fail on dd25da7:
+- `test_aPieceSetSavedAfterPagingStaysInView`;
+- `test_aChangedSwitchStaysInViewThroughATurn`;
+- `test_cancelAfterADismissedRefusalKeepsSignOutThroughATurn`.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

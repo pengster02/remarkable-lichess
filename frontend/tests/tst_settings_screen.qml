@@ -1487,6 +1487,63 @@ TestCase {
         verify(fullyVisible(o.screen, palettes), "the turn moved the reader to " + o.pager.contentY)
     }
 
+    // Answers the reader's last change with the saved state, clearing any
+    // notice that stood.
+    function acceptLastSave(o) {
+        var save = o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        o.endpoint.reply(Object.assign({}, save, {type: "SettingsState"}))
+        wait(300)
+    }
+
+    // A piece set picked after paging past a refused switch saved and cleared
+    // the notice, and the plan without it kept the palettes' row at the top:
+    // the piece set the reader had just tapped went to the next page
+    // (round 213).
+    function test_aPieceSetSavedAfterPagingStaysInView() {
+        var o = openSettingsApp(2160, 1620)
+        pageTo(o, findChild(o.screen, "premovesSetting"))
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        var merida = findChild(o.screen, "pieceSetOption-merida")
+        pageTo(o, merida)
+        merida.clicked()
+        acceptLastSave(o)
+        verify(!findChild(o.screen, "settingsSaveErrorCard").visible)
+        verify(fullyVisible(o.screen, merida), "the save moved the reader to " + o.pager.contentY)
+    }
+
+    // A switch the reader changes stays in view through a screen turn, as one
+    // a reveal brought into view does.
+    function test_aChangedSwitchStaysInViewThroughATurn() {
+        var o = openSettingsApp(1404, 1872)
+        var resign = findChild(o.screen, "confirmResignSetting")
+        pageTo(o, resign)
+        resign.toggled()
+        acceptLastSave(o)
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, resign), "the turn moved the reader to " + o.pager.contentY)
+    }
+
+    // Cancel after a refused switch on Sign out's page had been dismissed left
+    // the switch as the control kept in view, so a turn showed it and left
+    // Sign out, which the reader had just tapped, on another page (round 213).
+    function test_cancelAfterADismissedRefusalKeepsSignOutThroughATurn() {
+        var o = openSettingsApp(1620, 2160)
+        pageTo(o, o.primary)
+        o.primary.clicked()
+        wait(200)
+        verify(fullyVisible(o.screen, o.primary) && fullyVisible(o.screen, o.cancel))
+        verify(fullyVisible(o.screen, findChild(o.screen, "premovesSetting")))
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        dismissNotice(o)
+        verify(fullyVisible(o.screen, o.primary) && fullyVisible(o.screen, o.cancel))
+        o.cancel.clicked()
+        wait(200)
+        verify(fullyVisible(o.screen, o.primary))
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, o.primary), "the turn moved the reader to " + o.pager.contentY)
+    }
+
     function aboutRow(id) {
         return findChild(findChild(settings, "aboutSection"), "aboutRow-" + id)
     }

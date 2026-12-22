@@ -136,11 +136,15 @@ Rectangle {
     // (round 211); a section offset fell inside Appearance's board, whose
     // size follows the canvas (round 212).
     property var pageAnchor: null
-    // The control a reveal or a hold last kept in view, until the reader
-    // moves. When the hold ends (Dismiss, a later save that succeeds, Cancel)
-    // the reader is still looking at it, so the next plan (a screen turn,
-    // the notice going) keeps it in view too, not the row at the top of the
-    // page the hold happened to leave them on (round 212).
+    // The control the reader last touched (a switch, a tile, Sign out or its
+    // Cancel) or a reveal last brought into view, until the reader moves.
+    // The next plan (a screen turn, the notice going) keeps it in view, not
+    // the row at the top of the page: when a hold ends (Dismiss, a later save
+    // that succeeds, Cancel) the reader is still looking at it (round 212),
+    // and a piece set picked after paging, saved, cleared the notice and went
+    // to the next page under the reader's finger (round 213). The holds above
+    // still win while they stand: an armed Sign out stays in view whatever
+    // the reader changes beside it.
     property var anchoredControl: null
 
     function anchorAt(top) {
@@ -193,9 +197,7 @@ Rectangle {
 
     function change(control, apply, value) {
         settingsScreen.lastChangedControl = control
-        // A control the reader changes is on the page they look at, so it
-        // takes over from the one a reveal kept in view.
-        if (settingsScreen.anchoredControl) settingsScreen.anchoredControl = control
+        settingsScreen.anchoredControl = control
         apply(value)
     }
 
@@ -296,8 +298,11 @@ Rectangle {
     function revealAccount() {
         if (settingsScreen.discarded) return
         settingsScreen.showControl(signOutRow)
-        if (!settingsScreen.signOutSpeaks) return
+        // Queued from a tap on Sign out or Cancel, or from a failed sign-out:
+        // Cancel after a refused switch had been dismissed left that switch
+        // as the control kept in view, and a turn lost Sign out (round 213).
         settingsScreen.anchoredControl = signOutRow
+        if (!settingsScreen.signOutSpeaks) return
         // The latest reveal wins: Sign out, not a switch restored earlier.
         settingsScreen.keepSignOutInView = true
         settingsScreen.keepChangedControlInView = false
