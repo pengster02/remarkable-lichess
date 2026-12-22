@@ -783,6 +783,28 @@ class StandinLichessTest(unittest.TestCase):
         self.assertNotIn("clocks", self.history()[0], "lila's user games list them only when asked")
         self.assertEqual(self.history("&clocks=true")[0]["clocks"], clocks[:2])
 
+    def test_save_pgn_reads_lilas_pgn_with_its_game_id_and_each_moves_clock(self):
+        import chess.pgn
+        self.start(OPPONENT_MOVES="e7e5", OPPONENT_RESIGNS="3")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(stream, self.played(2))
+        self.request("POST", "/api/board/game/StandIn1/move/g1f3")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        path = "/game/export/StandIn1?clocks=true&evals=true&opening=true&literate=true"
+        clocks = self.request("GET", path)[1]["clocks"]
+        asked = urllib.request.Request(self.base + path, headers={"Accept": "application/x-chess-pgn"})
+        with urllib.request.urlopen(asked, timeout=WAIT) as response:
+            media_type = response.headers.get("content-type").split(";")[0]
+            text = response.read().decode()
+        self.assertEqual(media_type, "application/x-chess-pgn", "the app saves only what Lichess names PGN")
+        game = chess.pgn.read_game(io.StringIO(text))
+        self.assertEqual(game.errors, [])
+        self.assertEqual((game.headers["GameId"], game.headers["Result"], game.headers["TimeControl"]),
+                         ("StandIn1", "1-0", "600+0"), "the app checks GameId against the game it asked for")
+        self.assertEqual([move.uci() for move in game.mainline_moves()], ["e2e4", "e7e5", "g1f3"])
+        self.assertEqual([round(node.clock()) for node in game.mainline()], [clock // 100 for clock in clocks])
+
     def test_an_analysed_game_judges_a_move_that_loses_material(self):
         self.start(ANALYSIS="1", OPPONENT_MOVES="e7e5,b7a6")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

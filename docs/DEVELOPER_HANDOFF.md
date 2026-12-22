@@ -867,6 +867,46 @@ shared slot (its height is the notice's), so this too is the owner's call.
 With the changes the full suite passes, 4,260 of 4,260, on Qt 6.4.2 and
 6.12.1, and qmllint reports nothing in the four changed screens.
 
+Round 202 ran the round-201 changes in the AppLoad emulator (the packaged
+resources.rcc at head, the real backend, the stand-in Lichess) with real
+write failures. A small LD_PRELOAD shim made the backend's writes in its
+config folder fail with EROFS while a switch file existed: creating a
+`.remarkable-lichess-*.tmp` file (every atomic save, settings and PGNs
+alike) and removing `token`. AppLoad passes the backend most of its own
+environment but not LD_PRELOAD, so the shim has to go in a wrapper put in
+place of `backend/entry`; set on appload alone it never reaches the
+backend. What the emulator showed, on the 405×540 window:
+
+- A failed save of "Extra resign confirmation" (the last Gameplay switch)
+  showed "Settings not saved · The tablet would not let the app save its
+  settings. · Your last saved settings are still in use." with the switch
+  back off and still on the page (3/4) the notice's plan opened on; the
+  next page showed the account, and nothing was written.
+- A failed sign-out showed "The tablet would not let the app remove its
+  saved sign-in." with "This tablet is still signed in." under it, the
+  token stayed, and Home then refreshed its games and ratings as before.
+  With the fault off, Sign out removed the token, sent DELETE /api/token
+  and opened the sign-in page on a fresh code.
+- Export PGN from Review saved `exports/StandIn1.pgn` ("PGN saved ·
+  Saved on this tablet:" over the path); Save again with the fault on
+  showed "Could not save the PGN file. · Nothing new was saved. The
+  earlier file is still here:" with the path, and the first file was
+  unchanged to the byte, with no temporary file left beside it. Review
+  saves at once, so the "It is saved on this tablet as ….pgn" line (shown
+  before a save, from rows Review cannot open) stays the suite's to check.
+- Viewing 1. e4 in a live game, the row read Actions | Moves | Return to
+  live with "Moves" whole.
+
+The stand-in had never served a PGN: `/game/export` answered JSON to every
+request, so Export PGN against it always failed with "Could not download
+the game's PGN from Lichess." It now answers lila's PGN when the Accept
+header asks for application/x-chess-pgn, as the backend does: lila's tags
+in its order (GameId among them, which the backend checks against the game
+it asked for), then the moves with each one's `[%clk]` and the result.
+`test_save_pgn_reads_lilas_pgn_with_its_game_id_and_each_moves_clock` in
+`scripts/tests/test_standin_lichess.py` checks it (it fails on the old
+stand-in), and the file's 58 tests pass.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

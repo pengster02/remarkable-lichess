@@ -112,7 +112,11 @@ As on Lichess:
   ME, ndjson), with its moves and last position, as lila's export lists
   it; the rated, color and until filters apply. A game on a clock is
   exported with each side's time left after each of its moves (clocks, in
-  centiseconds), as lila's clocks=true export gives them.
+  centiseconds), as lila's clocks=true export gives them. Its export
+  (GET /game/export/ID) is that JSON, or lila's PGN when the Accept header
+  asks for application/x-chess-pgn, as Save PGN does: the tags lila writes
+  (GameId among them, which the app checks), then the moves, each with its
+  clock ([%clk]), and the result.
 - OPPONENT_MOVES (comma-separated UCI, such as "e7e5,b8c6,g8f6") are Opp's
   moves in order, each played if legal then (otherwise Opp picks one), so
   a mate can be set up either way. OPPONENT_RESIGNS (a ply count) has Opp
@@ -395,6 +399,48 @@ def ranked_moves(board):
         centre = abs(file - 3.5) + abs(rank - 3.5)
         return (not mate, -gain, not check, centre, move.uci())
     return sorted(board.legal_moves, key=key)
+
+
+PGN_TERMINATION = {"outoftime": "Time forfeit", "timeout": "Abandoned", "noStart": "Abandoned"}
+
+
+def export_pgn(game):
+    """A game's export as lila's PGN gives it (Accept: application/x-chess-pgn):
+    its tags, then its moves with each one's clock, as clocks=true adds them."""
+    sides = {side: game["players"].get(side, {}) for side in ("white", "black")}
+    name = {side: player.get("user", {}).get("name") or (f"lichess AI level {player['aiLevel']}"
+            if "aiLevel" in player else "Anonymous") for side, player in sides.items()}
+    result = ("*" if game["status"] in ("created", "started")
+              else {"white": "1-0", "black": "0-1"}.get(game.get("winner"), "1/2-1/2"))
+    started = time.gmtime(game["createdAt"] / 1000)
+    date = time.strftime("%Y.%m.%d", started)
+    clock = game.get("clock")
+    tags = [("Event", f"{'Rated' if game['rated'] else 'Casual'} {game['speed']} game"),
+            ("Site", f"https://lichess.org/{game['id']}"), ("Date", date),
+            ("White", name["white"]), ("Black", name["black"]), ("Result", result), ("GameId", game["id"]),
+            ("UTCDate", date), ("UTCTime", time.strftime("%H:%M:%S", started))]
+    tags += [(f"{side.capitalize()}Elo", str(sides[side]["rating"])) for side in ("white", "black")
+             if "rating" in sides[side]]
+    tags.append(("Variant", {"chess960": "Chess960", "fromPosition": "From Position"}.get(game["variant"], "Standard")))
+    tags.append(("TimeControl", f"{clock['initial']}+{clock['increment']}" if clock else "-"))
+    if "initialFen" in game:
+        tags += [("FEN", game["initialFen"]), ("SetUp", "1")]
+    tags.append(("Termination", "Unterminated" if result == "*"
+                 else PGN_TERMINATION.get(game["status"], "Normal")))
+    board = chess.Board(game.get("initialFen") or chess.STARTING_FEN, chess960=game["variant"] == "chess960")
+    clocks, words = game.get("clocks", []), []
+    for ply, san in enumerate(game["moves"].split()):
+        if board.turn == chess.WHITE:
+            words.append(f"{board.fullmove_number}.")
+        elif ply == 0:
+            words.append(f"{board.fullmove_number}...")
+        words.append(san)
+        board.push_san(san)
+        if ply < len(clocks):
+            seconds = clocks[ply] // 100
+            words.append(f"{{ [%clk {seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02}] }}")
+    words.append(result)
+    return "".join(f'[{tag} "{value}"]\n' for tag, value in tags) + "\n" + " ".join(words) + "\n\n\n"
 
 
 def position_score(board):
@@ -1254,6 +1300,18 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def reply_export(self, export):
+        """A game's export: lila's PGN when the Accept header asks for it (as
+        Save PGN does), else its JSON (as Review's read does)."""
+        if "application/x-chess-pgn" not in (self.headers.get("accept") or ""):
+            return self.reply(200, export)
+        data = export_pgn(export).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/x-chess-pgn; charset=utf-8")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def reply_lines(self, lines):
         data = "".join(json.dumps(line) + "\n" for line in lines).encode()
         self.send_response(200)
@@ -1537,7 +1595,7 @@ class Handler(BaseHTTPRequestHandler):
                 if game.export_failures:
                     self.fail(game.export_failures.pop(0), path, lambda: None)
                 else:
-                    self.reply(200, past["export"])
+                    self.reply_export(past["export"])
             elif key == f"POST /api/board/game/{ids[0]}/chat":
                 # Lichess takes chat after the game, as the flood rule lets it.
                 form = urllib.parse.parse_qs(body.decode())
@@ -1599,7 +1657,7 @@ class Handler(BaseHTTPRequestHandler):
             with game.lock:
                 if game.export_failures:
                     return self.fail(game.export_failures.pop(0), path, lambda: None)
-                return self.reply(200, game.export())
+                return self.reply_export(game.export())
         if key in ("GET /api/cloud-eval", "GET /explorer/masters", "GET /explorer/lichess"):
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
             if game.lookup_failures:
