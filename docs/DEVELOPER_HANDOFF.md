@@ -1244,6 +1244,13 @@ which was the round 211 rule. With that check changed to the round 213
 rule, all 100 pass on Qt 6.4.2: the control touched is kept, and an
 armed Sign out's hold wins while it stands.
 
+Full suite at 9eb6289: 4292 of 4292 on Qt 6.4.2. On Qt 6.12.1, 4291 passed
+and one failed: `test_runsAtTheEdgesArePaintedWhole`, the known QR grab
+flake (its fix waits as `docs/proposed-test-changes/qr-code-retry-grabs.patch`).
+Run alone ten times on 6.12.1, that file failed once in the same way.
+Monkey on Qt 6.12.1: seeds 219–222 at 3000 steps found nothing. Its harvest
+run of the suite passed 4292 of 4292.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
