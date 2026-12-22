@@ -140,8 +140,45 @@ Item {
         onTriggered: dialog.movedRects = []
     }
 
-    function noteRowMoves() {
+    // Where a row's own controls stand within it: one coming into a row of
+    // buttons moves its neighbours sideways while the row keeps its place
+    // (round 218: the opponent's rematch put Accept rematch between Review
+    // game and New game on the result card).
+    function takesTaps(item) {
+        if (item.acceptedButtons !== undefined) return item.acceptedButtons !== Qt.NoButton
+        if (item.down !== undefined && item.autoRepeat !== undefined) return true
+        var data = item.data
+        for (var i = 0; data && i < data.length; ++i)
+            if (data[i] && data[i].tapCount !== undefined) return true
+        return false
+    }
+    function controlLayout(row) {
+        if (dialog.takesTaps(row)) return ""
+        var parts = []
+        function visit(item, depth) {
+            var children = item.children
+            for (var i = 0; i < children.length; ++i) {
+                var child = children[i]
+                if (!child.visible || child.width <= 0 || child.height <= 0) continue
+                if (dialog.takesTaps(child)) {
+                    var at = child.mapToItem(row, 0, 0)
+                    parts.push(Math.round(at.x) + "," + Math.round(at.y) + "," +
+                               Math.round(child.width) + "," + Math.round(child.height))
+                } else if (depth < 6) {
+                    visit(child, depth + 1)
+                }
+            }
+        }
+        visit(row, 0)
+        return parts.join(";")
+    }
+
+    // `atPress`: a press can come before the frame that lays out what last
+    // changed, while the column's rows still stand where they were drawn,
+    // one stacked on another: the column is laid out first (round 218).
+    function noteRowMoves(atPress) {
         if (!dialog.visible || dialog.width <= 0) return
+        if (atPress === true) dialogContent.forceLayout()
         var top = dialogFlickable.mapToItem(dialog, 0, 0).y
         var bottom = top + dialogFlickable.visiblePageHeight
         var contentTop = dialogContent.mapToItem(dialog, 0, 0).y
@@ -154,7 +191,8 @@ Item {
             var shownTop = Math.max(y, top)
             var shownBottom = Math.min(y + item.height, bottom)
             if (shownBottom - shownTop <= 0.5) continue
-            rows.push({item: item, top: y, height: item.height, shownTop: shownTop, shownBottom: shownBottom})
+            rows.push({item: item, top: y, height: item.height, shownTop: shownTop, shownBottom: shownBottom,
+                       controls: dialog.controlLayout(item)})
         }
         // A layout under way stacks rows on one another: wait for the one
         // it settles into.
@@ -166,7 +204,8 @@ Item {
             if (!extra.visible || extra.height <= 0) continue
             var extraTop = extra.mapToItem(dialog, 0, 0).y
             rows.push({item: extra, top: extraTop, height: extra.height,
-                       shownTop: extraTop, shownBottom: extraTop + extra.height})
+                       shownTop: extraTop, shownBottom: extraTop + extra.height,
+                       controls: dialog.controlLayout(extra)})
         }
         var was = dialog.shownRows
         var turned = Math.abs(dialog.shownWidth - dialog.width) > 0.5
@@ -179,7 +218,8 @@ Item {
             for (var w = 0; w < was.length && !before; ++w)
                 if (was[w].item === rows[i].item) before = was[w]
             if (!before || Math.abs(before.top - rows[i].top) > 0.5 ||
-                    Math.abs(before.height - rows[i].height) > 0.5)
+                    Math.abs(before.height - rows[i].height) > 0.5 ||
+                    before.controls !== rows[i].controls)
                 moved.push(rows[i])
         }
         if (moved.length === 0) return
@@ -193,7 +233,16 @@ Item {
     function scheduleRowMoveCheck() { dialogMovedPressGuard.lookDue = true }
 
     onVisibleChanged: {
-        if (visible) dialogFlickable.moveTo(0)
+        if (visible) {
+            dialogFlickable.moveTo(0)
+        } else {
+            // Shown again, the card is a new one: its first look only takes
+            // note, as for a card just made (round 218).
+            dialog.shownRows = []
+            dialog.shownWidth = -1
+            dialog.movedRects = []
+            moveGuardTimer.stop()
+        }
         syncOverlay(false)
     }
     onWidthChanged: syncOverlay(false)
@@ -385,9 +434,10 @@ Item {
         objectName: "dialogMovedPressGuard"
         anchors.fill: parent
         tracksOwnTaps: true
+        looksEveryFrame: true
         guarded: dialog.moveGuarded
         rects: dialog.movedRects
-        onPressStarting: dialog.noteRowMoves()
-        onLookAfterLayout: dialog.noteRowMoves()
+        onPressStarting: dialog.noteRowMoves(true)
+        onLookAfterLayout: dialog.noteRowMoves(false)
     }
 }

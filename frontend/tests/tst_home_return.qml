@@ -412,4 +412,24 @@ TestCase {
         endpoint.reply({type: "TokenVerified", username: "player"})
         compare(gameIds(screen.item), ["yours", "theirs"])
     }
+
+    // A Home left in the moment it opened runs nothing of its own once it
+    // is let go: the look at where its cards stand, queued as its lists
+    // are laid out, returns (round 218). Qt 6.12 warned "attempted to
+    // evaluate a function in an invalid context" each time.
+    function test_aHomeLeftAsItOpensRunsNothingAfterward() {
+        failOnWarning(/invalid context/)
+        signInAndRead()
+        endpoint.reply({type: "PendingChallenges", challenges: [invitation("invite")]})
+        for (var round = 0; round < 3; ++round) {
+            leave()
+            comeBack()
+            leave()
+            wait(50)
+        }
+        var home = comeBack()
+        wait(50)
+        compare(gameIds(home), ["yours", "theirs"])
+        compare(home.pendingChallenges.length, 1)
+    }
 }

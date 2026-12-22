@@ -1371,6 +1371,64 @@ release until whatever frame came next, as the reader's: the last two tests
 caught a takeback accepted after each, and the rule was narrowed as above.
 The full suite at round 216 (89958b2) passed on Qt 6.4.2, 4319 tests.
 
+Round 218 had the round 217 change reviewed afresh and fixed what the review
+showed. A press can come before the frame that lays out an answer: the
+opponent's second takeback request, after a withdrawal, put Accept takeback
+back where it had last stood, over Offer takeback, until the column was laid
+out, and a finger aimed at Offer takeback accepted it (the look skipped the
+stacked rows as a layout under way). `AppDialog.noteRowMoves(true)` now lays
+the column out at the press before it looks. A row can keep its place while
+its buttons move: the opponent's rematch puts Accept rematch between Review
+game and New game on the result card, and a finger aimed at New game
+accepted it (the card's own `TapGuard` re-arms only when the card moves).
+Each row's look now carries where the controls inside it stand, and the
+dialog looks after every frame drawn while it is shown
+(`MovedPressGuard.looksEveryFrame`), as such a change lays out no row of the
+column. A thumb or palm resting on the screen held the guard's one watch,
+and a second finger's press went by unjudged; the guard now judges up to
+three points at once. Qt makes mouse presses of the first touch point only,
+so this reached buttons and `TapHandler`s, which take touch themselves (the
+dialogs' buttons), not Settings' rows or Home's cards (whose controls each
+watch their own press). A dialog shown again with `visible` (the variation
+recovery dialog) compared its first look with the last showing and guarded
+rows that differed; it now forgets them when hidden. Left as limits: the
+reader's own change and a foreign one in the same moment are guarded
+together, rects from a foreign change stay through the reader's own page
+turn, a docked dialog moved as a whole is not seen (no harmful case found),
+and a fourth point down at once is not judged. Settings' press before the
+frame was checked and is not misdirected: a press before the refusal's page
+turn goes to the row under the finger then, which is the row aimed at, and
+the notice shown again took no press; Settings changes only by the shared
+guard. Tests: three more in `tst_dialog_moved_rows.qml` (a request pressed
+before its frame, a second finger, the rematch on the result card) and the
+new `tst_dialog_moved_controls.qml`, six on a bare dialog (a button coming
+into a row, a press before the layout, a second finger, a third point with
+two resting, a press after the first finger lifted, a dialog shown again).
+On the code before, all fail but the lifted-first one, which the one watch
+already handled (it checks that the watches hand on); the bare press before
+the layout reached A, which the layout then moved away, and now takes a
+second tap. A probe logging each look where only the controls inside a row
+had moved, over the 58 test files that open dialogs, found only changes an
+answer makes (the moves dialog's page bar gaining page buttons and its
+footer a second button at the game's end, the unsaved-variations footer, a
+busy cover over a Game actions button), none from a timer; a look costs
+about 0.13 ms on Game actions' seven rows here, and runs only on frames
+drawn. The full suite at round 217 (e82cfbc) passed on Qt 6.4.2 and 6.12.1,
+4330 tests each. The monkey there (seeds 227–230, 3000 steps, Qt 6.12.1,
+fresh harvest) took every step but failed on 625 warnings "attempted to
+evaluate a function in an invalid context", which no earlier monkey run
+logged. Seed 227 at 1000 steps on each commit since round 213 had none
+before round 214 and 20, 42 and 43 at rounds 214–216: Home queued its look
+at the cards with `Qt.callLater` as its lists were laid out, and a Home left
+in the moment it opened (the monkey goes Home and opens a board at once) ran
+the look after it was let go, which Qt 6.12 warns about and 6.4 runs
+quietly. The look now returns once Home is let go (`HomeScreen.discarded`,
+as on New game), and the guard's swallowers are let go by timers of their
+own, not `Qt.callLater`. A new test in `tst_home_return.qml` leaves Home
+three times as it opens and fails on that warning: it fails on the code
+before under Qt 6.12 and passes on both; seeds 227 and 228 at 1000 steps
+log none.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -4184,7 +4242,8 @@ Minimum emulator smoke test:
   before queued calls. A card that left in one read and another arriving on
   its place in a later read are not guarded: the panel shows the empty
   place in between unless the reads come within its refresh, and the Home
-  tests fill a just-emptied list and expect it to answer at once.
+  tests fill a just-emptied list and expect it to answer at once. A look
+  queued as Home is let go returns (`HomeScreen.discarded`, Round 218).
 - Settings does the same for its rows (Rounds 215–216). A refused save
   turns the page to the switch it put back and its notice, and Dismiss,
   plan the pages anew. `SettingsScreen.noteRowMoves` compares the rows shown
@@ -4218,7 +4277,20 @@ Minimum emulator smoke test:
   changed nothing leaves no mark, and what moves while a finger is held down
   is never the reader's. An answer from the backend that lands before that
   frame counts with the tap. The first look after the card opens, and one
-  after it is turned to a new width, only take note.
+  after it is turned to a new width, only take note; a card hidden with
+  `visible` forgets its rows, so its next showing is a first look again
+  (Round 218). Each row's look also records where the controls inside it
+  stand (`AppDialog.controlLayout`: buttons, tap handlers and touch areas,
+  down to the first that takes taps), so a button let into a row that keeps
+  its place (Accept rematch between Review game and New game) guards that
+  row; as such a change lays out no row, a dialog looks after every frame
+  drawn while it is shown (`MovedPressGuard.looksEveryFrame`). A press lays
+  the column out before its look (`noteRowMoves(true)`), so an answer that
+  has not yet had its frame is judged by where it will stand. The guard
+  keeps three watch-and-swallow pairs, so a second or third finger down
+  while a thumb rests is judged as the first; Qt makes mouse presses of the
+  first touch point only, so this matters for buttons and `TapHandler`s,
+  which take touch themselves.
 - What the finger's own first tap puts under it is main.qml's
   `DoubleTapGuard`: a press sooner than the platform's double-tap time
   (`Qt.styleHints.mouseDoubleClickInterval`, by the events' own timestamps,

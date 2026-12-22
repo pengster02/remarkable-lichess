@@ -43,11 +43,15 @@ Item {
         interval: 1000
         onTriggered: guard.ownTapPending = false
     }
+    // A look after every frame drawn while the guard is shown, not only
+    // after the changes its owner asks about: a button coming into a row
+    // moves its neighbours without moving the row (round 218).
+    property bool looksEveryFrame: false
     Connections {
         target: guard.Window.window
-        enabled: guard.lookDue || guard.ownTapPending
+        enabled: guard.lookDue || guard.ownTapPending || (guard.looksEveryFrame && guard.visible)
         function onAfterAnimating() {
-            if (guard.lookDue) {
+            if (guard.lookDue || guard.looksEveryFrame) {
                 guard.lookDue = false
                 guard.lookAfterLayout()
             }
@@ -63,37 +67,69 @@ Item {
         return false
     }
 
-    TapHandler {
-        objectName: "movedPressGuardVoid"
-        enabled: guard.voiding
-        gesturePolicy: TapHandler.WithinBounds
-        grabPermissions: PointerHandler.TakeOverForbidden
-    }
+    // One watch and one swallower per finger or pen down at once: a palm
+    // or thumb resting on the screen held the single watch, and a second
+    // finger's press went by unjudged (round 218). A PointHandler keeps the
+    // first point it took, so the next slot's watch waits until those
+    // below it each hold one: it then takes the newly pressed point.
+    property int heldPoints: 0
+    Repeater {
+        model: 3
+        delegate: Item {
+            id: slot
+            anchors.fill: parent
+            property bool voiding: false
 
-    Item {
-        anchors.fill: parent
+            TapHandler {
+                objectName: "movedPressGuardVoid"
+                enabled: slot.voiding
+                gesturePolicy: TapHandler.WithinBounds
+                grabPermissions: PointerHandler.TakeOverForbidden
+            }
 
-        PointHandler {
-            objectName: "movedPressGuardWatch"
-            onGrabChanged: (transition, point) => {
-                if (transition !== PointerDevice.GrabPassive) return
-                guard.pressStarting()
-                var at = guard.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
-                guard.voiding = guard.guarded && !!point.device &&
-                    point.device.type !== PointerDevice.Mouse && guard.guards(at.x, at.y)
-                if (guard.voiding) ++guard.voidedCount
-                if (guard.tracksOwnTaps) {
-                    guard.pressHeld = true
-                    guard.ownTapPending = false
+            Item {
+                anchors.fill: parent
+
+                PointHandler {
+                    objectName: "movedPressGuardWatch"
+                    enabled: index <= guard.heldPoints
+                    onGrabChanged: (transition, point) => {
+                        if (transition !== PointerDevice.GrabPassive) return
+                        guard.pressStarting()
+                        var at = guard.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
+                        slot.voiding = guard.guarded && !!point.device &&
+                            point.device.type !== PointerDevice.Mouse && guard.guards(at.x, at.y)
+                        guard.voiding = slot.voiding
+                        if (slot.voiding) ++guard.voidedCount
+                        if (guard.tracksOwnTaps) {
+                            guard.pressHeld = true
+                            guard.ownTapPending = false
+                        }
+                    }
+                    onActiveChanged: {
+                        guard.heldPoints = Math.max(0, guard.heldPoints + (active ? 1 : -1))
+                        if (active) return
+                        slot.endPoint()
+                        if (!guard.pressHeld) return
+                        guard.pressHeld = guard.heldPoints > 0
+                        guard.ownTapPending = true
+                        ownTapTimer.restart()
+                        if (guard.Window.window) guard.Window.window.update()
+                    }
                 }
             }
-            onActiveChanged: {
-                if (active || !guard.pressHeld) return
-                guard.pressHeld = false
-                guard.ownTapPending = true
-                ownTapTimer.restart()
-                if (guard.Window.window) guard.Window.window.update()
+
+            // Its swallower lets go once this point's release has been
+            // delivered: a slot above the first waits with its watch off,
+            // and a swallower left on would take the next press unjudged.
+            // A timer of the slot's own, not Qt.callLater, which on Qt 6.12
+            // still runs once a dialog the tap closed is let go.
+            Timer {
+                id: endPointTimer
+                interval: 0
+                onTriggered: slot.voiding = false
             }
+            function endPoint() { endPointTimer.restart() }
         }
     }
 }

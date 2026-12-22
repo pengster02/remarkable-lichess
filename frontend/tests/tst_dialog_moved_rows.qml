@@ -269,4 +269,95 @@ TestCase {
         fingerTap(centre(control("acceptTakebackButton")))
         compare(sent("TakebackAction").length, 1)
     }
+
+    // Round 218. A press can come before the frame that lays out an answer:
+    // the opponent's second takeback request put Accept back where it had
+    // stood, over Offer takeback, and a finger aimed at Offer takeback
+    // accepted it.
+    function test_anAnswerPressedBeforeItsFrameTakesNoFingerTap() {
+        openActions()
+        var aimedAtOffer = centre(control("offerTakebackButton"))
+        replyAndDraw(state({takeback_offered_by_opponent: true}))
+        guardEnds()
+        replyAndDraw(state({}))
+        guardEnds()
+        wait(100)
+        compare(centre(control("offerTakebackButton")).y, aimedAtOffer.y, "the withdrawal put Offer takeback back")
+        endpoint.reply(state({takeback_offered_by_opponent: true}))
+        var touch = touchEvent(host)
+        touch.press(0, host, aimedAtOffer.x, aimedAtOffer.y).commit()
+        wait(60)
+        touch.release(0, host, aimedAtOffer.x, aimedAtOffer.y).commit()
+        wait(20)
+        compare(sent("TakebackAction").length, 0, "a press before the answer's frame took an answer")
+        verify(board.showGameActions)
+        verify(dialog().moveGuarded)
+    }
+
+    // A thumb resting on the card holds one finger: a second finger's press
+    // on what moved is judged too.
+    function test_aSecondFingerOnWhatMovedTakesNoTap() {
+        openActions()
+        var aimedAtOffer = centre(control("offerTakebackButton"))
+        var rest = centre(findChild(dialog(), "dialogTitle"))
+        var touch = touchEvent(host)
+        touch.press(0, host, rest.x, rest.y).commit()
+        wait(30)
+        replyAndDraw(state({takeback_offered_by_opponent: true}))
+        verify(dialog().moveGuarded)
+        touch.stationary(0).press(1, host, aimedAtOffer.x, aimedAtOffer.y).commit()
+        wait(30)
+        touch.stationary(0).release(1, host, aimedAtOffer.x, aimedAtOffer.y).commit()
+        wait(30)
+        touch.release(0, host, rest.x, rest.y).commit()
+        wait(30)
+        compare(sent("TakebackAction").length, 0, "the second finger accepted the takeback")
+        guardEnds()
+        wait(400)
+        fingerTap(centre(control("acceptTakebackButton")))
+        compare(sent("TakebackAction").length, 1, "Accept takeback answers once the moment is over")
+    }
+
+    function finished() {
+        return {
+            type: "BoardState", game_id: "selected", fen: afterE5, turn: "white", your_color: "white",
+            white_time_ms: 300000, black_time_ms: 300000, initial_clock_ms: 300000, legal_moves: [],
+            position_history: [start, afterE4, afterE5], move_history: ["e4", "e5"], last_move: ["e7", "e5"],
+            rated: true, game_description: "Rated Blitz 5+3",
+            your_player: {id: "player", name: "Player", rating: 1800},
+            opponent_player: {id: "rival", name: "Rival", rating: 1810},
+            outcome: {result: "white", reason: "Resignation"}
+        }
+    }
+
+    // The opponent's rematch puts Accept rematch between Review game and New
+    // game on the result card: the row keeps its place, its buttons move
+    // sideways, and a finger aimed at New game accepted the rematch.
+    function test_theOpponentsRematchTakesNoFingerAimedAtNewGame() {
+        endpoint.reply(finished())
+        var loader = findChild(board, "gameOverLoader")
+        tryVerify(function() { return loader.item !== null })
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        wait(200)
+        verify(!loader.item.moveGuarded, "the card as it opened moves nothing")
+        var newGame = findChild(loader.item, "gameOverNewGameButton")
+        var rematch = findChild(loader.item, "rematchButton")
+        verify(!rematch.visible)
+        var aimed = newGame.mapToItem(host, newGame.width * 0.15, newGame.height / 2)
+        endpoint.reply({type: "PendingChallenges", challenges: [{id: "next1234", challenger: "Rival",
+            limit_seconds: 300, increment_seconds: 3, time_control: "clock", rated: true,
+            board_supported: true, rematch_of: "selected"}]})
+        wait(50)
+        verify(rematch.visible, "Accept rematch shows")
+        verify(rematch.contains(rematch.mapFromItem(host, aimed.x, aimed.y)),
+               "Accept rematch came under the finger aimed at New game")
+        verify(board.resultActionsArmed, "the card's own guard is not held again")
+        verify(loader.item.moveGuarded)
+        fingerTap(aimed)
+        compare(sent("AcceptChallenge").length, 0, "a finger aimed at New game accepted the rematch")
+        tryVerify(function() { return !loader.item.moveGuarded }, 3000)
+        wait(400)
+        fingerTap(centre(rematch))
+        compare(sent("AcceptChallenge").length, 1, "Accept rematch answers once the moment is over")
+    }
 }

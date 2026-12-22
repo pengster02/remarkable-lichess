@@ -519,6 +519,12 @@ Rectangle {
         return "Offline — Lichess unreachable"
     }
 
+    // A look queued as Home is let go still runs on Qt 6.12, up to its first
+    // method call, which fails there (round 218): it returns first
+    // (SeekScreen.discarded).
+    property bool discarded: false
+    Component.onDestruction: discarded = true
+
     // Where each card sat in the list after the last layout, keyed by its
     // section and card ID, as [top, height] (see noteCardMoves).
     property var cardPlaces: ({})
@@ -541,6 +547,7 @@ Rectangle {
     // otherwise come after a press Qt handles before it (round 215).
     // (HomeChallengeRow's moveGuarded says which presses it voids.)
     function noteCardMoves() {
+        if (homeScreen.discarded) return
         var places = {}
         var moved = false
         var fresh = []

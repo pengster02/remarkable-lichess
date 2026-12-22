@@ -1,0 +1,196 @@
+import QtQuick 2.15
+import QtTest 1.2
+import "../ui"
+
+// What AppDialog.noteRowMoves judges beside whole rows (round 218): a
+// button coming into a row of buttons moves its neighbours sideways while
+// the row keeps its place; a press can come before the frame that lays out
+// the change; a thumb or palm resting on the screen holds one finger while
+// another taps; and a dialog shown again with `visible` is a new card.
+TestCase {
+    id: host
+    name: "DialogMovedControls"
+    when: windowShown
+    visible: true
+    width: 954
+    height: 1696
+
+    property int tappedA: 0
+    property int tappedB: 0
+    property int tappedNew: 0
+    property int tappedMid: 0
+    property int tappedRight: 0
+    property bool showNew: false
+    property bool showMid: false
+    property var dialog
+
+    Component {
+        id: dialogComponent
+        AppDialog {
+            anchors.fill: parent
+            title: "Rows"
+            visible: false
+            // The panel's top stays put as rows come, as on Game actions.
+            verticalAlignment: Qt.AlignTop
+            AppButton { objectName: "newRow"; width: parent.width; text: "New"; visible: host.showNew; onClicked: host.tappedNew++ }
+            AppButton { objectName: "rowA"; width: parent.width; text: "A"; onClicked: host.tappedA++ }
+            Row {
+                id: pair
+                width: parent.width
+                spacing: 8
+                readonly property int columns: midButton.visible ? 3 : 2
+                readonly property real cellWidth: (width - (columns - 1) * spacing) / columns
+                AppButton { objectName: "left"; width: pair.cellWidth; text: "Left" }
+                AppButton { id: midButton; objectName: "mid"; width: pair.cellWidth; text: "Accept"; visible: host.showMid; onClicked: host.tappedMid++ }
+                AppButton { objectName: "right"; width: pair.cellWidth; text: "Right"; onClicked: host.tappedRight++ }
+            }
+            AppButton { objectName: "rowB"; width: parent.width; text: "B"; onClicked: host.tappedB++ }
+        }
+    }
+
+    function init() {
+        tappedA = 0; tappedB = 0; tappedNew = 0; tappedMid = 0; tappedRight = 0
+        showNew = false; showMid = false
+        dialog = createTemporaryObject(dialogComponent, host)
+        verify(dialog)
+        dialog.visible = true
+        wait(200)
+        verify(!dialog.moveGuarded, "showing the dialog moves nothing under the reader")
+    }
+
+    function item(name) {
+        var found = findChild(dialog, name)
+        verify(found && found.visible, name)
+        return found
+    }
+
+    function centre(target) { return target.mapToItem(host, target.width / 2, target.height / 2) }
+
+    function fingerTap(at) {
+        var touch = touchEvent(host)
+        touch.press(0, host, at.x, at.y).commit()
+        touch.release(0, host, at.x, at.y).commit()
+        wait(20)
+    }
+
+    function guardEnds() {
+        tryVerify(function() { return !dialog.moveGuarded }, 3000)
+    }
+
+    function test_aButtonComingIntoARowHoldsBackWhatItMoved() {
+        var right = item("right")
+        var aimed = right.mapToItem(host, right.width * 0.2, right.height / 2)
+        showMid = true
+        wait(50)
+        var mid = item("mid")
+        verify(mid.contains(mid.mapFromItem(host, aimed.x, aimed.y)), "Accept came under the finger aimed at Right")
+        verify(dialog.moveGuarded)
+        fingerTap(aimed)
+        compare(tappedMid, 0, "a finger aimed at Right took Accept")
+        compare(tappedRight, 0)
+        fingerTap(centre(item("rowA")))
+        compare(tappedA, 1, "a row the change left alone answers at once")
+        guardEnds()
+        wait(400)
+        fingerTap(centre(mid))
+        compare(tappedMid, 1, "Accept answers once the moment is over")
+    }
+
+    function test_aPressBeforeTheChangeIsLaidOutIsHeldBack() {
+        var aimedAtA = centre(item("rowA"))
+        showNew = true
+        var touch = touchEvent(host)
+        touch.press(0, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.release(0, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        var newRow = item("newRow")
+        verify(newRow.contains(newRow.mapFromItem(host, aimedAtA.x, aimedAtA.y)), "New came to where A stood")
+        compare(tappedNew, 0, "a press before the layout took New")
+        compare(tappedA, 0, "nor A, which had moved away")
+        verify(dialog.moveGuarded)
+    }
+
+    function test_aSecondFingerOnWhatMovedIsJudged() {
+        var aimedAtA = centre(item("rowA"))
+        var rest = centre(findChild(dialog, "dialogTitle"))
+        var touch = touchEvent(host)
+        touch.press(0, host, rest.x, rest.y).commit()
+        wait(30)
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        touch.stationary(0).press(1, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.stationary(0).release(1, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.release(0, host, rest.x, rest.y).commit()
+        wait(30)
+        compare(tappedNew, 0, "the second finger took New")
+    }
+
+    // A thumb and a palm down at once: the third point is judged too.
+    function test_aThirdPointOnWhatMovedIsJudged() {
+        var aimedAtA = centre(item("rowA"))
+        var title = findChild(dialog, "dialogTitle")
+        var thumb = title.mapToItem(host, 10, title.height / 2)
+        var palm = title.mapToItem(host, title.width - 10, title.height / 2)
+        var touch = touchEvent(host)
+        touch.press(0, host, thumb.x, thumb.y).commit()
+        wait(20)
+        touch.stationary(0).press(1, host, palm.x, palm.y).commit()
+        wait(20)
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        touch.stationary(0).stationary(1).press(2, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.stationary(0).stationary(1).release(2, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.release(0, host, thumb.x, thumb.y).release(1, host, palm.x, palm.y).commit()
+        wait(30)
+        compare(tappedNew, 0, "the third point took New")
+        guardEnds()
+        wait(400)
+        fingerTap(centre(item("newRow")))
+        compare(tappedNew, 1, "with every finger lifted, New answers once the moment is over")
+    }
+
+    // The first finger lifts while another stays down: the next press is
+    // judged all the same.
+    function test_aPressAfterTheFirstFingerLiftedIsJudged() {
+        var aimedAtA = centre(item("rowA"))
+        var title = findChild(dialog, "dialogTitle")
+        var thumb = title.mapToItem(host, 10, title.height / 2)
+        var palm = title.mapToItem(host, title.width - 10, title.height / 2)
+        var touch = touchEvent(host)
+        touch.press(0, host, thumb.x, thumb.y).commit()
+        wait(20)
+        touch.stationary(0).press(1, host, palm.x, palm.y).commit()
+        wait(20)
+        touch.release(0, host, thumb.x, thumb.y).stationary(1).commit()
+        wait(20)
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        touch.stationary(1).press(2, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.stationary(1).release(2, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.release(1, host, palm.x, palm.y).commit()
+        wait(30)
+        compare(tappedNew, 0, "the press after the first finger lifted took New")
+    }
+
+    function test_aDialogShownAgainOnlyTakesNote() {
+        dialog.visible = false
+        wait(50)
+        showNew = true
+        wait(50)
+        dialog.visible = true
+        wait(100)
+        verify(!dialog.moveGuarded, "a dialog shown again is a new card")
+        fingerTap(centre(item("rowA")))
+        compare(tappedA, 1)
+    }
+}
