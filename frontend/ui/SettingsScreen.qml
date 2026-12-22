@@ -112,7 +112,11 @@ Rectangle {
     // known only once the plan settles, and a page top kept from the reveal
     // matched the page before it once the reader paged back (round 209).
     property bool keepSignOutInView: false
-    onSignOutSpeaksChanged: if (!settingsScreen.signOutSpeaks) settingsScreen.keepSignOutInView = false
+    onSignOutSpeaksChanged: {
+        if (settingsScreen.signOutSpeaks || !settingsScreen.keepSignOutInView) return
+        settingsScreen.keepSignOutInView = false
+        settingsScreen.anchorAtView()
+    }
 
     // The reader moved (a page turn, a swipe): no earlier reveal holds the
     // plan to its control any more.
@@ -121,9 +125,48 @@ Rectangle {
         settingsScreen.keepChangedControlInView = false
     }
 
+    // Where the reader's page starts, as the section there and how far into
+    // it: {item, offset}, or null before any. Kept from each page the reader
+    // or a reveal chose, and from the page a hold leaves them on when it ends.
+    // A page top in pixels named another section once a screen turn reflowed
+    // the column (round 211); a notice never reflows it, so there the two
+    // agree.
+    property var pageAnchor: null
+
+    function anchorAt(top) {
+        var groups = settingsScreen.pageGroups()
+        for (var g = 0; g < groups.length; ++g) {
+            if (groups[g].y + groups[g].height > top + settingsPager.positionTolerance)
+                return {item: groups[g].item, offset: Math.max(0, top - groups[g].y)}
+        }
+        return null
+    }
+
+    // The anchor's page top in the current layout, or fallback without one.
+    function anchoredTop(fallback) {
+        var anchor = settingsScreen.pageAnchor
+        if (!anchor) return fallback
+        var groups = settingsScreen.pageGroups()
+        for (var g = 0; g < groups.length; ++g) {
+            if (groups[g].item === anchor.item)
+                return groups[g].y + Math.min(anchor.offset, Math.max(0, groups[g].height - 1))
+        }
+        return fallback
+    }
+
+    // A hold ended without the reader moving: they stay on the page it kept
+    // them on, not the page they chose before it.
+    function anchorAtView() {
+        settingsScreen.pageAnchor = settingsScreen.anchorAt(settingsPager.contentY)
+    }
+
     onSaveErrorChanged: {
-        if (settingsScreen.saveError.length > 0) Qt.callLater(settingsScreen.revealLastChange)
-        else settingsScreen.keepChangedControlInView = false
+        if (settingsScreen.saveError.length > 0) {
+            Qt.callLater(settingsScreen.revealLastChange)
+        } else if (settingsScreen.keepChangedControlInView) {
+            settingsScreen.keepChangedControlInView = false
+            settingsScreen.anchorAtView()
+        }
     }
 
     // Not Component.onCompleted: main.qml assigns the sender after loading.
@@ -206,6 +249,7 @@ Rectangle {
         if (settingsScreen.discarded) return
         settingsScreen.showControl(settingsScreen.lastChangedControl)
         if (settingsScreen.saveError.length === 0 || !settingsScreen.lastChangedControl) return
+        settingsScreen.anchorAtView()
         // The latest reveal wins: the switch put back, not Sign out.
         settingsScreen.keepChangedControlInView = true
         settingsScreen.keepSignOutInView = false
@@ -231,6 +275,7 @@ Rectangle {
         if (settingsScreen.discarded) return
         settingsScreen.showControl(signOutRow)
         if (!settingsScreen.signOutSpeaks) return
+        settingsScreen.anchorAtView()
         // The latest reveal wins: Sign out, not a switch restored earlier.
         settingsScreen.keepSignOutInView = true
         settingsScreen.keepChangedControlInView = false
@@ -282,7 +327,7 @@ Rectangle {
             // Reserve the Cancel row an armed sign-out adds, so arming it never
             // pushes the account group onto a different page.
             if (item === accountGroup && !logOutAction.armed) last.height += theme.touchTarget + theme.spacingXs
-            groups.push({y: item.y, height: last.y + last.height - item.y, rows: rows})
+            groups.push({item: item, y: item.y, height: last.y + last.height - item.y, rows: rows})
         }
         return groups
     }
@@ -349,15 +394,16 @@ Rectangle {
             var signOutTop = settingsScreen.stopShowing(signOutRow)
             if (signOutTop >= 0) return signOutTop
         }
+        var top = settingsScreen.anchoredTop(oldTop)
         var groups = settingsScreen.pageGroups()
         for (var g = 0; g < groups.length; ++g) {
             var rows = groups[g].rows
             for (var r = 0; r < rows.length; ++r) {
-                if (rows[r].y + rows[r].height > oldTop + settingsPager.positionTolerance)
-                    return Math.max(rows[r].y, oldTop)
+                if (rows[r].y + rows[r].height > top + settingsPager.positionTolerance)
+                    return Math.max(rows[r].y, top)
             }
         }
-        return oldTop
+        return top
     }
 
     // The Settings preview is the live board at its real size. It spans the
@@ -511,8 +557,14 @@ Rectangle {
         pageStops: settingsScreen.settingsPageStops()
         replanAnchor: settingsScreen.replanAnchor
         // The view moves only by a page turn, a reveal of this screen's or a
-        // new plan (which leaves replanOrigin as it was).
-        onReplanOriginChanged: if (!settingsScreen.revealing) settingsScreen.readerMoved()
+        // new plan (replanning). Not replanOrigin: a held plan leaves it at
+        // the reveal's page, and a page turn back onto that page left it
+        // unchanged, so the hold outlived the turn (round 211).
+        onContentYChanged: {
+            if (settingsPager.replanning) return
+            settingsScreen.pageAnchor = settingsScreen.anchorAt(settingsPager.contentY)
+            if (!settingsScreen.revealing) settingsScreen.readerMoved()
+        }
 
         Column {
             id: settingsColumn

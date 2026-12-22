@@ -1108,6 +1108,51 @@ in one step on 1620×2160 and 1696×954, for example 1896 → 3145 → 1896.
 position is right and round 207's code did the same, so it is recorded
 only.
 
+Round 211 had a fresh reader review round 210 (f7f92ce). They confirmed
+one new defect and three older ones:
+- **New: a page turn back onto the reveal's page kept the hold.** A held
+  plan moves the view while `replanning` is set, so the pager's
+  `replanOrigin` stays on the reveal's page. One Previous from the held
+  page that landed exactly there wrote the same value, so no change
+  signal fired, and the next screen turn pulled the reader back. Cases:
+  Premoves or a board palette on 954×1696; a failed sign-out on 1620×2160.
+- **Older: a screen turn anchored by a y from the old layout.** On
+  2160×1620, a reader with Board display at the top of the page landed on
+  Appearance after turning to portrait; 1872×1404 did the same.
+- **Older: Dismiss after a held turn.** Dismiss went back to the page the
+  reader had chosen before the refusal, and left Premoves, which the hold
+  had kept in view, off the page.
+- **Older, left as it is: a refusal answered after the reader left
+  Settings and came back.** `lastChangedControl` belongs to the screen
+  that made the change, so the new screen reveals nothing; the notice
+  still shows and the switch is still put back. The reply is a local file
+  write answered within milliseconds of the tap, so this is recorded and
+  not fixed.
+
+The changes:
+- Settings keeps the reader's place as `pageAnchor`: the section at the
+  page top and how far into it, not a y.
+  - It records the place whenever the view moves outside a new plan: a
+    page turn, a swipe, or one of the screen's own reveals.
+  - A reveal records the page it chose even when it did not move.
+  - A hold that ends without the reader moving records the page it kept
+    them on.
+  - The default anchor in `replanAnchor` uses that section's place in
+    the current layout. A notice does not reflow the column, so there the
+    result is the same as before. On a turn it follows the section.
+- Both holds end on any view move outside a new plan and outside the
+  screen's own reveals (the pager's `contentY`, read directly), not on
+  `replanOrigin` changes.
+
+The reviewers' tests from rounds 209 and 210 pass on Qt 6.4.2 and 6.12.1,
+apart from the left-as-is refusal after returning. So do the round-207
+sweep, tst_settings_screen and tst_double_tap. Four new tests (five rows)
+keep the cases, and all five rows fail on f7f92ce:
+- `test_previousOntoTheRevealedPageEndsTheHold`;
+- `test_previousFromAFailedSignOutThenATurnKeepsThePage`;
+- `test_aScreenTurnKeepsTheSectionAtThePageTop` (two landscape canvases);
+- `test_dismissAfterAHeldTurnKeepsTheSwitch`.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

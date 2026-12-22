@@ -1271,6 +1271,89 @@ TestCase {
         verify(fullyVisible(o.screen, tile), "the turn left the piece sets off the page at " + o.pager.contentY)
     }
 
+    // A held plan leaves the pager's origin on the reveal's page. One Previous
+    // from the held page landed exactly there, changed nothing the hold
+    // watched, and the next screen turn pulled the reader back to the switch
+    // put back (round 211).
+    function test_previousOntoTheRevealedPageEndsTheHold() {
+        var o = openSettingsApp(954, 1696)
+        var premoves = findChild(o.screen, "premovesSetting")
+        pageTo(o, premoves)
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        verify(fullyVisible(o.screen, premoves))
+        var revealed = o.pager.contentY
+        o.pager.pageUp()
+        verify(o.pager.contentY < revealed)
+        var display = findChild(o.screen, "minimalHighlightsSetting")
+        verify(fullyVisible(o.screen, display))
+        o.canvas.width = 1696
+        o.canvas.height = 954
+        wait(300)
+        verify(fullyVisible(o.screen, display), "the turn left Board display for " + o.pager.contentY)
+    }
+
+    // The same after a refused sign-out answered while the reader was on page
+    // one: Previous from Sign out's page, then a turn, showed Sign out again.
+    function test_previousFromAFailedSignOutThenATurnKeepsThePage() {
+        var o = openSettingsApp(1620, 2160)
+        o.pager.lastPage()
+        tryVerify(function() { return fullyVisible(o.screen, o.primary) })
+        o.primary.clicked()
+        o.primary.clicked()
+        o.pager.firstPage()
+        o.endpoint.reply({type: "LogoutFailed", message: "The tablet would not let the app remove its saved sign-in."})
+        wait(200)
+        verify(signOutAndItsLinesShown(o))
+        o.pager.pageUp()
+        verify(!fullyVisible(o.screen, o.primary))
+        var display = findChild(o.screen, "displaySection")
+        var gameplay = findChild(o.screen, "gameplaySection")
+        verify(fullyVisible(o.screen, display) || fullyVisible(o.screen, gameplay))
+        o.canvas.width = 2160
+        o.canvas.height = 1620
+        wait(300)
+        verify(fullyVisible(o.screen, display) || fullyVisible(o.screen, gameplay),
+               "the turn moved the reader to " + o.pager.contentY)
+    }
+
+    // A screen turn reflows the column: the pager's origin, a y in the old
+    // layout, named another section in the new one, and the reader on Board
+    // display landed on Appearance (round 211).
+    function test_aScreenTurnKeepsTheSectionAtThePageTop_data() {
+        return [
+            {tag: "Type Folio", width: 2160, height: 1620},
+            {tag: "reMarkable 2 landscape", width: 1872, height: 1404}
+        ]
+    }
+
+    function test_aScreenTurnKeepsTheSectionAtThePageTop(data) {
+        var o = openSettingsApp(data.width, data.height)
+        var display = findChild(o.screen, "displaySection")
+        pageTo(o, display)
+        o.canvas.width = data.height
+        o.canvas.height = data.width
+        wait(300)
+        verify(fullyVisible(o.screen, display), "the turn moved the reader to " + o.pager.contentY)
+    }
+
+    // When a hold ends without the reader moving, they stay on the page it
+    // kept them on: Dismiss after a held turn went back to the page the
+    // reader had chosen before the refusal, and left Premoves off it.
+    function test_dismissAfterAHeldTurnKeepsTheSwitch() {
+        var o = openSettingsApp(954, 1696)
+        var premoves = findChild(o.screen, "premovesSetting")
+        pageTo(o, premoves)
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        verify(fullyVisible(o.screen, premoves))
+        o.canvas.width = 1696
+        o.canvas.height = 954
+        wait(300)
+        verify(fullyVisible(o.screen, premoves))
+        findChild(o.screen, "dismissSettingsSaveErrorButton").clicked()
+        wait(300)
+        verify(fullyVisible(o.screen, premoves), "Dismiss moved the reader to " + o.pager.contentY)
+    }
+
     function aboutRow(id) {
         return findChild(findChild(settings, "aboutSection"), "aboutRow-" + id)
     }
