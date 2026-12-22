@@ -1354,6 +1354,139 @@ TestCase {
         verify(fullyVisible(o.screen, premoves), "Dismiss moved the reader to " + o.pager.contentY)
     }
 
+    function turnCanvas(o) {
+        var width = o.canvas.width
+        o.canvas.width = o.canvas.height
+        o.canvas.height = width
+        wait(300)
+    }
+
+    // Picks a tile (a palette or a piece set) and has the tablet refuse the
+    // save, putting savedValue back.
+    function refuseTile(o, name, key, savedValue) {
+        findChild(o.screen, name).clicked()
+        var save = o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        var reply = Object.assign({}, save, {type: "SettingsSaveFailed",
+            message: "failed to save settings: Read-only file system (os error 30)"})
+        reply[key] = savedValue
+        o.endpoint.reply(reply)
+        wait(200)
+    }
+
+    function dismissNotice(o) {
+        findChild(o.screen, "dismissSettingsSaveErrorButton").clicked()
+        wait(300)
+    }
+
+    // A reveal that found its tile already shown recorded the page the plan
+    // had left the view on (the palettes, on Type Folio) as the reader's
+    // place, and the plan without the notice put that page above the piece
+    // sets the reader had chosen (round 212).
+    function test_dismissKeepsThePieceSetsTheReaderChoseFrom() {
+        var o = openSettingsApp(2160, 1620)
+        var merida = findChild(o.screen, "pieceSetOption-merida")
+        pageTo(o, merida)
+        refuseTile(o, "pieceSetOption-merida", "piece_set", "cburnett")
+        verify(fullyVisible(o.screen, merida))
+        dismissNotice(o)
+        verify(fullyVisible(o.screen, merida), "Dismiss moved the reader to " + o.pager.contentY)
+    }
+
+    // The same when another piece set on that page saves and clears the
+    // notice: the page went from under the reader's finger.
+    function test_aSavedPieceSetAfterARefusalKeepsThePage() {
+        var o = openSettingsApp(2160, 1620)
+        var merida = findChild(o.screen, "pieceSetOption-merida")
+        pageTo(o, merida)
+        refuseTile(o, "pieceSetOption-merida", "piece_set", "cburnett")
+        var chessnut = findChild(o.screen, "pieceSetOption-chessnut")
+        verify(fullyVisible(o.screen, chessnut))
+        chessnut.clicked()
+        var save = o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        o.endpoint.reply(Object.assign({}, save, {type: "SettingsState"}))
+        wait(300)
+        verify(!findChild(o.screen, "settingsSaveErrorCard").visible)
+        verify(fullyVisible(o.screen, chessnut), "the saved choice moved the reader to " + o.pager.contentY)
+    }
+
+    // When a hold ends the reader is still looking at its control. Dismiss
+    // after a held turn recorded the page the hold had left them on, and
+    // turning back showed the section that page opened with, not the switch
+    // or palette put back (round 212).
+    function test_turningBackAfterDismissKeepsTheControlPutBack_data() {
+        return [
+            {tag: "Premoves", name: "premovesSetting", key: "premoves_enabled"},
+            {tag: "Live clock", name: "liveClockSetting", key: "live_clock_enabled"},
+            {tag: "Extra resign confirmation", name: "confirmResignSetting", key: "confirm_resign"},
+            {tag: "Blue board", name: "boardThemeOption-blue", key: "board_theme", saved: "brown"}
+        ]
+    }
+
+    function test_turningBackAfterDismissKeepsTheControlPutBack(data) {
+        var o = openSettingsApp(1872, 1404)
+        var control = findChild(o.screen, data.name)
+        pageTo(o, control)
+        if (data.saved !== undefined) refuseTile(o, data.name, data.key, data.saved)
+        else refuseSwitch(o, data.name, data.key)
+        verify(fullyVisible(o.screen, control))
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, control))
+        dismissNotice(o)
+        verify(fullyVisible(o.screen, control))
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, control), "turning back moved the reader to " + o.pager.contentY)
+    }
+
+    // The same for Sign out: armed, turned, Cancel, turned back.
+    function test_turningBackAfterCancelKeepsSignOut() {
+        var o = openSettingsApp(1696, 954)
+        pageTo(o, findChild(o.screen, "premovesSetting"))
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        o.pager.lastPage()
+        tryVerify(function() { return fullyVisible(o.screen, o.primary) })
+        o.primary.clicked()
+        wait(200)
+        verify(fullyVisible(o.screen, o.primary) && fullyVisible(o.screen, o.cancel))
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, o.primary) && fullyVisible(o.screen, o.cancel))
+        o.cancel.clicked()
+        wait(200)
+        verify(fullyVisible(o.screen, o.primary))
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, o.primary), "turning back moved the reader to " + o.pager.contentY)
+    }
+
+    // Dismiss after a held turn on the Paper Pro kept the palettes' page, not
+    // the piece sets the hold was keeping in view (round 212).
+    function test_dismissAfterAHeldTurnKeepsThePieceSets() {
+        var o = openSettingsApp(1620, 2160)
+        var merida = findChild(o.screen, "pieceSetOption-merida")
+        pageTo(o, merida)
+        refuseTile(o, "pieceSetOption-merida", "piece_set", "cburnett")
+        verify(fullyVisible(o.screen, merida))
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, merida))
+        dismissNotice(o)
+        verify(fullyVisible(o.screen, merida), "Dismiss moved the reader to " + o.pager.contentY)
+    }
+
+    // The reader's place inside Appearance was a pixel offset into the card.
+    // Upright, the board on the Paper Pro Move is taller, so the offset of
+    // the palettes' row fell inside the board and the palettes that topped
+    // the page went to the next one (round 212).
+    function test_aTurnKeepsThePalettesAtThePageTop() {
+        var o = openSettingsApp(1696, 954)
+        pageTo(o, findChild(o.screen, "premovesSetting"))
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        var palettes = findChild(o.screen, "boardThemeControl")
+        pageTo(o, palettes)
+        compare(o.screen.contentYOf(palettes), o.pager.contentY)
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, palettes), "the turn moved the reader to " + o.pager.contentY)
+    }
+
     function aboutRow(id) {
         return findChild(findChild(settings, "aboutSection"), "aboutRow-" + id)
     }

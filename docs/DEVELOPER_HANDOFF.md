@@ -1153,6 +1153,52 @@ keep the cases, and all five rows fail on f7f92ce:
 - `test_aScreenTurnKeepsTheSectionAtThePageTop` (two landscape canvases);
 - `test_dismissAfterAHeldTurnKeepsTheSwitch`.
 
+At c4213f8 the monkey passed on Qt 6.12.1 with a fresh harvest: seeds
+211–214, about 2,960 steps each. The harvest's run of the whole suite
+passed 4280 of 4280.
+
+Round 212 had a fresh reader review round 211 (c4213f8). They confirmed
+two new defects and one older one, each failing on Qt 6.4.2 and 6.12.1:
+- **New: a reveal or a hold's end overwrote the reader's place.** Round
+  211 recorded the page the view was on, and a plan leaves the view on a
+  page stop at or above the reader's row. On 2160×1620 the reader picked
+  Merida on the piece sets' page (1212). The notice put the view at 1048,
+  the reveal found Merida already shown and recorded 1048, and Dismiss,
+  or a later piece set that saved, went to page 0 with the piece sets on
+  the next page.
+- **New: turning back after a hold had ended lost its control.** On
+  1872×1404, Premoves was revealed at 1961 and the turn to portrait was
+  held at 1608, a page that opens on Board display. Dismiss recorded
+  Board display, so turning back showed Board display (1400) and left
+  Premoves on the next page. Live clock, Extra resign confirmation, the
+  blue board and Sign out after Cancel (1696×954) did the same.
+- **Older: the place inside Appearance was a pixel offset into the
+  card.** Upright, the Paper Pro Move's board is 24 px taller, so on
+  1696×954 a reader with the palettes at the top of the page landed on
+  page 0 after a turn.
+
+The changes:
+- The reader's place is now the page row at the top and how far into
+  it, with its section as a fallback. It is recorded only when the view
+  itself moves outside a new plan: a page turn, a swipe, or a reveal
+  that moved it.
+- A reveal and the end of a hold keep their control (`anchoredControl`)
+  until the reader moves, and every plan keeps that control in view.
+  When the reader changes another control on the same page, that one
+  takes over.
+
+All 11 of the reviewer's rows pass now on both Qt versions. So do their
+sweeps: 14 turn rows, 194 hold rows, the Sign out and notice files, and
+the earlier reviewers' files apart from the left-as-is refusal after
+returning. Six new tests (nine rows) keep the cases, and all nine rows
+fail on c4213f8:
+- `test_dismissKeepsThePieceSetsTheReaderChoseFrom`;
+- `test_aSavedPieceSetAfterARefusalKeepsThePage`;
+- `test_turningBackAfterDismissKeepsTheControlPutBack` (four controls);
+- `test_turningBackAfterCancelKeepsSignOut`;
+- `test_dismissAfterAHeldTurnKeepsThePieceSets`;
+- `test_aTurnKeepsThePalettesAtThePageTop`.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

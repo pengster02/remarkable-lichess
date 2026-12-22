@@ -115,7 +115,7 @@ Rectangle {
     onSignOutSpeaksChanged: {
         if (settingsScreen.signOutSpeaks || !settingsScreen.keepSignOutInView) return
         settingsScreen.keepSignOutInView = false
-        settingsScreen.anchorAtView()
+        settingsScreen.anchoredControl = signOutRow
     }
 
     // The reader moved (a page turn, a swipe): no earlier reveal holds the
@@ -123,21 +123,39 @@ Rectangle {
     function readerMoved() {
         settingsScreen.keepSignOutInView = false
         settingsScreen.keepChangedControlInView = false
+        settingsScreen.anchoredControl = null
     }
 
-    // Where the reader's page starts, as the section there and how far into
-    // it: {item, offset}, or null before any. Kept from each page the reader
-    // or a reveal chose, and from the page a hold leaves them on when it ends.
-    // A page top in pixels named another section once a screen turn reflowed
-    // the column (round 211); a notice never reflows it, so there the two
-    // agree.
+    // Where the reader's page starts: the page row there and how far into
+    // it, with its section as a fallback; null before the view first moves.
+    // Kept from each move of the view outside a new plan (a page turn, a
+    // swipe, a reveal that moved it), never from where a plan or a hold left
+    // the view: those land on a page stop at or above the place, and a later
+    // plan anchored there lost the reader's row (round 212). A page top in
+    // pixels named another section once a screen turn reflowed the column
+    // (round 211); a section offset fell inside Appearance's board, whose
+    // size follows the canvas (round 212).
     property var pageAnchor: null
+    // The control a reveal or a hold last kept in view, until the reader
+    // moves. When the hold ends (Dismiss, a later save that succeeds, Cancel)
+    // the reader is still looking at it, so the next plan (a screen turn,
+    // the notice going) keeps it in view too, not the row at the top of the
+    // page the hold happened to leave them on (round 212).
+    property var anchoredControl: null
 
     function anchorAt(top) {
         var groups = settingsScreen.pageGroups()
+        var tolerance = settingsPager.positionTolerance
         for (var g = 0; g < groups.length; ++g) {
-            if (groups[g].y + groups[g].height > top + settingsPager.positionTolerance)
-                return {item: groups[g].item, offset: Math.max(0, top - groups[g].y)}
+            var group = groups[g]
+            if (group.y + group.height <= top + tolerance) continue
+            var rows = group.rows
+            for (var r = 0; r < rows.length; ++r) {
+                if (rows[r].y + rows[r].height > top + tolerance)
+                    return {row: rows[r].item, offset: Math.max(0, top - rows[r].y),
+                            group: group.item, groupOffset: Math.max(0, top - group.y)}
+            }
+            return {row: null, offset: 0, group: group.item, groupOffset: Math.max(0, top - group.y)}
         }
         return null
     }
@@ -147,17 +165,17 @@ Rectangle {
         var anchor = settingsScreen.pageAnchor
         if (!anchor) return fallback
         var groups = settingsScreen.pageGroups()
+        var inGroup = -1
         for (var g = 0; g < groups.length; ++g) {
-            if (groups[g].item === anchor.item)
-                return groups[g].y + Math.min(anchor.offset, Math.max(0, groups[g].height - 1))
+            var rows = groups[g].rows
+            for (var r = 0; anchor.row && r < rows.length; ++r) {
+                if (rows[r].item === anchor.row)
+                    return rows[r].y + Math.min(anchor.offset, Math.max(0, rows[r].height - 1))
+            }
+            if (groups[g].item === anchor.group)
+                inGroup = groups[g].y + Math.min(anchor.groupOffset, Math.max(0, groups[g].height - 1))
         }
-        return fallback
-    }
-
-    // A hold ended without the reader moving: they stay on the page it kept
-    // them on, not the page they chose before it.
-    function anchorAtView() {
-        settingsScreen.pageAnchor = settingsScreen.anchorAt(settingsPager.contentY)
+        return inGroup >= 0 ? inGroup : fallback
     }
 
     onSaveErrorChanged: {
@@ -165,7 +183,8 @@ Rectangle {
             Qt.callLater(settingsScreen.revealLastChange)
         } else if (settingsScreen.keepChangedControlInView) {
             settingsScreen.keepChangedControlInView = false
-            settingsScreen.anchorAtView()
+            if (settingsScreen.lastChangedControl)
+                settingsScreen.anchoredControl = settingsScreen.lastChangedControl
         }
     }
 
@@ -174,6 +193,9 @@ Rectangle {
 
     function change(control, apply, value) {
         settingsScreen.lastChangedControl = control
+        // A control the reader changes is on the page they look at, so it
+        // takes over from the one a reveal kept in view.
+        if (settingsScreen.anchoredControl) settingsScreen.anchoredControl = control
         apply(value)
     }
 
@@ -249,7 +271,7 @@ Rectangle {
         if (settingsScreen.discarded) return
         settingsScreen.showControl(settingsScreen.lastChangedControl)
         if (settingsScreen.saveError.length === 0 || !settingsScreen.lastChangedControl) return
-        settingsScreen.anchorAtView()
+        settingsScreen.anchoredControl = settingsScreen.lastChangedControl
         // The latest reveal wins: the switch put back, not Sign out.
         settingsScreen.keepChangedControlInView = true
         settingsScreen.keepSignOutInView = false
@@ -275,7 +297,7 @@ Rectangle {
         if (settingsScreen.discarded) return
         settingsScreen.showControl(signOutRow)
         if (!settingsScreen.signOutSpeaks) return
-        settingsScreen.anchorAtView()
+        settingsScreen.anchoredControl = signOutRow
         // The latest reveal wins: Sign out, not a switch restored earlier.
         settingsScreen.keepSignOutInView = true
         settingsScreen.keepChangedControlInView = false
@@ -300,9 +322,10 @@ Rectangle {
             var pending = rows.length > 0 && rows[rows.length - 1].keepWithNext
             if (pending) {
                 var caption = rows.pop()
-                rows.push({y: caption.y, height: top + item.height - caption.y, keepWithNext: item.keepWithNext === true})
+                rows.push({item: caption.item, y: caption.y, height: top + item.height - caption.y,
+                           keepWithNext: item.keepWithNext === true})
             } else {
-                rows.push({y: top, height: item.height, keepWithNext: item.keepWithNext === true})
+                rows.push({item: item, y: top, height: item.height, keepWithNext: item.keepWithNext === true})
             }
         }
         return rows
@@ -318,7 +341,7 @@ Rectangle {
             var rows = item.content !== undefined
                 ? settingsScreen.leafRows(item.content, item.y + item.contentTop, [])
                 : settingsScreen.leafRows(item.children, item.y, [])
-            if (rows.length === 0) rows.push({y: item.y, height: item.height})
+            if (rows.length === 0) rows.push({item: item, y: item.y, height: item.height})
             // The first row carries the card top and title, the last its padding.
             rows[0].height += rows[0].y - item.y
             rows[0].y = item.y
@@ -394,6 +417,8 @@ Rectangle {
             var signOutTop = settingsScreen.stopShowing(signOutRow)
             if (signOutTop >= 0) return signOutTop
         }
+        var kept = settingsScreen.stopShowing(settingsScreen.anchoredControl)
+        if (kept >= 0) return kept
         var top = settingsScreen.anchoredTop(oldTop)
         var groups = settingsScreen.pageGroups()
         for (var g = 0; g < groups.length; ++g) {
