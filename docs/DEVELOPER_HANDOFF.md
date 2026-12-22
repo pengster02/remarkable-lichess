@@ -1199,6 +1199,9 @@ fail on c4213f8:
 - `test_dismissAfterAHeldTurnKeepsThePieceSets`;
 - `test_aTurnKeepsThePalettesAtThePageTop`.
 
+At dd25da7 the whole suite passed 4289 of 4289 on Qt 6.4.2 and on
+6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
