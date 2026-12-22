@@ -85,6 +85,9 @@ Rectangle {
     property bool settingsSavesScoped: false
     property int legacySettingsReplies: 0
     property string settingsSaveError: ""
+    // Counts refused saves, so Settings shows each one's switch even when two
+    // refusals read the same.
+    property int settingsSaveRefusals: 0
     property bool darkMode: false
     // Persisted server-side (see backend/src/settings.rs) -- pushed into any
     // loaded screen that declares it, same pattern as darkMode below. When a
@@ -1710,8 +1713,10 @@ Rectangle {
                 var saving = root.pendingSettingsSaveId !== 0
                 if (!root.acceptSettingsReply(msg)) return
                 root.applySettings(msg)
-                if (msg.type === "SettingsSaveFailed") root.settingsSaveError = msg.message
-                else if (saving) root.settingsSaveError = ""
+                if (msg.type === "SettingsSaveFailed") {
+                    root.settingsSaveError = msg.message
+                    root.settingsSaveRefusals += 1
+                } else if (saving) root.settingsSaveError = ""
             } else if (msg.type === "TokenInvalid") {
                 root.requireAuthentication()
                 if (screenLoader.item && screenLoader.item.handleMessage) {
@@ -2129,6 +2134,7 @@ Rectangle {
                         typeof msg.message === "string" && msg.message.indexOf("failed to save settings:") === 0) {
                     if (root.acceptSettingsReply(msg)) {
                         root.settingsSaveError = msg.message
+                        root.settingsSaveRefusals += 1
                         root.requestSettings()
                     }
                     return
@@ -2412,6 +2418,8 @@ Rectangle {
             }
             if (item.hasOwnProperty("saveError")) {
                 item.saveError = Qt.binding(function() { return root.settingsSaveError })
+                if (item.hasOwnProperty("saveRefusals"))
+                    item.saveRefusals = Qt.binding(function() { return root.settingsSaveRefusals })
                 item.dismissSaveError = function() { root.settingsSaveError = "" }
             }
             if (item.hasOwnProperty("autoQueen")) {

@@ -1166,6 +1166,111 @@ TestCase {
                "the turn moved the reader to " + o.pager.contentY)
     }
 
+    // Turns pages from the first until the control shows whole.
+    function pageTo(o, control) {
+        o.pager.firstPage()
+        for (var i = 0; i < 20 && !fullyVisible(o.screen, control); ++i) o.pager.pageDown()
+        verify(fullyVisible(o.screen, control), control.objectName + " is on no page")
+    }
+
+    // Changes a switch and has the tablet refuse the save, as it refused the
+    // one before: the same words, so the notice's text does not change.
+    function refuseSwitch(o, name, key) {
+        findChild(o.screen, name).toggled()
+        var save = o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        var reply = Object.assign({}, save, {type: "SettingsSaveFailed",
+            message: "failed to save settings: Read-only file system (os error 30)"})
+        reply[key] = !save[key]
+        o.endpoint.reply(reply)
+        wait(200)
+    }
+
+    // A second refusal in the same words left the notice's text as it was, so
+    // nothing revealed its switch. After a page turn had ended the first
+    // reveal's hold, a screen turn left the switch just put back on another
+    // page (round 210).
+    function test_aSecondRefusalInTheSameWordsKeepsItsSwitchInView_data() {
+        return [
+            {tag: "reMarkable 2", width: 1404, height: 1872},
+            {tag: "Paper Pro", width: 1620, height: 2160},
+            {tag: "Paper Pro Move", width: 954, height: 1696}
+        ]
+    }
+
+    function test_aSecondRefusalInTheSameWordsKeepsItsSwitchInView(data) {
+        var o = openSettingsApp(data.width, data.height)
+        var premoves = findChild(o.screen, "premovesSetting")
+        var liveClock = findChild(o.screen, "liveClockSetting")
+        pageTo(o, premoves)
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        verify(fullyVisible(o.screen, premoves))
+        var revealed = o.pager.contentY
+        o.pager.pageDown()
+        o.pager.pageUp()
+        compare(o.pager.contentY, revealed)
+        verify(fullyVisible(o.screen, liveClock))
+        refuseSwitch(o, "liveClockSetting", "live_clock_enabled")
+        verify(fullyVisible(o.screen, liveClock), "the second refusal moved the reader to " + o.pager.contentY)
+        o.canvas.width = data.height
+        o.canvas.height = data.width
+        wait(300)
+        verify(fullyVisible(o.screen, liveClock), "the turn left Live clock off the page at " + o.pager.contentY)
+    }
+
+    function test_aSecondRefusalOnAnotherPageKeepsItsTileInView() {
+        var o = openSettingsApp(1620, 2160)
+        var premoves = findChild(o.screen, "premovesSetting")
+        pageTo(o, premoves)
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        o.pager.pageUp()
+        var tile = findChild(o.screen, "pieceSetOption-merida")
+        verify(fullyVisible(o.screen, tile))
+        tile.clicked()
+        var save = o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1]
+        compare(save.piece_set, "merida")
+        o.endpoint.reply(Object.assign({}, save, {type: "SettingsSaveFailed",
+            message: "failed to save settings: Read-only file system (os error 30)", piece_set: "cburnett"}))
+        wait(200)
+        verify(fullyVisible(o.screen, tile))
+        o.canvas.width = 2160
+        o.canvas.height = 1620
+        wait(300)
+        verify(fullyVisible(o.screen, tile), "the turn left the piece sets off the page at " + o.pager.contentY)
+    }
+
+    // The notice's own plan moved the view before the reveal ran, so the
+    // reveal found the tile already shown and kept a page top short of where
+    // the pager last anchored. The next screen turn then missed the tile
+    // (round 210).
+    function test_aRestoredPieceSetStaysInViewThroughATurn_data() {
+        return [
+            {tag: "Type Folio", width: 2160, height: 1620},
+            {tag: "Paper Pro", width: 1620, height: 2160},
+            {tag: "Paper Pro Move", width: 954, height: 1696},
+            {tag: "Paper Pro Move landscape", width: 1696, height: 954},
+            {tag: "reMarkable 2", width: 1404, height: 1872},
+            {tag: "reMarkable 2 landscape", width: 1872, height: 1404}
+        ]
+    }
+
+    function test_aRestoredPieceSetStaysInViewThroughATurn(data) {
+        var o = openSettingsApp(data.width, data.height)
+        var tile = findChild(o.screen, "pieceSetOption-merida")
+        pageTo(o, tile)
+        tile.clicked()
+        var save = o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1]
+        compare(save.piece_set, "merida")
+        o.endpoint.reply(Object.assign({}, save, {type: "SettingsSaveFailed",
+            message: "failed to save settings: Read-only file system (os error 30)", piece_set: "cburnett"}))
+        wait(200)
+        verify(fullyVisible(o.screen, tile))
+        o.canvas.width = data.height
+        o.canvas.height = data.width
+        wait(300)
+        verify(fullyVisible(o.screen, tile), "the turn left the piece sets off the page at " + o.pager.contentY)
+    }
+
     function aboutRow(id) {
         return findChild(findChild(settings, "aboutSection"), "aboutRow-" + id)
     }

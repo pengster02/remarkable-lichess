@@ -1059,6 +1059,54 @@ with the real backend, which saw refused writes through the EROFS shim.
   the reason and the note in view.
 - The app log had no QML errors.
 
+Round 210 had a fresh reader review round 209's fix (c35578f). They found
+nothing wrong with the Sign out hold. They confirmed two defects in how a
+refused save's switch stays in view:
+- **A second refusal in the same words.** `saveError` kept its text, so
+  `onSaveErrorChanged` never queued a reveal. Round 209's page turn had
+  already cleared the first reveal's top, so a screen turn left the switch
+  just put back on another page. On 1404×1872 and 1620×2160 this was new
+  in round 209, where the stale top had matched by luck. On 954×1696, and
+  for a second refusal on another page, both trees failed.
+- **A reveal that found its control already shown.** The notice's own plan
+  had moved the view before the queued reveal ran, so the reveal stored a
+  page top short of the pager's `replanOrigin`. The next screen turn missed
+  the match and dropped the tile: on 2160×1620 the reader went to 0, and
+  the piece sets were at 1703. This dates from before round 207.
+
+Both came from the same kind of match round 209 removed for Sign out: a
+stored page top compared with the pager's replan origin. The changes:
+- The failed-save hold is now a flag too, `keepChangedControlInView`.
+  `revealLastChange` sets it while the notice stands. It clears when the
+  reader moves, when Sign out is revealed, and when the notice goes.
+- main.qml counts refusals (`settingsSaveRefusals`). Settings reveals the
+  switch on every count, so a refusal in the same words still shows its
+  switch.
+- Both holds now end when the reader moves. That means `replanOrigin`
+  changing outside a reveal of the screen's own (`revealing`). Settings'
+  viewport moves only by page turns, swipes, its own reveals, and new
+  plans, which leave `replanOrigin` as it was. This also covers the
+  pager's `pageNavigationRequested` and a test's direct `moveTo`.
+
+The reviewer's tests fail on c35578f and pass now, on Qt 6.4.2 and 6.12.1:
+- the same-message and stale-origin cases;
+- their 38-row scenario file and swipe file, which passed before as well;
+- the earlier repro file.
+
+The round-207 sweep, tst_settings_screen and tst_double_tap pass too.
+Three new tests keep the cases, with 12 rows in all, and 5 of the rows
+fail on c35578f:
+- `test_aSecondRefusalInTheSameWordsKeepsItsSwitchInView` (three portrait
+  canvases);
+- `test_aSecondRefusalOnAnotherPageKeepsItsTileInView`;
+- `test_aRestoredPieceSetStaysInViewThroughATurn` (all six canvases).
+
+The reviewer also saw Cancel, confirm and re-arming move contentY twice
+in one step on 1620×2160 and 1696×954, for example 1896 → 3145 → 1896.
+`pageGroups` reads `armed` before the Column lays out again. The final
+position is right and round 207's code did the same, so it is recorded
+only.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

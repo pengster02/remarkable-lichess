@@ -89,8 +89,19 @@ Rectangle {
     // shared ConfirmAction's, which defaults to the 144 px page action size.
     readonly property bool denseActions: true
 
-    // The page top a failed save's reveal chose, -1 once the notice goes.
-    property real revealedTop: -1
+    // Set while the page plan must keep the control a failed save put back in
+    // view, from that save's reveal until the reader moves, Sign out is
+    // revealed, or the notice goes. A flag, not the page top the reveal chose:
+    // a reveal that found the control already shown left that top short of
+    // where the pager last anchored, and the plan a screen turn brought then
+    // missed the control (round 210).
+    property bool keepChangedControlInView: false
+    // Each refused save, counted by main.qml: a second refusal in the same
+    // words leaves saveError as it was, and its switch still needs showing.
+    property int saveRefusals: 0
+    onSaveRefusalsChanged: if (settingsScreen.saveError.length > 0) Qt.callLater(settingsScreen.revealLastChange)
+    // True while showControl moves the view, which is no move of the reader's.
+    property bool revealing: false
     // Sign out has more to say than its name: armed, busy or failed.
     readonly property bool signOutSpeaks: logOutAction.armed || settingsScreen.logOutPending ||
                                           settingsScreen.logOutError.length > 0
@@ -103,9 +114,16 @@ Rectangle {
     property bool keepSignOutInView: false
     onSignOutSpeaksChanged: if (!settingsScreen.signOutSpeaks) settingsScreen.keepSignOutInView = false
 
+    // The reader moved (a page turn, a swipe): no earlier reveal holds the
+    // plan to its control any more.
+    function readerMoved() {
+        settingsScreen.keepSignOutInView = false
+        settingsScreen.keepChangedControlInView = false
+    }
+
     onSaveErrorChanged: {
         if (settingsScreen.saveError.length > 0) Qt.callLater(settingsScreen.revealLastChange)
-        else settingsScreen.revealedTop = -1
+        else settingsScreen.keepChangedControlInView = false
     }
 
     // Not Component.onCompleted: main.qml assigns the sender after loading.
@@ -176,7 +194,9 @@ Rectangle {
         var stops = settingsPager.effectivePageStops
         for (var i = stops.length - 1; i >= 0; --i) {
             if (stops[i] <= y + settingsPager.positionTolerance) {
+                settingsScreen.revealing = true
                 settingsPager.moveTo(stops[i])
+                settingsScreen.revealing = false
                 return
             }
         }
@@ -185,7 +205,9 @@ Rectangle {
     function revealLastChange() {
         if (settingsScreen.discarded) return
         settingsScreen.showControl(settingsScreen.lastChangedControl)
-        settingsScreen.revealedTop = settingsPager.contentY
+        if (settingsScreen.saveError.length === 0 || !settingsScreen.lastChangedControl) return
+        // The latest reveal wins: the switch put back, not Sign out.
+        settingsScreen.keepChangedControlInView = true
         settingsScreen.keepSignOutInView = false
     }
 
@@ -211,7 +233,7 @@ Rectangle {
         if (!settingsScreen.signOutSpeaks) return
         // The latest reveal wins: Sign out, not a switch restored earlier.
         settingsScreen.keepSignOutInView = true
-        settingsScreen.revealedTop = -1
+        settingsScreen.keepChangedControlInView = false
     }
 
     // Page rows in settingsColumn coordinates. Offsets are summed from y
@@ -311,13 +333,12 @@ Rectangle {
     // for the Appearance card's last row, which renumbers every page after it.
     // A page that began inside the gap above a section anchors to that section.
     // While a failed save's notice stands and the reader has not moved since
-    // it revealed the restored control, the plan the notice brings keeps that
-    // control in view: the notice shortens every page, and keeping the row
+    // it revealed the restored control (keepChangedControlInView), every plan
+    // keeps that control in view: the notice shortens every page, and keeping the row
     // at the top (Board display, on the 954 px canvas) pushed Premoves, the
     // switch just put back, onto the next page.
     function replanAnchor(oldTop) {
-        if (settingsScreen.saveError.length > 0 && settingsScreen.revealedTop >= 0 &&
-                Math.abs(oldTop - settingsScreen.revealedTop) <= settingsPager.positionTolerance) {
+        if (settingsScreen.saveError.length > 0 && settingsScreen.keepChangedControlInView) {
             var shown = settingsScreen.stopShowing(settingsScreen.lastChangedControl)
             if (shown >= 0) return shown
         }
@@ -489,12 +510,9 @@ Rectangle {
         keepRowsTogether: true
         pageStops: settingsScreen.settingsPageStops()
         replanAnchor: settingsScreen.replanAnchor
-        // The reader chose a page: no earlier reveal holds the plan to its
-        // control any more.
-        onPageNavigationRequested: {
-            settingsScreen.keepSignOutInView = false
-            settingsScreen.revealedTop = -1
-        }
+        // The view moves only by a page turn, a reveal of this screen's or a
+        // new plan (which leaves replanOrigin as it was).
+        onReplanOriginChanged: if (!settingsScreen.revealing) settingsScreen.readerMoved()
 
         Column {
             id: settingsColumn
