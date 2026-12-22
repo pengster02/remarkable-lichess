@@ -1623,6 +1623,33 @@ full suites pass 4,359 of 4,359 on Qt 6.4.2 and 6.12.1. The backend's tests
 pass too (658 with the transport feature, the 128 router scenarios, clippy
 clean), and every UI file is in the resource list and lints clean.
 
+Round 223 fuzzed a finished game's result card the same way: on each of the
+six canvases, three runs of 40 random changes (the opponent's rematch offer
+coming, going or unsupported; the game's state with and without rematch
+terms; opponent chat lines of every length; a refused rematch; the final
+position lost; a chat preset refused), a frame drawn between them. After
+each change it looked under fifteen points of every control the frame
+before showed, a 5×3 grid, and counted a Rematch, Accept rematch, New
+opponent or end preset now standing there unguarded (scratch probe, guard
+cut to 300 ms). Aiming at centres alone found nothing to check: a third
+button coming into a row moves its neighbours, but never off their own
+centres. On the grid, 1,162 checks found every rematch case guarded and one
+case that was not, on four canvases: a refused preset turns the band's
+"Say" into the wider "Not sent", the preset grid hung off its right edge
+moves right, and a finger on its way to Well played sends Good game.
+"Paused" does the same. The label now keeps the room of its widest word,
+so the presets never move. Measuring that room showed a second fault: on
+the three landscape canvases, and beside "Not sent" on portrait 954, a
+sent preset's words and its 48 px check do not fit one line, and the band
+showed "Well pl…" with the check. Compact presets may now take two lines,
+in thinner padding inside the same 96 px button; one line stays where it
+was. `tst_live_chat.qml` gained a test that the presets stay put through
+"Paused", "Say" and "Not sent" and one that sent presets stay whole beside
+"Not sent"; both fail on the code before. With the fix the fuzz finds
+nothing in 1,129 checks, and the live chat (73), live layout (149) and
+touch-bounds (290) tests pass on Qt 6.4.2, the live chat ones on 6.12.1
+too.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -3993,7 +4020,11 @@ Minimum emulator smoke test:
   plies have been played since the game's start, lila's `steps.length < 6`
   (the strip slot holds the recent moves); end presets take the blank status
   band beside the result card, above the result dock and behind the same
-  `TapGuard`, so the card keeps its rows. The opponent's line that band
+  `TapGuard`, so the card keeps its rows. Their label ("Say", "Paused",
+  "Not sent") keeps the room of its widest word, so the presets beside it
+  stay where they are as it changes, and a sent preset whose cell is too
+  narrow for its words and its check on one line takes two inside the same
+  96 px button (Round 223). The opponent's line that band
   held moves onto the card under the result while the card shows
   (`gameOverChatLine`: one plain elided line, within the dock's room, kept
   blank on the card from the start wherever the opponent can write and the

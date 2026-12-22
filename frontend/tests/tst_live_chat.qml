@@ -911,4 +911,69 @@ TestCase {
         board.finalPositionUnavailable = false
         compare(line.text, "Rival: gg")
     }
+
+    // "Paused" or "Not sent" in place of "Say" was wider and moved the
+    // presets beside it: Good game came under a finger on its way to Well
+    // played (round 223). The label keeps its widest word's room.
+    function test_theEndPresetsStayPutWhenTheirLabelChanges() {
+        open()
+        endpoint.finishGame("chat", "white", "Checkmate")
+        var row = findChild(board, "resultChatPresets")
+        var guard = findChild(row, "resultChatTapGuard")
+        tryVerify(function() { return guard.armed }, 3000)
+        var label = findChild(board, "resultChatLabel")
+        var names = ["Good game", "Well played", "Thank you"]
+        var places = names.map(function(text) { return rectIn(preset(text, "resultChatPresets"), row) })
+        function stayPut(state) {
+            for (var i = 0; i < names.length; i++) {
+                var now = rectIn(preset(names[i], "resultChatPresets"), row)
+                compare(now.x, places[i].x, names[i] + " moved as the label read " + state)
+                compare(now.w, places[i].w, names[i] + " changed width as the label read " + state)
+            }
+            verify(label.x + label.width <= places[0].x)
+        }
+        compare(label.text, "Say")
+        endpoint.reply({type: "ChatFailed", game_id: "other", text: "Hello",
+                        message: "Lichess is limiting chat. Wait before trying again.", retry_after_ms: 2000})
+        compare(label.text, "Paused")
+        stayPut("Paused")
+        var cooldown = findChild(app, "chatCooldown")
+        cooldown.retryAt = Date.now() + 50
+        tryCompare(cooldown, "running", false)
+        compare(label.text, "Say")
+        stayPut("Say")
+        var goodGame = preset("Good game", "resultChatPresets")
+        mouseClick(goodGame, goodGame.width / 2, goodGame.height / 2)
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Good game",
+                        message: "Lichess is limiting requests. Wait before trying again."})
+        compare(label.text, "Not sent")
+        stayPut("Not sent")
+    }
+
+    // A sent preset takes a check beside its words. Where its cell is too
+    // narrow for both on one line (the band beside the board on landscape,
+    // or here beside "Not sent") its words take two lines, inside the same
+    // button, rather than lose their end (round 223).
+    function test_sentEndPresetsKeepTheirWordsWhole() {
+        open()
+        endpoint.finishGame("chat", "white", "Checkmate")
+        var row = findChild(board, "resultChatPresets")
+        var guard = findChild(row, "resultChatTapGuard")
+        tryVerify(function() { return guard.armed }, 3000)
+        var goodGame = preset("Good game", "resultChatPresets")
+        mouseClick(goodGame, goodGame.width / 2, goodGame.height / 2)
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Well played"})
+        endpoint.reply({type: "ChatSent", game_id: "chat", text: "Thank you"})
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Good game",
+                        message: "Lichess is limiting requests. Wait before trying again."})
+        compare(findChild(board, "resultChatLabel").text, "Not sent")
+        verify(waitForRendering(board))
+        for (var text of ["Good game", "Well played", "Thank you"]) {
+            var button = preset(text, "resultChatPresets")
+            compare(button.icon.name, text === "Good game" ? "" : "check", text)
+            verify(!button.contentItem.truncated, text + " lost its end")
+            verify(button.contentItem.contentHeight <= button.contentItem.height + 0.5, text + " overflows its button")
+            compare(button.height, theme.touchTarget, text)
+        }
+    }
 }

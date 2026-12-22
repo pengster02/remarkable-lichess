@@ -3884,17 +3884,27 @@ Rectangle {
         }
         // Names the buttons as chat, not as more result actions. A failed
         // preset says so here; the band has no room for the reason, which
-        // Actions' chat caption gives.
+        // Actions' chat caption gives. It is as wide as its widest word, so
+        // the presets beside it stay where they are when a failure or a
+        // wait renames it: "Not sent" pushed Good game under a finger on its
+        // way to Well played (round 223).
         Text {
             id: resultChatLabel
             objectName: "resultChatLabel"
             anchors.left: parent.left
             anchors.leftMargin: theme.spacingSmall
             anchors.verticalCenter: parent.verticalCenter
-            text: gameChat.failure.length > 0 ? "Not sent" : gameChat.paused ? "Paused" : "Say"
+            width: Math.ceil(Math.max(resultChatSay.advanceWidth, resultChatPaused.advanceWidth,
+                                      resultChatNotSent.advanceWidth))
+            text: gameChat.failure.length > 0 ? resultChatNotSent.text
+                : gameChat.paused ? resultChatPaused.text : resultChatSay.text
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: gameChat.failure.length > 0 ? theme.errorText : theme.textMuted
+
+            TextMetrics { id: resultChatSay; font: resultChatLabel.font; text: "Say" }
+            TextMetrics { id: resultChatPaused; font: resultChatLabel.font; text: "Paused" }
+            TextMetrics { id: resultChatNotSent; font: resultChatLabel.font; text: "Not sent" }
         }
         ChatPresetGrid {
             anchors.left: resultChatLabel.right

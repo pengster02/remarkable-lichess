@@ -24,10 +24,17 @@ Grid {
             objectName: "chatPreset:" + modelData
             width: presetGrid.cellWidth
             // Compact cells share the board's band: its tool buttons' type
-            // size, and room for the check beside the longest preset.
+            // size, and a second line when the check a sent preset takes
+            // leaves the label too little room on one (the result's band
+            // beside the board on landscape cut "Well played" short). A
+            // compact button keeps its height, so the thinner padding above
+            // and below only makes room for that line; one stays centred.
             font.pixelSize: compact ? theme.fontSmall : theme.fontButton
             leftPadding: compact ? theme.spacingXs : theme.buttonPaddingH
             rightPadding: leftPadding
+            topPadding: compact ? theme.spacingXs / 2 : theme.buttonPaddingV
+            bottomPadding: topPadding
+            maximumLabelLines: compact ? 2 : 1
             text: modelData
             icon.name: sendState === "sent" ? "check" : ""
             enabled: presetGrid.chat !== null && presetGrid.chat.canSend(modelData)
