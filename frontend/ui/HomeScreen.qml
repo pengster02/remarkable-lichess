@@ -1,4 +1,4 @@
-import QtQuick 2.5
+import QtQuick 2.9
 import "SeekMemory.js" as SeekMemory
 import "SteadyClock.js" as SteadyClock
 
@@ -519,6 +519,52 @@ Rectangle {
         return "Offline — Lichess unreachable"
     }
 
+    // Where each card sat in the list after the last layout, keyed by its
+    // section and card ID, as [top, height] (see noteCardMoves).
+    property var cardPlaces: ({})
+
+    // After each layout, a card that moved or changed height (its Accept and
+    // Decline sit at its foot) is guarded for a moment, and so is every card
+    // new to the list in a layout that moved one: it now stands where
+    // another card was. An invitation arriving above, one its challenger
+    // cancelled, or a reordered game list would otherwise hand a finger's
+    // tap aimed at one card to the next: Accept on a challenge from someone
+    // else, or the wrong game opened. A first fill, a page turn, or a card
+    // added below the others moves nothing, so taps stay as quick as before.
+    // (HomeChallengeRow's moveGuarded says which presses it voids.)
+    function noteCardMoves() {
+        var places = {}
+        var moved = false
+        var fresh = []
+        var sections = [challengesSection, sentChallengesSection, gamesSection]
+        for (var s = 0; s < sections.length; ++s) {
+            var section = sections[s]
+            for (var i = 0; i < section.children.length; ++i) {
+                var card = section.children[i]
+                if (card.cardId === undefined || card.armMoveGuard === undefined || !card.visible) continue
+                // Each section opens with its heading, so a card at its top
+                // is one the section has yet to place (newer Qt can report
+                // a layout before it places a card just made): it counts
+                // once placed.
+                if (card.y < 0.5) continue
+                var key = section.objectName + "/" + card.cardId
+                var place = [section.y + card.y, card.height]
+                places[key] = place
+                var was = homeScreen.cardPlaces[key]
+                if (was === undefined) fresh.push(card)
+                else if (Math.abs(was[0] - place[0]) > 0.5 || Math.abs(was[1] - place[1]) > 0.5) {
+                    card.armMoveGuard()
+                    moved = true
+                }
+            }
+        }
+        if (moved) for (var f = 0; f < fresh.length; ++f) fresh[f].armMoveGuard()
+        homeScreen.cardPlaces = places
+    }
+    // Run once the layout under way has settled: a section's own layout can
+    // move the list's, and the list's comes in the same pass.
+    function scheduleCardMoveCheck() { Qt.callLater(homeScreen.noteCardMoves) }
+
     function pageRows() {
         var rows = []
         for (var index = 0; index < contentColumn.children.length; ++index) {
@@ -646,6 +692,8 @@ Rectangle {
             id: contentColumn
             width: parent.width
             spacing: theme.spacingMedium
+            // Each layout of the list or of a section in it (see noteCardMoves).
+            onPositioningComplete: homeScreen.scheduleCardMoveCheck()
 
             SectionCard {
                 objectName: "challengeListStatusCard"
@@ -738,6 +786,7 @@ Rectangle {
             // immediately. A banner or a separate screen would add another step.
             Column {
                 id: challengesSection
+                onPositioningComplete: homeScreen.scheduleCardMoveCheck()
                 objectName: "homeChallengesSection"
                 readonly property bool pagedSection: true
                 width: parent.width
@@ -820,6 +869,7 @@ Rectangle {
             // New game's Stop waiting leaves one open.
             Column {
                 id: sentChallengesSection
+                onPositioningComplete: homeScreen.scheduleCardMoveCheck()
                 objectName: "homeSentChallengesSection"
                 readonly property bool pagedSection: true
                 width: parent.width
@@ -878,6 +928,7 @@ Rectangle {
 
             Column {
                 id: gamesSection
+                onPositioningComplete: homeScreen.scheduleCardMoveCheck()
                 objectName: "homeGamesSection"
                 readonly property bool pagedSection: true
                 width: parent.width

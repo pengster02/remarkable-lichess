@@ -1,0 +1,206 @@
+import QtQuick 2.5
+import QtTest 1.2
+import "../ui"
+import "../ui/SteadyClock.js" as SteadyClock
+
+// A card on Home that the list moved under a finger takes no tap for a
+// moment. The e-ink panel shows a move only after its refresh, so a finger
+// already on its way to one card's Accept or Decline, or to a game, would
+// otherwise land on whatever now stands there: an invitation that arrived
+// above, the next one after its challenger cancelled, another game after a
+// reorder. Taps here are touch taps, as a finger's on the tablet are; a
+// mouse's are not held back (the tablet has none).
+TestCase {
+    id: testCase
+    name: "HomeMovedCards"
+    when: windowShown
+    visible: true
+    width: 1404
+    height: 1872
+    property var responses: []
+    property var opened: []
+    property int requestSequence: 0
+
+    HomeScreen {
+        id: home
+        width: 1404
+        height: 1872
+        backendSender: function() {}
+        nextRequestId: function() { return ++testCase.requestSequence }
+        navigateTo: function() {}
+        openGame: function(gameId) { testCase.opened.push(gameId) }
+        respondToChallenge: function(action, challengeId) { testCase.responses.push(action + " " + challengeId) }
+    }
+
+    function invitation(id, name) {
+        return {id: id, challenger: name, time_control: "clock", limit_seconds: 300,
+                increment_seconds: 3, board_supported: true}
+    }
+    function sent(id, name) {
+        return {id: id, opponent: name, time_control: "clock", limit_seconds: 300,
+                increment_seconds: 3, board_supported: true}
+    }
+    function game(id, name) { return {game_id: id, opponent_name: name, is_my_turn: true} }
+    function challenges(incoming, outgoing) {
+        home.handleMessage({type: "PendingChallenges", challenges: incoming, outgoing: outgoing || []})
+    }
+    function card(sectionName, id) {
+        var section = findChild(home, sectionName)
+        for (var i = 0; i < section.children.length; ++i)
+            if (section.children[i].cardId === id) return section.children[i]
+        return null
+    }
+    function invitationCard(id) { return card("homeChallengesSection", id) }
+    function gameCard(id) { return card("homeGamesSection", id) }
+    function centre(item) { return item.mapToItem(home, item.width / 2, item.height / 2) }
+    function fingerTap(at) {
+        var touch = touchEvent(home)
+        touch.press(0, home, at.x, at.y).commit()
+        touch.release(0, home, at.x, at.y).commit()
+        wait(20)
+    }
+    // The layout after a list change runs in the next frame, and Home's
+    // look at what it moved runs right after, before any later press.
+    function settle() {
+        verify(waitForRendering(home))
+        wait(20)
+    }
+    function guardEnds(item) { tryVerify(function() { return !item.moveGuarded }, 3000, "the guard ends") }
+
+    function init() {
+        SteadyClock.reset()
+        responses = []
+        opened = []
+        home.loadedOnce = true
+        home.online = true
+        home.connectivityKnown = true
+        home.loadError = ""
+        home.challengesError = ""
+        home.challengeRetryPending = false
+        home.pendingInvitation = null
+        home.ongoingGames = []
+        challenges([], [])
+        settle()
+    }
+
+    // The challenger cancels the top invitation as the finger comes down
+    // on its Decline: the next one, moved up into its place, is not
+    // declined. Once the moment has passed, a tap there answers it.
+    function test_aCancelledInvitationLeavesTheNextOneUnanswered() {
+        challenges([invitation("ann00001", "Ann"), invitation("bob00002", "Bob")])
+        settle()
+        var aimed = centre(findChild(invitationCard("ann00001"), "homeDeclineChallenge"))
+        challenges([invitation("bob00002", "Bob")])
+        settle()
+        verify(invitationCard("bob00002").moveGuarded)
+        fingerTap(aimed)
+        compare(responses, [])
+        guardEnds(invitationCard("bob00002"))
+        fingerTap(aimed)
+        compare(responses, ["decline bob00002"])
+    }
+
+    // An invitation arriving above takes the place of the one the finger
+    // was aimed at: neither the new one nor the moved one is accepted.
+    function test_anInvitationArrivingAboveTakesNoTap() {
+        challenges([invitation("ann00001", "Ann")])
+        settle()
+        var aimed = centre(findChild(invitationCard("ann00001"), "homeAcceptChallenge"))
+        challenges([invitation("cat00003", "Cat"), invitation("ann00001", "Ann")])
+        settle()
+        verify(invitationCard("cat00003").moveGuarded)
+        verify(invitationCard("ann00001").moveGuarded)
+        fingerTap(aimed)
+        fingerTap(centre(findChild(invitationCard("ann00001"), "homeAcceptChallenge")))
+        compare(responses, [])
+        guardEnds(invitationCard("cat00003"))
+        fingerTap(aimed)
+        compare(responses, ["accept cat00003"])
+    }
+
+    // A reordered game list opens nothing under the finger for a moment.
+    function test_aReorderedGameListOpensNothingUnderTheFinger() {
+        home.ongoingGames = [game("first001", "First Owl"), game("second02", "Second Owl")]
+        settle()
+        var aimed = centre(findChild(gameCard("first001"), "homeResumeButton"))
+        home.ongoingGames = [game("second02", "Second Owl"), game("first001", "First Owl")]
+        settle()
+        verify(gameCard("second02").moveGuarded)
+        fingerTap(aimed)
+        compare(opened, [])
+        guardEnds(gameCard("second02"))
+        fingerTap(aimed)
+        compare(opened, ["second02"])
+    }
+
+    // An invitation arriving above the sent challenges moves Withdraw.
+    function test_aSentChallengeMovedUnderTheFingerIsNotWithdrawn() {
+        challenges([], [sent("out00001", "Dee")])
+        settle()
+        var sentCard = card("homeSentChallengesSection", "out00001")
+        var aimed = centre(findChild(sentCard, "homeWithdrawChallenge"))
+        challenges([invitation("cat00003", "Cat")], [sent("out00001", "Dee")])
+        settle()
+        verify(sentCard.moveGuarded)
+        fingerTap(aimed)
+        compare(responses, [])
+    }
+
+    // A notice appearing above the list moves every card under it.
+    function test_aNoticeAboveTheListMovesTheCards() {
+        home.ongoingGames = [game("first001", "First Owl")]
+        settle()
+        var aimed = centre(findChild(gameCard("first001"), "homeResumeButton"))
+        home.challengeRetryPending = true
+        settle()
+        verify(findChild(home, "challengeListStatusCard").visible)
+        verify(gameCard("first001").moveGuarded)
+        fingerTap(aimed)
+        compare(opened, [])
+    }
+
+    // What did not move answers at once: a first fill, a card added below
+    // the others, and every card after page turns.
+    function test_aCardThatDidNotMoveAnswersAtOnce() {
+        challenges([invitation("ann00001", "Ann")])
+        settle()
+        verify(!invitationCard("ann00001").moveGuarded)
+        challenges([invitation("ann00001", "Ann"), invitation("dee00004", "Dee")])
+        settle()
+        verify(!invitationCard("ann00001").moveGuarded)
+        verify(!invitationCard("dee00004").moveGuarded)
+        fingerTap(centre(findChild(invitationCard("dee00004"), "homeAcceptChallenge")))
+        compare(responses, ["accept dee00004"])
+
+        challenges([])
+        var games = []
+        for (var i = 0; i < 30; ++i) games.push(game("page" + (1000 + i), "Owl " + i))
+        home.ongoingGames = games
+        settle()
+        var section = findChild(home, "homeGamesSection")
+        for (var c = 0; c < section.children.length; ++c)
+            if (section.children[c].moveGuarded === true) guardEnds(section.children[c])
+        var pager = findChild(home, "homePager")
+        verify(pager.pageCount > 2)
+        pager.pageDown()
+        settle()
+        pager.pageDown()
+        settle()
+        for (var r = 0; r < section.children.length; ++r)
+            verify(section.children[r].moveGuarded !== true, "card " + r + " guarded after page turns")
+        home.ongoingGames = []
+    }
+
+    // A mouse click is not held back: the tablet has no mouse, and a
+    // desktop's screen shows the move at once.
+    function test_aMouseClickIsNotHeldBack() {
+        challenges([invitation("ann00001", "Ann"), invitation("bob00002", "Bob")])
+        settle()
+        var aimed = centre(findChild(invitationCard("ann00001"), "homeDeclineChallenge"))
+        challenges([invitation("bob00002", "Bob")])
+        settle()
+        verify(invitationCard("bob00002").moveGuarded)
+        mouseClick(home, aimed.x, aimed.y)
+        compare(responses, ["decline bob00002"])
+    }
+}

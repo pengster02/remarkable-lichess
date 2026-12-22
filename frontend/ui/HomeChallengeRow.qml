@@ -48,6 +48,21 @@ Rectangle {
 
     Theme { id: theme; darkMode: challengeRow.darkMode }
 
+    // For a moment after the card moves in Home's list, or takes a place
+    // another card had, a finger's or the pen's press on its actions is
+    // void: a tap aimed at what was there (an invitation its challenger has
+    // just cancelled, or one above that has just arrived) cannot answer
+    // this one. The e-ink panel shows the move only after its refresh, so
+    // a finger already on its way cannot see it. HomeScreen.noteCardMoves
+    // arms it; CardAction applies it. BoardScreen's TapGuard does the same
+    // for a decision that arrives under the finger.
+    readonly property bool moveGuarded: moveGuardTimer.running
+    function armMoveGuard() { moveGuardTimer.restart() }
+    Timer {
+        id: moveGuardTimer
+        interval: theme.liveDecisionArmDelay
+    }
+
     width: parent ? parent.width : implicitWidth
     height: (sent ? verticalPadding + Math.max(contentHeight, withdrawButton.height)
                   : actions.y + actions.height) + verticalPadding
@@ -191,6 +206,7 @@ Rectangle {
         anchors.rightMargin: challengeRow.horizontalPadding
         y: challengeRow.verticalPadding + Math.max(0, (challengeRow.contentHeight - height) / 2)
         cardIndex: challengeRow.index
+        moveGuarded: challengeRow.moveGuarded
         compact: true
         width: Math.max(naturalWidth, Math.ceil(withdrawingLabel.advanceWidth) + leftPadding + rightPadding,
                         theme.touchTarget * 2)
@@ -214,6 +230,7 @@ Rectangle {
         CardAction {
             objectName: "homeAcceptChallenge"
             cardIndex: challengeRow.index
+            moveGuarded: challengeRow.moveGuarded
             width: (actions.width - actions.spacing) / 2
             compact: true
             text: challengeRow.accepting ? "Accepting…" : "Accept"
@@ -224,6 +241,7 @@ Rectangle {
         CardAction {
             objectName: "homeDeclineChallenge"
             cardIndex: challengeRow.index
+            moveGuarded: challengeRow.moveGuarded
             width: (actions.width - actions.spacing) / 2
             compact: true
             text: challengeRow.declining ? "Declining…" : "Decline"

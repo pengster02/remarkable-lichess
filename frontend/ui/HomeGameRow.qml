@@ -207,6 +207,17 @@ Rectangle {
             : gameRow.attention ? theme.text : theme.textMuted
     }
 
+    // For a moment after the row moves in Home's list, or takes a place
+    // another card had, a finger's or the pen's press on it opens nothing:
+    // a tap aimed at the game that was there cannot open this one (see
+    // HomeChallengeRow's moveGuarded and HomeScreen.noteCardMoves).
+    readonly property bool moveGuarded: moveGuardTimer.running
+    function armMoveGuard() { moveGuardTimer.restart() }
+    Timer {
+        id: moveGuardTimer
+        interval: theme.liveDecisionArmDelay
+    }
+
     // The whole row opens the game. A separate Resume button repeated a
     // second tall target per game and doubled the list's height.
     // Fires only for the game it was pressed on: a list change that moves this
@@ -219,8 +230,11 @@ Rectangle {
         enabled: gameRow.canResume
         property bool pressMoved: false
         property var pressPoint: null
+        // A finger's or the pen's press on a row that has just moved opens
+        // nothing (see moveGuarded and CardAction).
+        FingerPressWatch { id: pressWatch }
         onPressed: {
-            pressMoved = false
+            pressMoved = gameRow.moveGuarded && pressWatch.byFingerOrPen
             pressPoint = mapToItem(null, pressX, pressY)
         }
         onCanceled: pressPoint = null

@@ -6,13 +6,20 @@ import QtQuick 2.5
 AppButton {
     // The card's position in its list; a change mid-press voids the press.
     property int cardIndex: -1
+    // The card moved under where a finger may have been aiming (see
+    // HomeChallengeRow.moveGuarded): a finger's or the pen's press now is
+    // void too. A mouse's is not: the tablet has none, and a desktop's
+    // screen shows the move at once.
+    property bool moveGuarded: false
     property bool pressMoved: false
     property var pressPoint: null
     signal activated()
 
+    FingerPressWatch { id: pressWatch }
+
     onCardIndexChanged: if (pressed) pressMoved = true
     onPressed: {
-        pressMoved = false
+        pressMoved = moveGuarded && pressWatch.byFingerOrPen
         pressPoint = mapToItem(null, pressX, pressY)
     }
     onCanceled: pressPoint = null
