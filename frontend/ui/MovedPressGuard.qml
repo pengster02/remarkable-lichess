@@ -67,109 +67,128 @@ Item {
         return false
     }
 
-    // One watch and one swallower per finger or pen down at once: a palm
-    // or thumb resting on the screen held the single watch, and a second
-    // finger's press went by unjudged (round 218). A PointHandler keeps the
-    // first point it took, and two free ones in sibling items both take the
-    // same new point, so only the lowest free slot's watch is on besides
-    // those holding a point (round 220).
-    // A slot holds from its watch's passive grab to the end of that grab,
-    // not by the watch's `active`: an event from another device (a mouse's
-    // here, perhaps the pen's while a palm rests) turns a PointHandler
-    // inactive with its finger still down, and that finger then went
-    // uncounted (round 220).
+    // One watch per finger or pen down at once, and a swallower for each
+    // press judged: a palm or thumb resting on the screen held a single
+    // watch, and a second finger's press went by unjudged (round 218).
+    // The watches share one item and declare nothing of their own, so Qt
+    // gives each new point to one of them, two landing in one touch event
+    // included: a PointHandler passes over a press that a sibling of its own
+    // type has taken. Watches in items of their own all took the same point,
+    // and of two landing at once the second went by unjudged; so did they
+    // in one item while each declared a property, which makes a type of its
+    // own (round 220).
+    // A point is held from its watch's passive grab to the end of that
+    // grab, not by the watch's `active`: an event from another device (a
+    // mouse's here, perhaps the pen's while a palm rests) turns a
+    // PointHandler inactive with its finger still down. Such a point,
+    // numbered like a held one (Qt numbers each device's points from 0), is
+    // taken by the watch holding that number or by a free one, never both,
+    // and judged where it lands.
     property int heldPoints: 0
-    property int firstFree: 0
-    function countHeld() {
-        var held = 0
-        var free = -1
-        for (var i = 0; i < slots.count; ++i) {
-            var s = slots.itemAt(i)
-            if (s && s.grabs > 0) ++held
-            else if (free < 0) free = i
+    property var watchGrabs: [0, 0, 0]
+    function watchGrab(i, transition, point) {
+        if (transition === PointerDevice.GrabPassive) {
+            ++guard.watchGrabs[i]
+            ++guard.heldPoints
+            guard.pressStarting()
+            var at = guard.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
+            var voids = guard.guarded && !!point.device &&
+                point.device.type !== PointerDevice.Mouse && guard.guards(at.x, at.y)
+            guard.voiding = voids
+            if (voids) {
+                ++guard.voidedCount
+                guard.swallowAt(at)
+            }
+            if (guard.tracksOwnTaps) {
+                guard.pressHeld = true
+                guard.ownTapPending = false
+            }
+        } else if (transition === PointerDevice.UngrabPassive ||
+                   transition === PointerDevice.CancelGrabPassive ||
+                   transition === PointerDevice.OverrideGrabPassive) {
+            if (guard.watchGrabs[i] <= 0) return
+            --guard.watchGrabs[i]
+            --guard.heldPoints
+            // The grab ends once the release has been delivered, the
+            // control's click included: a press landing in the same touch
+            // event, judged before it, no longer clears the mark of the
+            // reader's own tap (round 220).
+            if (!guard.pressHeld) return
+            guard.pressHeld = guard.heldPoints > 0
+            guard.ownTapPending = true
+            ownTapTimer.restart()
+            if (guard.Window.window) guard.Window.window.update()
         }
-        guard.heldPoints = held
-        guard.firstFree = free < 0 ? slots.count : free
+    }
+
+    // A swallower takes the first press it finds in its bounds, so one is
+    // armed for each press judged and shrunk around that press, as its
+    // watch decides (it fills the guard until then, so the press reaches
+    // it): it takes that press alone, and keeps it wherever the finger
+    // goes. A finger landing beside it at once, or later, is not its own:
+    // one filling the guard took the next press anywhere, unjudged, once Qt
+    // had made it let go of a press as a second finger landed (round 220).
+    function swallowAt(at) {
+        for (var i = 0; i < swallowers.count; ++i) {
+            var s = swallowers.itemAt(i)
+            if (s && !s.armed) {
+                s.box = Qt.rect(at.x - 1, at.y - 1, 2, 2)
+                s.armed = true
+                disarmTimer.restart()
+                return
+            }
+        }
+    }
+    // One armed for a press it did not take lets go once the touch event
+    // has been delivered; a timer, not Qt.callLater, which on Qt 6.12
+    // still runs once a dialog the tap closed is let go.
+    Timer {
+        id: disarmTimer
+        interval: 0
+        onTriggered: {
+            for (var i = 0; i < swallowers.count; ++i) {
+                var s = swallowers.itemAt(i)
+                if (s && s.armed && !s.holding) s.armed = false
+            }
+        }
     }
     Repeater {
-        id: slots
+        id: swallowers
         model: 3
         delegate: Item {
-            id: slot
-            anchors.fill: parent
-            property bool voiding: false
-            property int grabs: 0
-
+            id: swallower
+            property bool armed: false
+            property rect box
+            readonly property bool holding: swallow.pressed
+            x: armed ? box.x : 0
+            y: armed ? box.y : 0
+            width: armed ? box.width : guard.width
+            height: armed ? box.height : guard.height
             TapHandler {
+                id: swallow
                 objectName: "movedPressGuardVoid"
-                enabled: slot.voiding
-                gesturePolicy: TapHandler.WithinBounds
+                enabled: swallower.armed
+                gesturePolicy: TapHandler.ReleaseWithinBounds
                 grabPermissions: PointerHandler.TakeOverForbidden
-                // A second finger landing inside it makes Qt's TapHandler
-                // let go of the press it swallowed; left on, it took the
-                // next press anywhere, unjudged (round 220).
-                onPressedChanged: if (!pressed) slot.endPoint()
+                onPressedChanged: if (!pressed) disarmTimer.restart()
             }
+        }
+    }
 
-            Item {
-                anchors.fill: parent
-
-                PointHandler {
-                    id: watch
-                    objectName: "movedPressGuardWatch"
-                    enabled: slot.grabs > 0 || index === guard.firstFree
-                    onGrabChanged: (transition, point) => {
-                        if (transition === PointerDevice.GrabPassive) {
-                            var holding = slot.grabs > 0
-                            ++slot.grabs
-                            guard.countHeld()
-                            guard.pressStarting()
-                            var at = guard.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
-                            var voids = guard.guarded && !!point.device &&
-                                point.device.type !== PointerDevice.Mouse && guard.guards(at.x, at.y)
-                            // A point of another device read as this one's
-                            // (Qt numbers each device's points from 0) keeps
-                            // a swallowed press swallowed.
-                            slot.voiding = (holding && slot.voiding) || voids
-                            guard.voiding = slot.voiding
-                            if (voids) ++guard.voidedCount
-                            if (guard.tracksOwnTaps) {
-                                guard.pressHeld = true
-                                guard.ownTapPending = false
-                            }
-                        } else if (transition === PointerDevice.UngrabPassive ||
-                                   transition === PointerDevice.CancelGrabPassive ||
-                                   transition === PointerDevice.OverrideGrabPassive) {
-                            if (slot.grabs <= 0) return
-                            --slot.grabs
-                            guard.countHeld()
-                            if (slot.grabs === 0) slot.endPoint()
-                            // The grab ends once the release has been
-                            // delivered, the control's click included: a
-                            // press landing in the same touch event, judged
-                            // before it, no longer clears the mark of the
-                            // reader's own tap (round 220).
-                            if (!guard.pressHeld) return
-                            guard.pressHeld = guard.heldPoints > 0
-                            guard.ownTapPending = true
-                            ownTapTimer.restart()
-                            if (guard.Window.window) guard.Window.window.update()
-                        }
-                    }
-                }
-            }
-
-            // Its swallower lets go once this point's release has been
-            // delivered: a slot above the first waits with its watch off,
-            // and a swallower left on would take the next press unjudged.
-            // A timer of the slot's own, not Qt.callLater, which on Qt 6.12
-            // still runs once a dialog the tap closed is let go.
-            Timer {
-                id: endPointTimer
-                interval: 0
-                onTriggered: slot.voiding = false
-            }
-            function endPoint() { endPointTimer.restart() }
+    // Above the swallowers, so each press is judged before one takes it.
+    Item {
+        anchors.fill: parent
+        PointHandler {
+            objectName: "movedPressGuardWatch"
+            onGrabChanged: (transition, point) => guard.watchGrab(0, transition, point)
+        }
+        PointHandler {
+            objectName: "movedPressGuardWatch"
+            onGrabChanged: (transition, point) => guard.watchGrab(1, transition, point)
+        }
+        PointHandler {
+            objectName: "movedPressGuardWatch"
+            onGrabChanged: (transition, point) => guard.watchGrab(2, transition, point)
         }
     }
 }

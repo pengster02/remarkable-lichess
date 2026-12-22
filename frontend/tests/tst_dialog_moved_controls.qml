@@ -373,4 +373,99 @@ TestCase {
         verify(!dialog.moveGuarded, "the reader's own tap on B is not judged foreign")
         compare(guard.heldPoints, 0)
     }
+
+    // Two fingers landing in one touch event, the one on B listed first:
+    // only the first point of an event was judged, so the finger aimed at
+    // Right as Accept came into its row went by unjudged and took Right
+    // (round 220). Each is judged, and B's tap goes through.
+    function test_twoFingersLandingAtOnceAreEachJudged() {
+        var right = centre(item("right"))
+        var onB = centre(item("rowB"))
+        showMid = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        var touch = touchEvent(host)
+        touch.press(0, host, onB.x, onB.y).press(1, host, right.x, right.y).commit()
+        wait(30)
+        touch.release(0, host, onB.x, onB.y).release(1, host, right.x, right.y).commit()
+        wait(50)
+        compare(tappedRight, 0, "the finger aimed at Right, listed second, took Right")
+        compare(tappedMid, 0)
+        compare(tappedB, 1, "the finger on B, which nothing moved, tapped B")
+    }
+
+    // A palm on the title and a finger aimed at A landing in the same
+    // touch event as an answer brings New there: the finger, listed after
+    // the palm, took New, and the guard counted one point down (round 220).
+    function test_aPalmAndAFingerLandingAtOnceAreBothTaken() {
+        var guard = findChild(dialog, "dialogMovedPressGuard")
+        var title = findChild(dialog, "dialogTitle")
+        var palm = title.mapToItem(host, title.width - 10, title.height / 2)
+        var aimedAtA = centre(item("rowA"))
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        var touch = touchEvent(host)
+        touch.press(0, host, palm.x, palm.y).press(1, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        compare(guard.heldPoints, 2, "both points counted")
+        touch.stationary(0).release(1, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.release(0, host, palm.x, palm.y).commit()
+        wait(30)
+        compare(tappedNew, 0, "the finger aimed at A took New")
+        compare(guard.heldPoints, 0)
+    }
+
+    // A finger whose press was swallowed rests where A stood, and once the
+    // moment has passed another device presses B (a mouse here; on the
+    // tablet the pen while a palm rests). Numbered like the finger, its
+    // press was kept swallowed and B's first tap was lost (round 220).
+    function test_anotherDevicesPressBesideASwallowedFingerGoesThrough() {
+        var aimedAtA = centre(item("rowA"))
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        var touch = touchEvent(host)
+        touch.press(0, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        guardEnds()
+        wait(100)
+        var onB = centre(item("rowB"))
+        mouseClick(host, onB.x, onB.y)
+        wait(50)
+        compare(tappedB, 1, "the first click on B went through")
+        touch.release(0, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(50)
+        compare(tappedNew, 0, "the swallowed finger took nothing")
+        mouseClick(host, onB.x, onB.y)
+        compare(tappedB, 2)
+    }
+
+    // The swallower takes a press only around the finger now: the finger
+    // sliding onto B and letting go there takes nothing, and B answers the
+    // next tap.
+    function test_aSwallowedPressSlidOntoAControlTakesNothing() {
+        var aimedAtA = centre(item("rowA"))
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        var onB = centre(item("rowB"))
+        var touch = touchEvent(host)
+        touch.press(0, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(20)
+        for (var i = 1; i <= 8; ++i) {
+            var y = aimedAtA.y + (onB.y - aimedAtA.y) * i / 8
+            touch.move(0, host, onB.x, y).commit()
+            wait(20)
+        }
+        touch.release(0, host, onB.x, onB.y).commit()
+        wait(50)
+        compare(tappedNew, 0)
+        compare(tappedB, 0, "a swallowed press let go over B took B")
+        guardEnds()
+        wait(100)
+        fingerTap(centre(item("rowB")))
+        compare(tappedB, 1, "B answers the next tap")
+    }
 }

@@ -1487,6 +1487,41 @@ on both versions. The review also timed the every-frame look on a dialog of
 14 shown rows: 0.3–0.4 ms, up to 0.6–0.7 ms with 600 rows in the column, as
 the look steps over every row, shown or not (Round 219's "not with the
 game" holds only for the walk of controls, which is of shown rows alone).
+The full suites at e6067d4 passed 4,348 of 4,348 on Qt 6.4.2 and 6.12.1.
+A second review of e6067d4, with real tablet events (a C++ probe as in
+Round 143) besides QtTest's, and a probe of two fingers landing at once
+found two more faults, each failing on both versions. Of points landing in
+one touch event only the first was judged: with a finger on B listed first
+and one on the pair row Accept had just entered listed second, the second
+took Right; and a palm and a finger landing together took New. Only the
+lowest free watch was on, and a `PointHandler` takes one point. And a
+swallowed finger left resting made the pen's next press anywhere on the
+dialog be swallowed: Qt numbers each device's points from 0, the finger's
+watch took the pen's point 0 as its own, and its swallower, kept on for
+it, took the press. The three watches now share one item and declare
+nothing of their own, so Qt gives each new point to one of them, two in
+one event included (a `PointHandler` passes over a press a sibling of its
+own type has taken; Round 220's first fix found watches in one item all
+taking the same point only because each declared a property, which makes
+each a type of its own). Each press judged arms a swallower shrunk to a
+box around it, so it takes that press alone and keeps it as the finger
+slides (`ReleaseWithinBounds`); a second finger landing beside it is not
+its own, so Qt's `TapHandler` no longer lets go of the first. A press of
+another device numbered like a held point is judged where it lands, by
+the watch that takes it. Four new tests in `tst_dialog_moved_controls.qml`;
+three fail on e6067d4 on both versions, and the fourth (a swallowed press
+slid onto B takes nothing) passes on both. The pen probe on the new guard,
+both versions: after a palm's swallowed press, pen taps on B count 1, 2
+and 3 (e6067d4: 0, 1, 2), and a pen tap where New came is swallowed once
+(e6067d4 judged it twice). With the platform making its own mouse events
+from the pen (Round 143's mode, in which pen taps click nothing in any
+version) the pen's passive grab never ends, so a point stays counted; on
+the realistic path counts return to 0.
+The 24 suite files nearest the guards (the dialog, Settings and Home
+guards, double taps, touch bounds, swipes, live board prompts, chat and
+layout, Review, Rematch, message routing: 2,448 tests) pass on both versions
+with the new guard, as do the reviews' scratch probes (teardown with a
+press held, swipes, swallowed presses dragged off and back, hide and show).
 
 ## Run locally
 
@@ -4346,12 +4381,14 @@ Minimum emulator smoke test:
   drawn while it is shown (`MovedPressGuard.looksEveryFrame`). A press lays
   the column out before its look (`noteRowMoves(true)`), so an answer that
   has not yet had its frame is judged by where it will stand. The guard
-  keeps three watch-and-swallow pairs, so a second or third finger down
-  while a thumb rests is judged as the first. A slot holds from its watch's
-  passive grab to that grab's end (not by `active`, which another device's
-  event turns off), only the lowest free watch waits for a new point, a
-  swallower lets go when its press ends, and the reader's own tap is marked
-  once the click has run (Rounds 219–220); Qt makes mouse presses of the
+  keeps three watches in one item and three swallowers, so a second or
+  third finger down while a thumb rests, or landing in the same touch event,
+  is judged as the first. A point is held from its watch's passive grab to
+  that grab's end (not by `active`, which another device's event turns
+  off), each swallower is shrunk around the press it was armed for, and the
+  reader's own tap is marked once the click has run (Rounds 219–220); the
+  watches declare no property, or Qt no longer tells them apart as siblings
+  and all take the same point. Qt makes mouse presses of the
   first touch point only, so this matters for buttons and `TapHandler`s,
   which take touch themselves.
 - What the finger's own first tap puts under it is main.qml's
