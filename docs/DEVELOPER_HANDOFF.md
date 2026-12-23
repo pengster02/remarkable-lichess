@@ -1901,6 +1901,10 @@ With the change, 13 files (`tst_top_bar` 48, `tst_chess_display` 62,
 934) pass on Qt 6.4.2 and 6.12.1 with no binding loop; the overlays fuzz
 finds nothing cut, and the Game actions fuzz only Round 196's four
 landscape names.
+At 76b3eff the full suites pass 4,494 of 4,494 on Qt 6.4.2 and 6.12.1
+with no binding loop, and `tst_top_bar`, `tst_chess_display` and the
+title tests of `tst_live_layout` pass on Qt 6.5.3, 6.7.3, 6.8.3, 6.9.3 and
+6.11 too.
 
 ## Run locally
 
