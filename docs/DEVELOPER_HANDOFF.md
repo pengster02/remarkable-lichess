@@ -2219,7 +2219,9 @@ nits.
 
 Round 233c fixes the defect and the nits.
 - Form 3 searches the start in stretches between those points, each one
-  from its first move, and takes the earliest start that fits. Over
+  from its first move, and takes the earliest start that fits (since
+  round 234b, of the stretches' fitting starts, the one that shows the
+  most moves). Over
   3,000 random trees in rooms of 30, 42 and 60 characters, and two more
   seeds at 42, it gives the same title as trying every start in turn:
   0 differences in about 150,000 rows. The three repros now read as the
@@ -2397,6 +2399,22 @@ error the run injected. The variation tree's property fuzz ran six more
 seeds (7–12, 2,000 trees each). It found no rows alike, none unfaithful and
 no wrong marks; its other counts are where rooms of 10–69 characters are
 too narrow to keep lines apart, as in earlier rounds.
+
+Round 236 ran the touch monkey (Round 220's scratch copy) at 43e5aa2,
+with Round 235's harvest. On Qt 6.4.2 seeds 9865–9868 passed (about
+3,600 steps each). On Qt 6.12.1 seeds 9861 and 9863 passed, while 9862
+and 9864 stopped on a tap that was not delivered. In both, the target
+hid as the finger landed: the sign-in page bar's Next, 3 ms after "Sign
+in without a token" showed a page that needs no bar, and Home's "1
+challenge" shortcut, after a Home read with no challenge. Its stale place
+in the hidden top-bar row is what the culling probe named. The stock
+monkey has the same gap, which the owner patch
+`monkey-hidden-and-deleted-targets.patch` closes. With the copy logging a
+target that hid under the tap, 9862, 9864, 9869 and 9870 passed on
+6.12.1. Over the ten whole seeds the double-tap guard swallowed every
+quick re-tap that had to be swallowed (343 of 343 on 6.12.1, 191 of 191
+on 6.4.2) and no slow one (0 of 294, 0 of 182). There was no binding
+loop and no script error.
 
 ## Run locally
 
@@ -6802,7 +6820,8 @@ were checked here; neither is applied:
   both); with the patch applied at 7529109, 30 of 30 passed.
 - `monkey-hidden-and-deleted-targets.patch`, for the stock monkey: a
   target that hid as the tap landed (the board's Home button, when its
-  wait ends mid-tap) is logged rather than failed, and `label()` stops
+  wait ends mid-tap; round 236 met it twice more in the touch monkey) is
+  logged rather than failed, and `label()` stops
   throwing on a deleted or missing control. The current `label()` throws
   on both on every Qt tried (6.4.2, 6.7.3, 6.8.3, 6.9.3, 6.12.1): `String()`
   of a deleted control throws, and a missing one has no name to read.
