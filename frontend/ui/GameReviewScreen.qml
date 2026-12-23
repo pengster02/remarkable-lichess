@@ -1592,7 +1592,8 @@ Rectangle {
                     text: chessDisplay.judgmentText(gameReviewScreen.displayedArchiveAnalysis,
                                                     gameReviewScreen.currentIndex, gameReviewScreen.fens[0],
                                                     function(candidate) {
-                                                        return judgmentMetrics.advanceWidth(candidate) <= reviewMoveJudgment.width
+                                                        // 2 px for Text's own layout, as History's details keep.
+                                                        return judgmentMetrics.advanceWidth(candidate) + 2 <= reviewMoveJudgment.width
                                                     })
                     textFormat: Text.PlainText
                     font.family: theme.fontFamily
@@ -1622,7 +1623,10 @@ Rectangle {
                         // advanceWidth() is a call, so name the font to re-fit when it changes.
                         var metricsFont = judgmentMetrics.font
                         return chessDisplay.fitAtWordBoundary(name, function(candidate) {
-                            return judgmentMetrics.advanceWidth(candidate) <= reviewOpeningName.width
+                            // Text lays some names out wider than measured ("Alekhine
+                            // Defense: Buckley Attack" elided at its measure, round 231),
+                            // so 2 px for its layout, as History's details keep.
+                            return judgmentMetrics.advanceWidth(candidate) + 2 <= reviewOpeningName.width
                         })
                     }
                     textFormat: Text.PlainText

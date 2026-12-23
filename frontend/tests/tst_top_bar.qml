@@ -713,6 +713,38 @@ TestCase {
         }
     }
 
+    // Text lays some lines out wider than their font's measure: "Unlimited
+    // • Three-check" needs 1.23 px more, and with room for its measure
+    // rounded up it ended in "…" (round 231). Within 2 px of its measure a
+    // title takes two lines instead, or shows whole on one.
+    TextMetrics { id: edgeTitle }
+
+    function test_aTitleAtTheEdgeOfItsRoomShowsWhole() {
+        var titles = ["Unlimited • Three-check", "Rated Unlimited • Three-check", "Casual Unlimited • Three-check",
+                      "Rated Blitz • 3 min + 2 sec/move"]
+        for (var t = 0; t < titles.length; ++t) {
+            for (var bold = 0; bold < 2; ++bold) {
+                var bar = createBar({title: titles[t]})
+                var title = findChild(bar, "topBarTitle")
+                edgeTitle.font.family = title.font.family
+                edgeTitle.font.pixelSize = theme.fontCaption
+                edgeTitle.font.bold = bold === 1
+                edgeTitle.text = titles[t]
+                var spare = bar.width - bar.titleRoom
+                var steps = [0, 0.25, 0.5, 1, 1.5, 2, 3]
+                for (var s = 0; s < steps.length; ++s) {
+                    bar.width = Math.ceil(edgeTitle.advanceWidth) + steps[s] + spare
+                    verify(waitForRendering(bar))
+                    verify(!title.truncated, "'" + titles[t] + "' is cut short in " + bar.titleRoom + " px (" +
+                           (bold ? "bold" : "regular") + " measure " + edgeTitle.advanceWidth + ", " +
+                           title.lineCount + " line(s), " + (title.font.bold ? "bold" : "regular") + ")")
+                    verify(title.x + title.contentWidth <= bar.titleRoom + title.x + 0.5,
+                           "'" + titles[t] + "' runs past its room")
+                }
+            }
+        }
+    }
+
     // Beside a long chip ("Unsaved variations · Reopen") a short title had
     // 94 px of a 954 px bar, too little for "History" even at the caption
     // size. Back then shows only its chevron, still a full touch target that

@@ -12,8 +12,9 @@ Item {
     property string pieceSource: ""
     // A title that does not fit one line at fontHeading steps down to
     // fontTitle before it wraps (beside the piece plate only ~23 characters
-    // fit at 64 px). Assign a size to override.
-    property int titlePixelSize: titleMetrics.advanceWidth <= copyColumn.width
+    // fit at 64 px). Assign a size to override. Text can lay a line out a
+    // pixel or so wider than measured, so the test keeps 2 px.
+    property int titlePixelSize: titleMetrics.advanceWidth + 2 <= copyColumn.width
         ? theme.fontHeading : theme.fontTitle
     width: parent ? parent.width : implicitWidth
     height: headerColumn.height

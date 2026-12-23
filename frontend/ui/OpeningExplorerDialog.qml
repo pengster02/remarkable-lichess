@@ -186,7 +186,7 @@ AppDialog {
             width: parent.width - x
             elide: Text.ElideRight
             // Narrow dialogs name the bar instead of eliding its three sides.
-            text: resultsCaption.advanceWidth <= width ? resultsCaption.text : "Results"
+            text: resultsCaption.advanceWidth + 2 <= width ? resultsCaption.text : "Results"
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted

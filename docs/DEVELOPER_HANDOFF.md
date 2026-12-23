@@ -1906,6 +1906,35 @@ with no binding loop, and `tst_top_bar`, `tst_chess_display` and the
 title tests of `tst_live_layout` pass on Qt 6.5.3, 6.7.3, 6.8.3, 6.9.3 and
 6.11 too.
 
+Round 231: Text lays some lines out a little wider than their font's
+measure. Across 240 game descriptions at the caption size, a Text exactly
+its measure rounded up wide ended 3 in Qt's own "…" ("Unlimited •
+Three-check" needs 1.23 px more), and none with a pixel more; across
+Lichess's 3,177 opening names and their word cuts (7,108 strings, from
+lichess-org/chess-openings) at the small size, 272 ("Alekhine Defense:
+Buckley Attack") elided with exactly their measured width and none with a
+pixel more, on Qt 6.4.2 and 6.12.1 alike. History's details and
+`partLineWidths` already kept 2 px; the other fits that compared a measure
+with the room did not. The top bar's one-line test, its bold test and the
+test that drops Back's label now keep `layoutSlack` (2 px), as its
+two-line plan does; Review's opening line and judgment line, the opening
+explorer's "White · Draw · Black" caption (elided at its measure and half
+a pixel more), the page header's step down from the heading size and a
+selected tile's bold caption keep 2 px too. At the edge a title now takes
+two lines (or gives up its weight) where it ended in "…" by a pixel, and
+the opening line is cut between words where Qt cut it inside one.
+New tests, both additive: `tst_top_bar.qml`
+`test_aTitleAtTheEdgeOfItsRoomShowsWhole` (four descriptions, rooms from
+their regular and bold measures rounded up to 3 px more) and
+`tst_game_review_layout.qml`
+`test_anOpeningAtTheEdgeOfItsLineIsNeverElidedByQt` (three names, lines
+from their measure to 3 px more); each fails on 300e102 on both Qt
+versions. The review's chip scan now finds 773 two-line titles (765
+before), every one broken at a mark, and the same 1,023 elided, on both.
+With the change the full suites pass 4,496 of 4,496 on Qt 6.4.2 and
+6.12.1 with no binding loop, and both new tests pass on Qt 6.5.3, 6.7.3,
+6.8.3, 6.9.3 and 6.11 too.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

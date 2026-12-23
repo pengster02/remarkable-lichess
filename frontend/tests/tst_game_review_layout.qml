@@ -748,6 +748,37 @@ TestCase {
         verify(details.text.indexOf(name) !== -1)
     }
 
+    // Text lays some names out a little wider than their font's measure:
+    // "Alekhine Defense: Buckley Attack" ended in Qt's own "…" (inside a
+    // word) with exactly its measured width (272 of Lichess's 7,108 names
+    // and cuts do, none with a pixel more; round 231). At the edge of its
+    // room the line is the whole name or a cut between words, never Qt's.
+    TextMetrics { id: edgeOpening }
+
+    function test_anOpeningAtTheEdgeOfItsLineIsNeverElidedByQt() {
+        var names = ["Alekhine Defense: Buckley Attack", "Alekhine Defense: Four Pawns Attack", "Amazon Attack"]
+        for (var n = 0; n < names.length; ++n) {
+            if (n > 0) app.navigateTo("GameHistoryScreen.qml")
+            var review = openReview({game_id: "edge" + n, opponent_name: "Owl", opening_name: names[n]}, longGame(4))
+            var line = findChild(review, "reviewOpeningName")
+            verify(line.visible)
+            edgeOpening.font = line.font
+            edgeOpening.text = names[n]
+            var steps = [0, 0.25, 0.5, 1, 1.5, 2, 3]
+            for (var s = 0; s < steps.length; ++s) {
+                line.width = edgeOpening.advanceWidth + steps[s]
+                verify(waitForRendering(line))
+                verify(!line.truncated, "'" + line.text + "' elided by Qt in " + line.width + " px")
+                if (line.text !== names[n]) {
+                    compare(line.text.charAt(line.text.length - 1), "\u2026")
+                    var kept = line.text.slice(0, -1)
+                    compare(names[n].indexOf(kept), 0)
+                    verify(/[ ,:]/.test(names[n].charAt(kept.length)), "cut at a word's end: " + line.text)
+                }
+            }
+        }
+    }
+
     // A landscape surface (the reMarkable UI turns with a Type Folio) puts
     // the board at the left and the header, navigation, position panel and
     // score sheet in a panel beside it; the sheet still pages whole lines.
