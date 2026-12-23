@@ -894,7 +894,7 @@ scripts/
   newer-qt-tests.sh    The QML tests under another Qt release
   ui-screenshots.sh    Capture every screen at the device canvas
   ui-audit.sh          Automated UI audit of every screen
-  monkey.sh, screen-soak.sh, takeback-race.sh
+  monkey.sh, screen-soak.sh, chooser-soak.sh, takeback-race.sh
                        The frontend/stress runs
   mutation-sweep.py, qml-block-coverage.py, sliced-sweep.py
                        How much of a UI file its tests pin down

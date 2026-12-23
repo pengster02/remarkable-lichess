@@ -302,7 +302,9 @@ Rectangle {
         if (root.gameWaitsAccount === account) return
         // Waits met before any account was named are the first account's.
         if (root.gameWaitsAccount !== "") {
-            var kept = root.accountGameWaits
+            // A copy: a key deleted from an object a property holds can
+            // crash Qt 6.4 to 6.9's garbage collector (round 237).
+            var kept = Object.assign({}, root.accountGameWaits)
             var waits = [chatCooldown, gameActionCooldown]
             kept[root.gameWaitsAccount] = waits.map(function(wait) {
                 var now = wait.wallClock()
@@ -1894,7 +1896,9 @@ Rectangle {
                 }
                 if (msg.type === "MatchCreationFailed" || msg.type === "OpenChallengeCreated" ||
                         msg.type === "ComputerGameCreated") {
-                    delete root.creationRoutesByRequest[msg.request_id]
+                    var routes = Object.assign({}, root.creationRoutesByRequest)
+                    delete routes[msg.request_id]
+                    root.creationRoutesByRequest = routes
                 }
                 if (root.hasToken && msg.type === "PendingChallenges" && root.resolvedChallengeIds.length > 0) {
                     var pending = msg.challenges || []
@@ -2164,8 +2168,9 @@ Rectangle {
         root.trackSpeedRatingsRequest(obj)
         root.trackAccountGamesRequest(obj)
         if (obj.type === "CreateOpenChallenge" || obj.type === "ChallengeAi") {
-            root.creationRoutesByRequest[obj.request_id] =
-                obj.type === "ChallengeAi" ? "seeks_and_computer" : "challenges_and_links"
+            var routes = Object.assign({}, root.creationRoutesByRequest)
+            routes[obj.request_id] = obj.type === "ChallengeAi" ? "seeks_and_computer" : "challenges_and_links"
+            root.creationRoutesByRequest = routes
         }
         endpoint.sendMessage(1, JSON.stringify(obj))
     }

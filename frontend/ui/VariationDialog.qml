@@ -55,23 +55,21 @@ AppDialog {
 
     // Whether each text measured fits, by weight, font and room: refitting
     // after one list or the current line changes lays out few texts anew.
-    readonly property var fitsMeasured: ({})
-    property int fitsMeasuredCount: 0
+    // A full map is replaced, never emptied key by key: deleting its
+    // thousands of keys during a refit crashed Qt 6.4 to 6.9's garbage
+    // collector (round 237).
+    property var fitsMeasured: new Map()
     function fitsRoom(text, bold, width) {
         var key = (bold ? "b" : "r") + width + "|" + lineFont + "|" + text
-        var known = fitsMeasured[key]
+        var known = fitsMeasured.get(key)
         if (known !== undefined) return known
         lineProbe.font.family = theme.fontFamily
         lineProbe.font.pixelSize = theme.fontBody
         lineProbe.font.bold = bold
         lineProbe.text = text
         known = lineProbe.implicitWidth <= width
-        if (fitsMeasuredCount >= 4000) {
-            Object.keys(fitsMeasured).forEach(function(old) { delete fitsMeasured[old] })
-            fitsMeasuredCount = 0
-        }
-        fitsMeasured[key] = known
-        fitsMeasuredCount++
+        if (fitsMeasured.size >= 4000) fitsMeasured = new Map()
+        fitsMeasured.set(key, known)
         return known
     }
 

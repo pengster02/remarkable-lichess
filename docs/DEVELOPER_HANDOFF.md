@@ -2416,6 +2416,47 @@ quick re-tap that had to be swallowed (343 of 343 on 6.12.1, 191 of 191
 on 6.4.2) and no slow one (0 of 294, 0 of 182). There was no binding
 loop and no script error.
 
+Round 237 soaked Review's saved-lines chooser (`VariationDialog`): rounds
+of random saved lines, the rows made anew and every title fitted again.
+With its fit cache made to empty itself every 50 entries, it crashed Qt
+6.4.2, 6.7.3, 6.8.3 and 6.9.3 (not 6.12.1) within 1,600 rounds. The crash
+was in the garbage collector (on 6.7.3, in its sweep while the Repeater
+made rows). The cache was emptied by deleting each key from an object that
+a property held. Deleting keys one by one from such an object, as it keeps
+taking new ones, crashed the same way. Copying the object, deleting from the
+copy and assigning it back did not crash, and neither did deleting from new
+objects or measuring with no cache. The app's cache of 4,000 entries
+empties itself less often, and the soak never crashed it, but each emptying
+is the same risk. Now:
+- A full cache is replaced by a new `Map`, never emptied key by key.
+- The two other places that deleted from an object a property holds (an
+  account's waits kept over a switch, and the route a game-creation
+  request holds) work on a copy, as the rest of the app already did.
+
+What the round checked:
+- With the cache made to empty every 50 entries, the new code passed 1,600
+  rounds on Qt 6.4.2, 6.7.3, 6.8.3 and 6.9.3.
+- As committed, it passed 4,800 rounds on 6.4.2 and 1,600 on 6.7.3, 6.8.3,
+  6.9.3 and 6.12.1.
+- Its memory is no higher than the old cache's: on 6.8.3 the new code
+  peaked at 74–83 MB and the old one at 91 MB.
+- What memory still rises with comes from making the rows. On 6.7.3, with
+  the cache emptied every 50 entries, it went 61→65 MB over 1,600 rounds,
+  but held at 53–55 with the rows left unmade. On 6.4.2 it went 66→82 MB
+  over 4,800 rounds, slowing all the way. On 6.12.1 it rose 1 MB over
+  1,600 rounds.
+- Opening the chooser costs the same: 300 rows open in 448–449 ms on 6.4.2,
+  against 436–443 ms before.
+- The variation, routing, rematch, New game and chat tests pass on all
+  seven Qt versions with no binding loop or script error.
+- Leaving out either assignment back in `main.qml` fails routing tests
+  (two for the routes, five for the waits).
+
+The soak is now `scripts/chooser-soak.sh` (below). Against the old cache
+emptied every 50 entries, it stops on Qt 6.8.3's crash. A planted leak of
+200 KB a refit fails it within 200 rounds. Don't delete keys from an
+object that a property holds: replace the object.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -2960,6 +3001,25 @@ never in `setSource`'s map. Driving screens with no event loop between them
 (one long JavaScript loop) keeps every closed screen until the loop yields,
 about 1.4 GB after 50 rounds: that is the test's doing, not the app's. The
 backend's own soak is `ROUTER_SOAK` (backend/tests/appload_router.rs).
+
+Review's saved-lines chooser over a long session, also outside the suite:
+
+```bash
+./scripts/chooser-soak.sh
+CYCLES=1600 SEED=7 ./scripts/chooser-soak.sh
+```
+
+`frontend/stress/tst_chooser_soak.qml` gives a chooser one position's saved
+lines and up to five other positions' lines each round, made at random from
+`SEED`, then moves the current line four times. Each time, the rows are made
+anew and every title is fitted again. One test keeps a single chooser
+through every round; the other makes and drops one each round. Memory is
+read every 50 rounds, and a test fails past `GROWTH` megabytes (default 16)
+over its round-50 reading. `PAUSE` (default 20 ms) lets the event loop run
+between rounds. Over the default 800 rounds the kept chooser grew 10 MB on
+6.4.2 and 6 MB on 6.12.1. A chooser made each round held level on 6.4.2
+and grew 6 MB on 6.12.1. A run
+that crashes prints "Totals: none" and exits non-zero (round 237).
 
 How much of a file its tests pin down, also outside the suite:
 
