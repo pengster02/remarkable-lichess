@@ -399,10 +399,12 @@ QtObject {
     // line and the line plus the next word, so the font's rounding cannot
     // move the break. A part wider than `width` wraps between its words from
     // there on. The last line needs no width. `measure(string)` gives a single
-    // line's advance. A line counts as fitting only `slack` short of `width`
+    // line's width. A line counts as fitting only `slack` short of `width`
     // (none if left out): Text can lay a line out a pixel wider than its
     // font's advance, and a line that fitted by a hair then wrapped inside a
     // part ("Casual Unlimited • Three-" / "check" at 455 px, round 230).
+    // Under full hinting the gap reaches several pixels, so the Game actions
+    // menu measures with a hidden Text (round 234).
     // Word wrap also breaks after a hyphen, so the next word ends there.
     function partLineWidths(text, separator, width, measure, slack) {
         var parts = String(text).split(separator)

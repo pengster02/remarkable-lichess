@@ -2279,6 +2279,62 @@ Checks:
   case joined the first new tree test; that file then passed on all seven
   Qt versions.
 
+Round 234 ran the checks under full hinting. The app sets no hinting of
+its own, so Qt follows the tablet's fontconfig, which nobody here has
+seen. The container's default lays out a line at its
+`FontMetrics.advanceWidth`, but a few final glyphs add a pixel ("#" in
+bold at 30 px). Under full hinting (`hintfull`) a line's laid width differs
+from its hinted advance: by −6 to +3 px on long strings, and at 30 px "c",
+"d", "e", "g", "+" and "-" end a line 1–2 px past their advance. An
+unhinted `FontMetrics` predicts neither. Only a hidden Text, set
+imperatively, measures exactly. Set in a handler it binds nothing, and one
+with a string on each line reports its widest line, plain and hinted.
+
+At 98c7e47 under full hinting the full suite on Qt 6.12.1 passed 4,515 of
+4,524, with no binding loop. Before that, the eight cut fuzzes cut the same
+texts plain and hinted. No status was cut, and 61 of 304 measured strings
+laid out wider than their advance rounded up, by up to 3 px.
+- The opening explorer cut "exd8=Q#" in its 135 px move column on all six
+  canvases (6 failures). The column was the widest move's advance plus a
+  pixel, and that move lays out 2 px past its advance. A real cut, fixed:
+  the column is now measured by a hidden Text holding every listed move,
+  one per line.
+- The Game actions description at 1404 px: the advance-based fit, with its
+  2 px slack, broke "Rated Classical • Chess960 • 172.5 min + 180
+  sec/move" between its parts. That is 790 px laid out in the 792 px menu,
+  so the test's one line by advance failed. Nothing was cut. But with a
+  line laid out more than 2 px past its advance, Qt would have wrapped
+  inside the clock. Fixed: each candidate line is measured by a hidden
+  Text set in `onLineLaidOut`. Under full hinting this description now sits
+  on one line, whole. The test's data still expects two lines, as at plain
+  hinting.
+- `test_aCutRowEndsInAGlyphLaidOutAtItsAdvance` (Review layout) pins that
+  every glyph that can end a cut row lays out at its advance. Under full
+  hinting "c" lays out 1 px past it. Review's fits run in bindings, which
+  cannot measure with a hidden Text without a binding loop. So a candidate
+  within a pixel or two of its room can still be cut under full hinting.
+  Left as a limit.
+- Settings at 620x980, which no reMarkable has: under full hinting
+  Gameplay ends 2 px short of a page, so the last page starts at 2958,
+  inside the 24 px gap above About (2980). With the save notice the reader
+  goes to About, as the plan rule says ("a page that began inside the gap
+  above a section anchors to that section"). The top row they had is still
+  on top. The test's "the page never moves down" check doesn't allow for a
+  page that starts in a gap. Not a defect.
+- With these fixes the full suite under full hinting on Qt 6.12.1
+  passes 4,524 of 4,527, with no binding loop and no script error. The
+  three failures are the Review glyph test, the 1404 px description's
+  two-line data and the Settings 620x980 gap page above.
+- Other widths are still sized by a font's advance rounded up: page bar
+  labels, clock and status chips, History card columns, Settings tiles,
+  Sign-in steps, the top bar's back label and two-line title. None was cut
+  in the cut fuzzes under full hinting. If a tablet shows a text a pixel
+  or two short, look there first.
+- Run the suite under full hinting with
+  `FONTCONFIG_FILE=<fonts.conf> scripts/qml-tests.sh` (the fonts.conf as
+  in Round 233b). Full hinting is not fontconfig's default; whether the
+  tablet uses it is not known.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

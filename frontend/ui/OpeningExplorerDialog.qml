@@ -17,21 +17,29 @@ AppDialog {
     // shrinks to. A promotion with check ("gxh8=Q+") or a queen named by its
     // square ("Qh4xe1+") needs up to 139 px in bold at 30 px, and the
     // standard column leaves 130 (round 225); the bar beside it gives way.
-    readonly property real sanColumnWidth: {
-        var widest = 0
-        var moves = dialog.statistics ? dialog.statistics.moves : []
-        for (var i = 0; i < moves.length; i++)
-            widest = Math.max(widest, sanMetrics.advanceWidth(moves[i].san || ""))
-        return Math.max(theme.touchTarget * 1.6, Math.ceil(widest) + theme.spacingSmall + 1)
-    }
+    // Measured as Text lays the moves out: under full hinting the advance
+    // and a pixel's margin left "exd8=Q#" a pixel short (round 234).
+    readonly property real sanColumnWidth: Math.max(theme.touchTarget * 1.6,
+                                                    Math.ceil(dialog.sanLines.implicitWidth) + theme.spacingSmall)
     readonly property real gamesColumnWidth: theme.touchTarget * 1.9
     signal databaseSelected(string database)
     signal lookupRequested()
     signal moveSelected(string uci)
 
     Theme { id: theme; darkMode: dialog.darkMode }
-    // OpeningMoveRow's move: bold, fitted down to the caption size.
-    FontMetrics { id: sanMetrics; font.family: theme.fontFamily; font.pixelSize: theme.fontSmall; font.bold: true }
+    // OpeningMoveRow's move, bold at the size it fits down to: one line per
+    // move listed, so its width is the widest move's (Text lays each line
+    // out on its own). A property, not a child, so no page holds it.
+    readonly property Text sanLines: Text {
+        visible: false
+        textFormat: Text.PlainText
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontSmall
+        font.bold: true
+        text: (dialog.statistics ? dialog.statistics.moves : []).map(function(move) {
+            return move.san || ""
+        }).join("\n")
+    }
 
     function games(stats) {
         return stats.white + stats.draws + stats.black

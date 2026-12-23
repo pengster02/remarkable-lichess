@@ -3145,11 +3145,20 @@ Rectangle {
             color: theme.textMuted
 
             property var partLineWidths: []
-            FontMetrics { id: gameActionsDescriptionMetrics; font: gameActionsDescription.font }
+            // Each candidate line measured as Text lays it out: under full
+            // hinting a line can lay out wider than its font's advance and
+            // the card, and then wrapped inside the clock (round 234). Set
+            // here, in the handler, so no binding reads its own width.
+            readonly property Text partLine: Text {
+                visible: false
+                textFormat: Text.PlainText
+                font: gameActionsDescription.font
+            }
             onLineLaidOut: (line) => {
                 if (line.number === 0)
                     partLineWidths = chessDisplay.partLineWidths(text, " • ", width, function(candidate) {
-                        return gameActionsDescriptionMetrics.advanceWidth(candidate)
+                        partLine.text = candidate
+                        return partLine.implicitWidth
                     }, 2)
                 if (line.number < partLineWidths.length) line.width = partLineWidths[line.number]
             }
