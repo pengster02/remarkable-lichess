@@ -1767,7 +1767,8 @@ which is the 954 px five-column grid: the border still marks the
 selection. New test in `tst_text_bounds.qml`,
 `test_theCustomClocksSpeedShowsWhole`, over the six canvases and four
 modes; on the code before it fails those seven rows. With the change the
-pass finds nothing cut.
+pass finds nothing cut. At 9d5e163 the full suites pass 4,457 of 4,457 on
+Qt 6.4.2 and 6.12.1, with no binding loop or script warning.
 
 The same fuzz over Settings (272 states and pages: every option, the open
 choice lists, account names, version strings, save and sign-out failures
@@ -1807,7 +1808,14 @@ is Round 222's rule (a finger on the place's edge lands on the card;
 `test_aFirstInvitationOverRefreshAllTakesNoTapAtOnce` pins it), so it
 stays; the comment that said a first fill is never guarded now says when
 it is. It found nothing else in the game rows' names, the result card's
-labels and notice, the end presets or the explorer's moves.
+labels and notice, the end presets or the explorer's moves. Rerun on the
+change, the Game actions fuzz finds only the two cuts already accepted: a
+20-character name on a landscape player card and, once a game ends and
+Back shows, a From Position description beside it at 954 px (757 px of
+room; Round 193 left those elided, the menu shows them whole). At a1cbf81
+the full suites pass 4,475 of 4,475 on Qt 6.4.2 and 6.12.1, with no
+binding loop or script warning, and the three tests of Rounds 227-228 pass
+on 6.5.3, 6.7.3, 6.8.3, 6.9.3 and 6.11 too.
 
 ## Run locally
 
