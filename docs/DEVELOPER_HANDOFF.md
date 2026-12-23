@@ -2335,6 +2335,51 @@ laid out wider than their advance rounded up, by up to 3 px.
   in Round 233b). Full hinting is not fontconfig's default; whether the
   tablet uses it is not known.
 
+Round 234b: an independent review of 55cf03c and Round 234 found one minor
+defect and two nits.
+- Defect: form 3 took the earliest start that fits in any stretch, and
+  only then weighed it against the cut after a whole move. A later
+  stretch's longer head can show more moves in fewer characters. So a
+  fuller title lost, and in one case a cut with no end won: "1. e4 a3
+  2. h6 Nf3 3. Nc6 exd8=Q+ 4. Kxd8 Bc4 5. Bc5 d3 …" (57 characters, ten
+  moves), where "1. e4 a3 2. h6 Nf3 3. Nc6 … 4… Bc4 5. Bc5 d3 6. d6 Be3"
+  (54 characters, eleven moves) fits. Those moves are made up, and no
+  opening's move orders were found to show it. In the reviewer's fuzz it
+  hit 2 to 12 rows in 29,000, all of them headed.
+- Fix: every stretch is searched, and of the starts that fit, the one
+  that shows the most moves wins (the earliest of those that tie). Five
+  seeds of 2,000 trees, measured in characters and in uneven widths, give
+  the same titles as trying every start and taking the most moves: no
+  difference in about 98,000 rows each way. The property fuzz, seeds 1 to
+  6, counts the same as at 55cf03c, with no row alike and none showing a
+  move its line doesn't play. Opening the chooser with 200 rows of 36
+  plies takes 230–261 ms on Qt 6.4.2 and 125–146 ms on 6.12.1, as before.
+- Nit, not reachable: titles are now kept by position, but a row's name
+  and its open signal still carry only ply and node
+  (`openedLine(ply, nodeIndex)`). With two positions saved at one ply,
+  both rows would open the game's line. The app saves one position per
+  ply.
+- Nit, not reachable: when the Game actions description's font changes,
+  Qt lays the Text out before the hidden measuring Text takes the new
+  font. So its line widths lag one font behind until the next layout. The
+  FontMetrics before it had the same order. Theme sizes are constants, so
+  the app never changes this font.
+- Held:
+  - The explorer column follows its moves when the lookup changes while
+    the dialog is open.
+  - Ten descriptions at every width from 300 to 1000 px, 7,010 layouts on
+    both Qt versions, plain and hinted, break exactly as packing whole
+    parts by laid width would.
+- New test (additive): `test_aLaterStartThatShowsMoreMovesWins` in
+  `tst_variation_tree.qml`. It fails on 55cf03c and passes on Qt 6.4.2,
+  6.5.3, 6.7.3, 6.8.3, 6.9.3, 6.11 and 6.12.1, with the chooser's other
+  tests.
+- The chooser fuzz (four seeds) on Qt 6.4.2 and 6.12.1, plain and under
+  full hinting: no row cut by Qt, none whole without fitting, none alike
+  and none unfaithful.
+- The full suites pass 4,528 of 4,528 on Qt 6.4.2 and 6.12.1, with no
+  script error and no binding loop.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

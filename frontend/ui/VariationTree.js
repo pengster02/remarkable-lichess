@@ -282,18 +282,25 @@ function fittedLine(row, rows, fits, index) {
     }
     // The head grows as the end starts past where another row parts, or past
     // the move where this one parts, so the text is shorter as the start
-    // moves on only between those points: search each stretch in turn.
+    // moves on only between those points: search each stretch. A later
+    // stretch's longer head can show more moves in fewer characters, so of
+    // the starts that fit take the one that shows the most (the earliest of
+    // those that tie).
     var stops = [Math.max(1, latest + 1)]
     sameEnd.map(function(other) { return other.last + 1 }).concat([split + 1]).forEach(function(at) {
         if (at > stops[0] && at < count && stops.indexOf(at) < 0) stops.push(at)
     })
     stops.sort(function(a, b) { return a - b })
     from = -1
-    for (var stretch = 0; from < 0 && stretch < stops.length; stretch++) {
-        from = earliest(stops[stretch], stretch + 1 < stops.length ? stops[stretch + 1] - 1 : count - 1,
+    var headedMoves = 0
+    for (var stretch = 0; stretch < stops.length; stretch++) {
+        var found = earliest(stops[stretch], stretch + 1 < stops.length ? stops[stretch + 1] - 1 : count - 1,
             function(at) { return headed(at) || row.label })
+        if (found >= 0 && headed(found) && headOf(found) + count - found > headedMoves) {
+            from = found
+            headedMoves = headOf(found) + count - found
+        }
     }
-    var headedMoves = from >= 0 ? headOf(from) + count - from : 0
     // 3. From before they part, cut after a whole move once past every row
     // that plays the same moves from there. Of this and 2., the one that
     // shows more moves.

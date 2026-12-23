@@ -523,4 +523,35 @@ TestCase {
         // With more, they meet.
         compare(fitted(36)[0], "… 2. c4 e6 3. Nc3 d5 4. Bg5 Be7 …")
     }
+    // Past the move where a row parts its head grows, and can then show more
+    // moves in fewer characters than an earlier start: of the starts that
+    // fit, the one that shows the most wins, over a cut with no end. (Moves
+    // as text: the tree reads them so.)
+    function test_aLaterStartThatShowsMoreMovesWins() {
+        var nodes = []
+        function addLine(sans) {
+            var parent = null
+            sans.forEach(function(san) {
+                var at = nodes.findIndex(function(each) { return each.parent === parent && each.san === san })
+                if (at < 0) {
+                    nodes.push(node(parent, san))
+                    at = nodes.length - 1
+                }
+                parent = at
+            })
+        }
+        var tail = ["exd8=Q+", "Kxd8", "Bc4", "Bc5", "d3", "d6", "Be3"]
+        addLine(["e4", "a3", "h6", "Nf3", "Nc6"].concat(tail))
+        addLine(["d4", "a3", "h6", "Nf3", "Nc6"].concat(tail))
+        addLine(["e4", "a3", "h6", "Nf3", "Nf6"].concat(tail))
+        var rows = VariationTree.tipRows({ply: 0, fen: startFen, nodes: nodes})
+        var first = rows.filter(function(row) { return row.label.indexOf("1. e4 a3 2. h6 Nf3 3. Nc6") === 0 })[0]
+        verify(first)
+        function title(limit) {
+            return VariationTree.fittedLine(first, rows, function(text) { return text.length <= limit },
+                                            VariationTree.movesAt(rows))
+        }
+        compare(title(57), "1. e4 a3 2. h6 Nf3 3. Nc6 … 4… Bc4 5. Bc5 d3 6. d6 Be3")
+        compare(title(61), "1. e4 a3 2. h6 Nf3 3. Nc6 … 4. Kxd8 Bc4 5. Bc5 d3 6. d6 Be3")
+    }
 }
