@@ -1726,7 +1726,11 @@ and the White / Draw / Black bar beside it gives way, still at least a
 finger wide. New test in `tst_opening_explorer.qml`:
 `test_everyListedMoveShowsWhole` (five long moves on the six canvases),
 which fails 18 rows on the code before. With it the explorer pass finds
-nothing cut in 499 states.
+nothing cut in 499 states. A History pass (lists of 14 random games: every
+speed, clock and correspondence day, variant, termination, title, rating
+change and analysis, with and without a next page) found nothing cut on
+83 pages across the six canvases. At c2cc922 the full suites pass 4,427 of
+4,427 on Qt 6.4.2 and 6.12.1, with no binding loop or script warning.
 
 ## Run locally
 
