@@ -2530,6 +2530,8 @@ the app changed.
   collector the file passes 71 of 71 on 6.8.3. Screens open in tens of
   milliseconds here (round 156), so the tablet's slower cores stay well
   inside the cap.
+- Without the collector, the full suites pass 4,528 of 4,528 at c2a4075
+  on Qt 6.8.3 and 6.9.3, with no script error and no binding loop.
 
 ## Run locally
 
