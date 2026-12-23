@@ -1,6 +1,6 @@
 # Developer handoff
 
-Last updated: 2026-12-20
+Last updated: 2026-12-23
 
 This is the fastest path to understanding, running, and safely extending
 `remarkable-lichess`.
@@ -2388,6 +2388,15 @@ defect and two nits.
 - The full suites pass 4,528 of 4,528 on Qt 6.4.2 and 6.12.1, with no
   script error and no binding loop; at 732dcde also on 6.5.3, 6.8.3, 6.9.3
   and 6.11.
+
+Round 235 ran the stock monkey (`scripts/monkey.sh`) at 9bfa649 with a fresh
+harvest of 1,585 replies of 90 types. Four seeds on Qt 6.12.1 and four on
+6.4.2 each took about 2,950 steps and passed. They logged no binding loop
+and no script error, and every warning was the app's own log of a backend
+error the run injected. The variation tree's property fuzz ran six more
+seeds (7–12, 2,000 trees each). It found no rows alike, none unfaithful and
+no wrong marks; its other counts are where rooms of 10–69 characters are
+too narrow to keep lines apart, as in earlier rounds.
 
 ## Run locally
 
@@ -6771,6 +6780,15 @@ from the tap to the board and score sheet, which took about 0.25 ms a ply
 here (plus 35 ms) once the sheet was built only once (round 162). The
 sheet should appear with its clocks and judgment marks in the same
 refresh as the board.
+
+On the same pass, find out how the tablet hints fonts, which decides
+whether texts fitted to a pixel can be cut there (round 234). Run
+`fc-match -v Inter | grep -E 'hint|antialias'` if the firmware has
+fontconfig's tools, or read the hinting files under `/etc/fonts/conf.d`.
+The epaper platform plugin may also set its own hinting. `hintfull` is the
+case that matters: there, look at Review's judged-move row and opening
+line, the first to be cut by a pixel or two, and at the widths listed
+under round 234. Round 234 also says how to measure Review's fits exactly.
 
 Two changes to files that judge the work wait for the owner, as patches in
 `docs/proposed-test-changes/` (see its README for how to apply them). Both
