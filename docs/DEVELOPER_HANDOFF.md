@@ -1817,6 +1817,34 @@ the full suites pass 4,475 of 4,475 on Qt 6.4.2 and 6.12.1, with no
 binding loop or script warning, and the three tests of Rounds 227-228 pass
 on 6.5.3, 6.7.3, 6.8.3, 6.9.3 and 6.11 too.
 
+Round 229 fuzzed the board's overlays: the Moves list of long legal games
+made with python-chess (40 to 401 plies, Chess960, and a From Position
+game with three queens a side for the widest moves, "cxd8=Q+"), live and
+finished, viewing an earlier move or not, paged through; move
+confirmation of the widest moves; the promotion picker; and the lost
+connection with the backend's longest messages, on the six canvases,
+paper and dark (three passes, 1,055 states and pages on Qt 6.4.2, the
+second pass on 6.12.1 too). Nothing in the overlays was cut. (The connection details dialog
+only opens on a board too short for the notice, which none of the six
+canvases is; the suite opens it at 620x900.) Every pass found the one cut
+Round 193 had left: once a game ends, or its stream is lost, Back shares
+the 954 px bar with the title, and six variant descriptions need 763-835
+px at the caption size where the bar leaves 757, so "Casual Classical •
+From Position • 30 min + 20 sec/move" lost its clock's end. Such a title
+now takes two lines, broken after its last " • " that leaves both lines
+whole ("Casual Classical • From Position •" over "30 min + 20
+sec/move"); two caption lines are 73 px in the 96 px bar. It stays bold,
+and on two lines it fits beside Back's label, so Back keeps "Home"
+(`backChevronOnly` asks for the two-line break before it gives up the
+label). A title with no such break, or one that fits on one line, is laid
+out as before: `test_longTitleElidesBeforeTheAccount` still elides, and
+Round 194's chip titles still take Back's label. New test in
+`tst_live_layout.qml`, `test_aFinishedVariantsTitleShowsWholeBesideBack`,
+seven finished descriptions on the six canvases; on the code before it
+fails the 954 px row. With the change the overlays fuzz finds nothing cut,
+and the Game actions fuzz only Round 196's 20-character names on the
+landscape player cards.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

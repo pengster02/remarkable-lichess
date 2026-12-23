@@ -43,8 +43,11 @@ Rectangle {
         backLabelMetrics.advanceWidth + backButton.rightPadding)
     readonly property real labelledTitleRoom:
         statusDot.x - theme.spacingSmall - (backButton.x + labelledBackWidth + theme.spacingXs)
+    // A game's description that fits beside the label on two lines (see
+    // titleTwoLines) keeps the label too.
     readonly property bool backChevronOnly: backButton.visible && !offline && title.length > 0 &&
-        Math.ceil(captionTitleMetrics.advanceWidth) > labelledTitleRoom
+        Math.ceil(captionTitleMetrics.advanceWidth) > labelledTitleRoom &&
+        twoLinePlan(labelledTitleRoom) === null
     signal backClicked()
 
     height: theme.topBarHeight
@@ -117,17 +120,63 @@ Rectangle {
         font.bold: true
         text: topBar.title
     }
+    FontMetrics {
+        id: captionBoldFont
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontCaption
+        font.bold: true
+    }
+    FontMetrics {
+        id: captionRegularFont
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontCaption
+    }
+
+    readonly property real titleRoom: Math.max(0, statusDot.x - theme.spacingSmall - topBar.leadingEdge)
+    // A game's description too wide for one line even at the caption size
+    // takes two, broken after one of its " • " where each line fits: beside
+    // Back once a game ends, "Casual Classical • From Position • 30 min + 20
+    // sec/move" needs 811 px and the 954 px bar leaves 757 (round 229), and
+    // the cut took the clock's end. Two caption lines are 73 px in the 96 px
+    // bar. {width, bold}: the narrowest width that keeps the break there,
+    // bold where both lines fit in bold; null where the title fits on one
+    // line or has no such break, and then it elides as before. Measured
+    // apart from the title's own layout, so no loop; the metrics' fonts are
+    // read here, as a binding that only calls advanceWidth runs before the
+    // metrics take their font and not again (round 193).
+    readonly property var titleTwoLines: twoLinePlan(titleRoom)
+
+    function twoLinePlan(room) {
+        var title = topBar.title
+        if (captionBoldFont.font.pixelSize !== theme.fontCaption ||
+                captionRegularFont.font.pixelSize !== theme.fontCaption ||
+                captionBoldFont.font.family !== captionRegularFont.font.family) return null
+        if (Math.ceil(captionRegularFont.advanceWidth(title)) <= room) return null
+        var parts = title.split(" • ")
+        for (var weight = 0; weight < 2; ++weight) {
+            var metrics = weight === 0 ? captionBoldFont : captionRegularFont
+            for (var k = parts.length - 1; k >= 1; --k) {
+                var head = Math.ceil(metrics.advanceWidth(parts.slice(0, k).join(" • ") + " •"))
+                var tail = Math.ceil(metrics.advanceWidth(parts.slice(k).join(" • ")))
+                if (head <= room && tail <= room)
+                    return {width: Math.min(room, Math.max(head, tail) + 1), bold: weight === 0}
+            }
+        }
+        return null
+    }
 
     Text {
         id: titleText
         objectName: "topBarTitle"
         x: topBar.leadingEdge
-        width: Math.max(0, statusDot.x - theme.spacingSmall - x)
+        width: topBar.titleTwoLines ? topBar.titleTwoLines.width : topBar.titleRoom
         anchors.verticalCenter: parent.verticalCenter
         visible: !topBar.offline && text.length > 0
         text: topBar.title
         textFormat: Text.PlainText
         elide: Text.ElideRight
+        wrapMode: topBar.titleTwoLines ? Text.WordWrap : Text.NoWrap
+        maximumLineCount: 2
         // A live game's title is its whole description ("Rated Blitz • 3
         // min + 2 sec/move"), 690 px at full size and more with a variant:
         // wider than the 954 px portrait bar leaves it. It steps down to the
@@ -137,11 +186,14 @@ Rectangle {
         // sec/move"), is 851 px in bold at the caption size, and the board's
         // bar leaves 841 (round 227): the title gives up its weight only
         // where bold would still not fit, as a time-control tile does.
-        fontSizeMode: Text.HorizontalFit
+        // A title on two lines (titleTwoLines above) is set at the caption
+        // size.
+        fontSizeMode: topBar.titleTwoLines ? Text.FixedSize : Text.HorizontalFit
         minimumPixelSize: theme.fontCaption
         font.family: theme.fontFamily
-        font.pixelSize: theme.fontLarge
-        font.bold: Math.ceil(captionTitleMetrics.advanceWidth) <= width
+        font.pixelSize: topBar.titleTwoLines ? theme.fontCaption : theme.fontLarge
+        font.bold: topBar.titleTwoLines ? topBar.titleTwoLines.bold
+            : Math.ceil(captionTitleMetrics.advanceWidth) <= width
         color: theme.text
     }
 

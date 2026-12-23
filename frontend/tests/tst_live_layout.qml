@@ -653,6 +653,69 @@ TestCase {
         }
     }
 
+    // Once a game ends, Back shares the bar with the title, and a variant's
+    // description is wider than one line at the caption size there: it
+    // takes two, broken after a " • ", inside the bar and left of the
+    // status dot, rather than losing its clock (round 229).
+    TextMetrics { id: wrappedTitleHead }
+
+    function test_aFinishedVariantsTitleShowsWholeBesideBack_data() {
+        return test_theLongestCasualTitleShowsWhole_data()
+    }
+
+    function test_aFinishedVariantsTitleShowsWholeBesideBack(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        try {
+            var descriptions = ["Casual Classical • From Position • 180 min + 180 sec/move",
+                                "Casual Classical • From Position • 30 min + 20 sec/move",
+                                "Casual Correspondence • From Position • 14 days/move",
+                                "Casual Classical • Chess960 • 180 min + 180 sec/move",
+                                "Rated Classical • Chess960 • 180 min + 180 sec/move",
+                                "Casual Classical • Chess960 • 90 min + 30 sec/move",
+                                "Rated Blitz • 3 min + 2 sec/move"]
+            for (var i = 0; i < descriptions.length; ++i) {
+                var description = descriptions[i]
+                var rated = description.indexOf("Rated ") === 0
+                // A finished game keeps its description: each is a game of its own.
+                app.openGame("finished" + i)
+                board = findChild(app, "screenLoader").item
+                open({game_id: "finished" + i, legal_moves: [], outcome: {result: "white", reason: "Resignation"},
+                      game_details: description.slice(rated ? 6 : 7), game_description: description, rated: rated})
+                var title = findChild(app, "topBarTitle")
+                var back = findChild(app, "topBarBackButton")
+                var dot = findChild(app, "topBarStatusDot")
+                var bar = title.parent
+                tryCompare(title, "text", description)
+                verify(back.visible, "Back shows once " + description + " ends")
+                verify(!title.truncated, description + " is cut short in " + title.width + " px")
+                verify(title.lineCount <= 2, description + " takes " + title.lineCount + " lines")
+                verify(title.x >= back.x + back.width, description + " starts under Back")
+                verify(title.x + title.contentWidth <= dot.x, description + " runs under the status dot")
+                verify(title.y >= 0 && title.y + title.contentHeight <= bar.height,
+                       description + " leaves the bar: " + title.y + " + " + title.contentHeight)
+                if (title.lineCount === 2) {
+                    compare(title.font.pixelSize, title.minimumPixelSize, description + " on two lines")
+                    // On two lines it fits beside Back's label, which stays.
+                    verify(findChild(app, "topBarBackLabel").visible, description + " leaves Back its label")
+                    // The first line ends at a bullet: the text up to the
+                    // last " • " that fits is no wider than the title.
+                    wrappedTitleHead.font.family = title.font.family
+                    wrappedTitleHead.font.pixelSize = title.minimumPixelSize
+                    wrappedTitleHead.font.bold = title.font.bold
+                    var parts = description.split(" • ")
+                    wrappedTitleHead.text = parts.slice(0, parts.length - 1).join(" • ") + " • " +
+                        parts[parts.length - 1].split(" ")[0]
+                    verify(Math.ceil(wrappedTitleHead.advanceWidth) > title.width,
+                           description + ": its clock starts on the first line")
+                }
+            }
+        } finally {
+            testCase.width = 954
+            testCase.height = 1696
+        }
+    }
+
     // Actions copy is sentence case and verb first; drawing on the board is a
     // mode named by what you do; Resign sits apart from the benign tools.
     function test_actionsSpeakInVerbsAndSetResignApart() {
