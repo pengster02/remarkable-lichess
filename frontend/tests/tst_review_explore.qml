@@ -1103,4 +1103,70 @@ TestCase {
                     "every line reads apart")
         }
     }
+
+    // Lines saved from the start and after 2… Nf6 go on alike to their ends.
+    // From either position the chooser shows each line apart and whole, the
+    // lines it starts from among those elsewhere, with the same titles.
+    function test_linesSavedAtTwoMovesReadApartInTheChooser() {
+        var fens = [startFen,
+                    "rnbqkbnr/pppppppp/8/8/2P5/8/PP1PPPPP/RNBQKBNR b KQkq - 0 1",
+                    "rnbqkbnr/pppp1ppp/4p3/8/2P5/8/PP1PPPPP/RNBQKBNR w KQkq - 0 2",
+                    "rnbqkbnr/pppp1ppp/4p3/8/2P5/5N2/PP1PPPPP/RNBQKB1R b KQkq - 1 2",
+                    "rnbqkb1r/pppp1ppp/4pn2/8/2P5/5N2/PP1PPPPP/RNBQKB1R w KQkq - 2 3"]
+        var line = ["c4", "e6", "Nf3", "Nf6", "Nc3", "d5", "d4", "Be7", "Bg5", "O-O", "e3", "h6", "Bh4", "b6"]
+        function saved(sans) {
+            var nodes = []
+            var parent = null
+            sans.forEach(function(san) {
+                nodes.push({parent: parent, san: san, fen: "8/8/8/8/8/8/8/K6k w - - 0 " + (nodes.length + 1)})
+                parent = nodes.length - 1
+            })
+            var shared = parent
+            nodes.push({parent: shared, san: "cxd5", fen: "8/8/8/8/8/8/8/K6k b - - 0 1"})
+            nodes.push({parent: shared, san: "Rc1", fen: "8/8/8/8/8/8/8/K6k b - - 0 2"})
+            return nodes
+        }
+        openReview("met-again", line.slice(0, 4), fens,
+                   [{ply: 0, fen: startFen, nodes: saved(line)}, {ply: 4, fen: fens[4], nodes: saved(line.slice(4))}])
+        review.beginExploration()
+        position(startFen)
+        var byPly = {}
+        for (var ply of [0, 4]) {
+            var dialog = openLines()
+            var names = [0, 4].map(function(at) {
+                return [line.length, line.length + 1].map(function(node) {
+                    return at === ply ? "variationLine-" + (node - at) : "savedLine-" + at + "-" + (node - at)
+                })
+            })
+            byPly[ply] = {}
+            names.forEach(function(pair, at) {
+                pair.forEach(function(name, end) {
+                    var row = findChild(dialog, name)
+                    verify(row && row.visible, name)
+                    verify(!row.titleItem.truncated, row.title + " is whole")
+                    byPly[ply][[0, 4][at] + " " + ["cxd5", "Rc1"][end]] = row.title
+                })
+            })
+            var titles = Object.keys(byPly[ply]).map(function(key) { return byPly[ply][key] })
+            compare(titles.filter(function(title, i) { return titles.indexOf(title) === i }).length, 4,
+                    JSON.stringify(titles))
+            // The lines from the start show their first move; those saved
+            // after 2… Nf6 show where they leave the others.
+            for (var end of ["cxd5", "Rc1"]) {
+                var title = byPly[ply]["0 " + end]
+                verify(title.indexOf("1. c4 … ") === 0 && title.slice(-end.length - 1) === " " + end, title)
+                title = byPly[ply]["4 " + end]
+                verify(title.indexOf("… ") === 0 && title.slice(-end.length - 1) === " " + end, title)
+            }
+            review.showVariations = false
+            if (ply === 0) {
+                for (var step = 1; step <= 4; ++step) {
+                    review.goNext()
+                    position(fens[step])
+                }
+                compare(review.currentIndex, 4)
+            }
+        }
+        compare(byPly[4], byPly[0])
+    }
 }

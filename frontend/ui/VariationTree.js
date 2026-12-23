@@ -186,37 +186,191 @@ function savedRows(variations) {
         }, [])
 }
 
-// A row's line in the room fits() allows. Lines from one root share their
-// first moves, so cutting each at the end can leave two rows reading alike.
-// Whole where it fits; otherwise from the move where it leaves the other
-// rows' lines ("… 15. Re1 b5"), with as many earlier moves as fit, and cut
-// after a whole move (" …") if even that is too long. A row without moves
-// keeps its label.
-function fittedLine(row, rows, fits) {
+// The rows that play each move at each ply ("<ply> <san>"), counting a
+// row's ply as that of its root position (0 when it has none).
+function movesAt(rows) {
+    var index = {}
+    rows.forEach(function(row) {
+        if (!row.moves) return
+        var base = row.ply || 0
+        row.moves.forEach(function(san, i) {
+            var key = (base + i) + " " + san
+            if (!index[key]) index[key] = []
+            index[key].push(row)
+        })
+    })
+    return index
+}
+
+// A row's line in the room fits() allows, among the rows a chooser shows.
+// Lines from one root share their first moves, so cutting each at the end
+// can leave two rows reading alike. Whole where it fits; otherwise from the
+// move where it leaves the other lines of its position ("… 15. Re1 b5"),
+// with as many earlier moves as fit, and cut after a whole move (" …") if
+// even that is too long. What it shows always holds a move no other row
+// plays at that ply, so lines that meet again after other moves (another
+// move order, or a line saved at a later move) still read apart: from
+// before they met, or else with the line's first moves in front
+// ("1. d4 … 7. O-O Nc6"). A row without moves keeps its label.
+// index: movesAt(rows), when already made.
+function fittedLine(row, rows, fits, index) {
     var moves = row.moves
     if (!moves || moves.length === 0 || fits(row.label)) return row.label
+    index = index || movesAt(rows)
+    var count = moves.length
+    var base = row.ply || 0
+    function playing(i) {
+        return (index[(base + i) + " " + moves[i]] || []).filter(function(other) {
+            return !(other.nodeIndex === row.nodeIndex && other.ply === row.ply && other.fen === row.fen)
+        })
+    }
+    function agrees(other, i) {
+        var j = base + i - (other.ply || 0)
+        return j >= 0 && j < other.moves.length && other.moves[j] === moves[i]
+    }
+    function numbered(from, to) {
+        return numberedLine(row.fen, moves.slice(from, to), from)
+    }
+    // Past the first moves it shares with the lines of its own position.
     var split = 0
-    rows.forEach(function(other) {
-        // A Repeater's modelData is a copy, so a row is known by its node.
-        if (other.nodeIndex === row.nodeIndex || !other.moves || other.fen !== row.fen ||
-            other.ply !== row.ply) return
-        var shared = 0
-        while (shared < moves.length && shared < other.moves.length && moves[shared] === other.moves[shared])
-            shared++
+    playing(0).forEach(function(other) {
+        if (other.fen !== row.fen || other.ply !== row.ply) return
+        var shared = 1
+        while (shared < count && agrees(other, shared)) shared++
         split = Math.max(split, shared)
     })
-    split = Math.min(split, moves.length - 1)
-    for (var start = 1; start <= split; start++) {
-        var tail = "… " + numberedLine(row.fen, moves.slice(start), start)
-        if (fits(tail)) return tail
+    split = Math.min(split, count - 1)
+    // Rows that end the same way, with the last and first moves where each
+    // differs. (A row wholly inside another leaves that one to show more.)
+    var sameEnd = []
+    playing(count - 1).forEach(function(other) {
+        var last = count - 1
+        while (last >= 0 && agrees(other, last)) last--
+        if (last < 0) return
+        var first = 0
+        while (agrees(other, first)) first++
+        sameEnd.push({last: last, first: first})
+    })
+    var latest = sameEnd.reduce(function(at, other) { return Math.min(at, other.last) }, count - 1)
+    // The earliest start in [low, high] whose text fits (shorter as the start
+    // moves on), or -1.
+    function earliest(low, high, text) {
+        if (low > high || !fits(text(high))) return -1
+        while (low < high) {
+            var middle = (low + high) >> 1
+            if (fits(text(middle))) high = middle
+            else low = middle + 1
+        }
+        return low
     }
-    var lead = split > 0 ? "… " : ""
-    for (var end = moves.length - 1; end > split + 1; end--) {
-        var cut = lead + numberedLine(row.fen, moves.slice(split, end), split) + " …"
-        if (fits(cut)) return cut
+    // 1. The end, from a move before every row that ends the same way parts.
+    function tail(from) { return "… " + numbered(from, count) }
+    var from = earliest(1, Math.min(split, latest), tail)
+    if (from >= 0) return tail(from)
+    // 2. The end from later on, after the first moves that tell those rows
+    // apart (and the move where it parts, when the end starts past it).
+    function headOf(from) {
+        var head = sameEnd.reduce(function(to, other) {
+            return other.last < from ? Math.max(to, other.first + 1) : to
+        }, 0)
+        if (head > 0 && from > split) head = Math.max(head, split + 1)
+        return head < from ? head : 0
     }
-    return lead + numberedLine(row.fen, moves.slice(split, split + 1), split) +
-        (moves.length > split + 1 ? " …" : "")
+    function headed(from) {
+        var head = headOf(from)
+        return head > 0 ? numbered(0, head) + " … " + numbered(from, count) : null
+    }
+    from = earliest(Math.max(1, latest + 1), count - 1, function(at) {
+        return headed(at) || row.label
+    })
+    var headedMoves = from >= 0 ? headOf(from) + count - from : 0
+    // 3. From before they part, cut after a whole move once past every row
+    // that plays the same moves from there. Of this and 2., the one that
+    // shows more moves.
+    var start = Math.min(split, latest)
+    var lead = start > 0 ? "… " : ""
+    function cut(end) { return lead + numbered(start, end) + " …" }
+    var reach = start + 1
+    playing(start).forEach(function(other) {
+        var i = start
+        while (i < count && agrees(other, i)) i++
+        if (i < count) reach = Math.max(reach, i + 1)
+    })
+    var shortest = -1
+    if (reach < count && fits(cut(reach))) {
+        var longest = count - 1
+        shortest = reach
+        while (shortest < longest) {
+            var end = (shortest + longest + 1) >> 1
+            if (fits(cut(end))) shortest = end
+            else longest = end - 1
+        }
+    }
+    if (from >= 0 && headedMoves >= shortest - start) return headed(from)
+    if (shortest >= 0) return cut(shortest)
+    // 4. Single moves, apart: where it parts, then for each row still
+    // reading the same a move that row does not play there (the earliest
+    // that tells most of them apart), with the first moves or later ones
+    // around them where they fit ("1. Bb5 O-O … 7. bxa4 …").
+    var near = []
+    for (var i = 0; i < count; i++) {
+        playing(i).forEach(function(other) {
+            if (near.indexOf(other) < 0) near.push(other)
+        })
+    }
+    near = near.filter(function(other) {
+        for (var at = 0; at < count; at++) {
+            if (!agrees(other, at)) return true
+        }
+        return false
+    })
+    var shown = [start]
+    function readsApart(other) {
+        return shown.some(function(at) { return !agrees(other, at) })
+    }
+    var left = near.filter(function(other) { return !readsApart(other) })
+    while (left.length > 0) {
+        var best = -1, most = 0
+        left.forEach(function(other) {
+            for (var at = 0; at < count; at++) {
+                if (agrees(other, at)) continue
+                var apart = left.filter(function(each) { return !agrees(each, at) }).length
+                if (apart > most || (apart === most && at < best)) { best = at; most = apart }
+                break
+            }
+        })
+        shown.push(best)
+        left = left.filter(function(other) { return !readsApart(other) })
+    }
+    shown.sort(function(a, b) { return a - b })
+    var runs = []
+    shown.forEach(function(at) {
+        var run = runs[runs.length - 1]
+        if (run && run[1] >= at) run[1] = Math.max(run[1], at + 1)
+        else runs.push([at, at + 1])
+    })
+    function spaced(runs) {
+        var last = runs[runs.length - 1]
+        return (runs[0][0] > 0 ? "… " : "") + runs.map(function(run) {
+            return numbered(run[0], run[1])
+        }).join(" … ") + (last[1] < count ? " …" : "")
+    }
+    // The first moves ahead of an early run.
+    if (runs[0][0] > 0) {
+        var headed = [[0, runs[0][1]]].concat(runs.slice(1))
+        if (fits(spaced(headed))) runs = headed
+    }
+    // Later moves after the last run, up to the end.
+    var tailRun = runs[runs.length - 1]
+    var low = tailRun[1], high = count
+    while (low < high) {
+        var to = (low + high + 1) >> 1
+        tailRun[1] = to
+        if (fits(spaced(runs))) low = to
+        else high = to - 1
+    }
+    tailRun[1] = low
+    return spaced(runs)
 }
 
 // The earliest child, as Lichess follows children[0]. Parents precede

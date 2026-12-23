@@ -1961,6 +1961,7 @@ Rectangle {
         visible: gameReviewScreen.showVariations
         darkMode: gameReviewScreen.darkMode
         lines: visible ? VariationTree.tipRows(gameReviewScreen.activeVariation) : []
+        linesPly: gameReviewScreen.currentIndex
         otherLines: visible ? VariationTree.savedRows(gameReviewScreen.reviewVariations).filter(function(line) {
             return line.ply !== gameReviewScreen.currentIndex
         }) : []

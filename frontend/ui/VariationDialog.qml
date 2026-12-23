@@ -30,27 +30,84 @@ AppDialog {
 
     Theme { id: theme; darkMode: dialog.darkMode }
 
-    // A row's title at its own weight (bold marks the current line).
-    readonly property FontMetrics lineMetrics: FontMetrics {
-        font.family: theme.fontFamily
-        font.pixelSize: theme.fontBody
-    }
-    readonly property FontMetrics boldLineMetrics: FontMetrics {
-        font.family: theme.fontFamily
-        font.pixelSize: theme.fontBody
-        font.bold: true
+    // The game ply the lines start from; a row elsewhere carries its own.
+    property int linesPly: -1
+
+    // Each line row's title by "ply:node", fitted to the row among every row
+    // shown (VariationTree.fittedLine): a long line shows from where it
+    // leaves the others instead of reading like them. A row not fitted yet
+    // shows its label.
+    property var lineTitles: ({})
+    readonly property real lineTitleWidth: startRow.titleItem.width
+    readonly property string lineFont: theme.fontFamily + " " + theme.fontBody
+    // Measured on a Text in the rows' own font, so what fits is what a row
+    // lays out whole, whatever the font's hinting. Fitting sets and reads it
+    // in a function run on change, not in a binding, so its text can change.
+    readonly property Text lineProbe: Text {
+        visible: false
+        textFormat: Text.PlainText
     }
 
-    // Lines from one position share their first moves, so a long line shows
-    // from where it leaves the others (VariationTree.fittedLine). Its glyphs
-    // (moves, numbers and "…") lay out at their advance.
-    function fittedTitle(row, rows, width, bold) {
-        if (!(width > 0)) return row.label
-        var metrics = bold ? boldLineMetrics : lineMetrics
-        return VariationTree.fittedLine(row, rows, function(text) {
-            return metrics.advanceWidth(text) <= width
-        })
+    function lineKey(ply, nodeIndex) {
+        return ply + ":" + nodeIndex
     }
+
+    // Whether each text measured fits, by weight, font and room: refitting
+    // after one list or the current line changes lays out few texts anew.
+    readonly property var fitsMeasured: ({})
+    property int fitsMeasuredCount: 0
+    function fitsRoom(text, bold, width) {
+        var key = (bold ? "b" : "r") + width + "|" + lineFont + "|" + text
+        var known = fitsMeasured[key]
+        if (known !== undefined) return known
+        lineProbe.font.family = theme.fontFamily
+        lineProbe.font.pixelSize = theme.fontBody
+        lineProbe.font.bold = bold
+        lineProbe.text = text
+        known = lineProbe.implicitWidth <= width
+        if (fitsMeasuredCount >= 4000) {
+            Object.keys(fitsMeasured).forEach(function(old) { delete fitsMeasured[old] })
+            fitsMeasuredCount = 0
+        }
+        fitsMeasured[key] = known
+        fitsMeasuredCount++
+        return known
+    }
+
+    // The current line fitted bold at the last refit.
+    property var boldNode: null
+    // only: the line rows (by node) to refit, the others keeping their titles.
+    function refitTitles(only) {
+        var width = lineTitleWidth
+        var current = lines.map(function(row) { return Object.assign({ply: linesPly}, row) })
+        var rows = current.concat(otherLines)
+        var index = VariationTree.movesAt(rows)
+        var titles = {}
+        rows.forEach(function(row, i) {
+            var key = lineKey(row.ply, row.nodeIndex)
+            if (only && !(i < current.length && only.indexOf(row.nodeIndex) >= 0) && lineTitles[key] !== undefined) {
+                titles[key] = lineTitles[key]
+                return
+            }
+            // Only the current line is bold.
+            var bold = i < current.length && currentNode === row.nodeIndex
+            titles[key] = !(width > 0) ? row.label
+                : VariationTree.fittedLine(row, rows, function(text) {
+                    return dialog.fitsRoom(text, bold, width)
+                }, index)
+        })
+        boldNode = currentNode
+        lineTitles = titles
+    }
+
+    onLinesChanged: refitTitles()
+    onOtherLinesChanged: refitTitles()
+    // Only the line that was bold and the one that is change weight.
+    onCurrentNodeChanged: refitTitles([boldNode, currentNode])
+    onLinesPlyChanged: refitTitles()
+    onLineTitleWidthChanged: refitTitles()
+    onLineFontChanged: refitTitles()
+    Component.onCompleted: refitTitles()
 
     Text {
         objectName: "variationStorageError"
@@ -94,6 +151,7 @@ AppDialog {
     }
 
     MenuRow {
+        id: startRow
         objectName: "variationStartRow"
         title: dialog.gamePositionLabel
         visible: dialog.showGamePosition
@@ -109,7 +167,7 @@ AppDialog {
         MenuRow {
             objectName: "variationLine-" + modelData.nodeIndex
             required property var modelData
-            title: dialog.fittedTitle(modelData, dialog.lines, titleItem.width, highlighted)
+            title: dialog.lineTitles[dialog.lineKey(dialog.linesPly, modelData.nodeIndex)] || modelData.label
             highlighted: dialog.currentNode === modelData.nodeIndex
             darkMode: dialog.darkMode
             onClicked: dialog.selected(modelData.nodeIndex)
@@ -134,7 +192,7 @@ AppDialog {
         MenuRow {
             objectName: "savedLine-" + modelData.ply + "-" + modelData.nodeIndex
             required property var modelData
-            title: dialog.fittedTitle(modelData, dialog.otherLines, titleItem.width, highlighted)
+            title: dialog.lineTitles[dialog.lineKey(modelData.ply, modelData.nodeIndex)] || modelData.label
             darkMode: dialog.darkMode
             onClicked: dialog.openedLine(modelData.ply, modelData.nodeIndex)
         }

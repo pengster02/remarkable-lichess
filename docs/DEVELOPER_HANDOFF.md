@@ -2078,12 +2078,115 @@ A fuzz of 400 random variation trees, 1,562 chooser rows with a random
 current line in bold:
 - At c63e63a, Qt cut 826 rows, and 194 read the same as another row in
   the same chooser.
-- Now no row is cut, none reads like another, and every line that fits
-  shows unchanged. This holds on Qt 6.4.2, 6.5.3, 6.7.3, 6.8.3, 6.9.3,
-  6.11 and 6.12.1.
+- Now no row is cut and every line that fits shows unchanged, on Qt
+  6.4.2, 6.5.3, 6.7.3, 6.8.3, 6.9.3, 6.11 and 6.12.1. This fuzz also found
+  no row reading like another, but that claim was wrong: its trees never
+  had lines meeting again, and its random numbers varied little. The
+  review below found rows that read alike, fixed in Round 233b.
 
 The new tests pass on the same seven Qt versions. The full suites pass
 4,504 of 4,504 on Qt 6.4.2 and 6.12.1, with no binding loop.
+
+An independent review of e82db2f found one defect and two risks.
+- Defect: rows could still read alike when lines meet again after other
+  moves. Each row's start was pushed past where it leaves such a line by
+  a closer line of its own. Three repros:
+  - The Closed Ruy Lopez played with 5. O-O b5 6. Bb3 Be7 7. Re1: both
+    move orders read "… 7… d6 8. c3 O-O 9. h3 Nb8 10. d4 Nbd7".
+  - 1. d4 Nf6 2. c4 and 1. c4 Nf6 2. d4, each to the same two ends: both
+    read "… 4… O-O 5. Bd3 d5 6. Nf3 c5 7. O-O Nc6". These read apart at
+    c63e63a, so this was a regression.
+  - Lines saved from the start and after 2… Nf6 that go on alike, as
+    "Elsewhere in the game" rows: both read "… 5. Bg5 O-O 6. e3 h6
+    7. Bh4 b6 8. cxd5".
+- Risk: what fit was measured with `FontMetrics.advanceWidth`, but a row
+  lays its title out with the font's hinting. Under full hinting the two
+  differed by −5 to +3 px, so Qt could still cut a fitted title: one with
+  an advance of 739 px laid out at 742 px in a 740 px row.
+- Risk: opening the chooser took 3–4 times as long, since every row
+  searched for its start one move at a time. With 200 rows of 36 plies it
+  went from 78 ms to 322 ms.
+- The rest held: move numbers over 4,000 random trees, row matching, no
+  binding loop, and the shapes of the other users of the tree.
+
+Round 233b fixes all three.
+- The rule: every title shows at least one move that no other row plays at
+  that ply. Rows from different positions are compared by game ply; the
+  dialog's new `linesPly` gives the ply its current lines start from.
+  Move numbers fix the ply of every move shown, so two titles that follow
+  the rule can never match.
+- `VariationTree.fittedLine` tries these forms in order:
+  1. The whole line.
+  2. The end, from where it leaves the lines of its own position, or from
+     before a row that ends the same way parts from it.
+  3. Either the line's first moves, " … " and its end ("1. d4 … 5. Bd3 d5
+     6. Nf3 c5 7. O-O Nc6"), or the cut after a whole move from where it
+     parts. Whichever shows more moves wins.
+  4. Last, single moves apart with as much around them as fits
+     ("1. Bb5 O-O … 7. bxa4 …"). In the fuzz this form never appeared in
+     a 740 px row.
+- The dialog fits every title in one pass over both lists (`refitTitles`).
+  The pass runs on a change to the lines, the saved lines, `linesPly`,
+  the current line, the room or the font.
+- It measures on a hidden Text in the rows' font and weight (`lineProbe`),
+  so a title fits exactly when its row lays it out whole, whatever the
+  hinting. A binding cannot set a Text's text and read its width without
+  a loop, so the pass runs from handlers.
+- A new current line refits only the two rows whose weight changes.
+- Each measured fit is kept, by weight, room, font and text, up to 4,000
+  of them.
+- Start and end moves are found by binary search.
+- Cost with 200 rows of 36 plies: opening takes 150 ms the first time and
+  128 ms after (79 ms at c63e63a, 380 ms at e82db2f, on this machine), and
+  a new current line takes 6 ms. With 12 rows, opening takes 6–9 ms.
+- Left as it was: `deleteVariationFrom` stores the trimmed lines before it
+  closes the chooser, so the rows refit once just before it closes. With
+  the kept fits, that pass lays out few texts.
+
+New tests, all additive:
+- `tst_variation_tree.qml`:
+  - `test_linesThatMeetAgainStillReadApart`: the three repros, in a room
+    counted in characters.
+  - `test_fittedLinesReadApartAndShowOnlyTheirOwnMoves`: 80 random trees
+    with move orders swapped and lines saved later that go on alike, in
+    rooms of 12 to 48 characters. Every title reads apart and shows only
+    its own moves at their plies. A title that fits is whole exactly
+    where its line fits. From 32 characters up, every title fits.
+- `tst_variation_rows.qml`, a new file for the dialog:
+  - Every row is fitted to the room each row's title has, on all six
+    canvases, with and without the start row.
+  - Lines that meet again read apart at either weight, each as a Text at
+    its weight lays it out.
+  - A new current line refits only the rows that change weight.
+  - Less room refits every title.
+- `tst_review_explore.qml`:
+  - `test_linesSavedAtTwoMovesReadApartInTheChooser`: from the start and
+    from after 2… Nf6, the chooser shows the same four titles, apart and
+    whole.
+  - It fails if the screen's `linesPly` binding is removed.
+- All of them fail on e82db2f:
+  - Both new tree tests.
+  - 15 of the 17 in the new file.
+  - The Review test, which reads four rows alike.
+- They pass on Qt 6.4.2, 6.5.3, 6.7.3, 6.8.3, 6.9.3, 6.11 and 6.12.1.
+
+A new fuzz of the chooser: 300 trees per seed, with a fixed random-number
+generator. It covers move orders swapped, lines saved elsewhere that go on
+as the current ones, and a random current line in bold.
+- Seeds 233, 7, 99 and 4242 give 12,409 rows. They ran on Qt 6.4.2 and
+  6.12.1, plain and under full hinting. Not one row is cut by Qt. None is
+  whole without fitting or cut where its line fits. None reads like
+  another, and none shows a move that is not its line's at that ply.
+- The same fuzz on e82db2f finds 39 rows alike (seed 233), and 6 cut
+  under full hinting.
+- At a 600 px canvas, which no reMarkable has, 43 of 3,051 rows overflow.
+  All of them are in the last, single-move form, and none reads alike.
+- For full hinting, point `FONTCONFIG_FILE` at a fonts.conf that includes
+  `/etc/fonts/fonts.conf` and assigns `hinting` true, `hintstyle`
+  `hintfull` and `autohint` false in a `<match target="font">`.
+
+The full suites pass 4,524 of 4,524 on Qt 6.4.2 and 6.12.1, with no script
+error and no binding loop.
 
 ## Run locally
 
