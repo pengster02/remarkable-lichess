@@ -1934,6 +1934,16 @@ before), every one broken at a mark, and the same 1,023 elided, on both.
 With the change the full suites pass 4,496 of 4,496 on Qt 6.4.2 and
 6.12.1 with no binding loop, and both new tests pass on Qt 6.5.3, 6.7.3,
 6.8.3, 6.9.3 and 6.11 too.
+The overhang depends on the size: across every third of those names, a
+Text its measure rounded up wide elides about 100 of 2,370 at 30 px
+(regular or bold) and at 56 px bold, none at 36 or 44 px, and none at any
+of these sizes with 2 px more (where it shows, a laid-out line is its
+measure plus exactly 1 px: "Amazon Attack" measures 213.63 px and lays
+out 214.63 at 30 px). So the widths set to a measure at 36 px
+stay as they are: the player bar's status (which wraps or steps down
+rather than eliding; none of 479 statuses and names did either at its
+measure), the pager's counter (none of 120 page counts cut), a choice
+tile's label and Withdraw's.
 
 ## Run locally
 
