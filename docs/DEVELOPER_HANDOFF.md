@@ -2015,6 +2015,37 @@ Results:
 - The new tests and Round 231's edge tests pass on Qt 6.5.3, 6.7.3,
   6.8.3, 6.9.3 and 6.11 too.
 
+An independent review of b2a9bd4 found no defects. It ran these probes on
+Qt 6.4.2 and 6.12.1, and both versions gave the same results.
+- TopBar scan: 23,760 bars (396 titles × six bar widths × five chip
+  states × account shown or hidden).
+  - None broke inside a part, cut a two-line title, or cut a title while
+    Back kept its label.
+  - The 2,552 titles cut short are the same set as at c2ddb0e: titles too
+    wide even beside the chevron alone, beside chips at 954 px.
+- Dense room sweeps, about 369,000 bars per mode, found the same, and so
+  did 118,520 bars at each threshold ±1/64 px.
+- `<=` against the laid-out width is exact for HorizontalFit (44→30 and
+  30→30) and for word-wrapped text, at fractional x positions.
+- Review's judged-move rows, 22 opening names in 0.41 px steps, and the
+  New game tiles across grid widths 700–1100 px showed no cut where the
+  whole text fits.
+- No binding loop. A title change now re-runs the two-line plan about
+  2.3 times, against about 1.2 before. This happens within one event and
+  only on navigation.
+- The app's tree walkers skip `visible: false` items, and no hidden copy
+  sits in a positioner.
+
+A tip from the review for probes like these: Back's Row and the chip row
+are positioners, so they update their width only when polished. A probe
+that changes the label or chip without rendering must call
+`forceLayout()` on them first.
+
+Four seeds of the stock monkey on b2a9bd4, two on Qt 6.12.1 (2321, 2322)
+and two on 6.4.2 (2323, 2324), took about 2,960 steps each. They used the
+Round 219 harvest; the protocol is unchanged since 17 December. All pass,
+with no warning and no binding loop.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
