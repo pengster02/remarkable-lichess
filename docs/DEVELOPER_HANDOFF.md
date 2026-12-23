@@ -1843,7 +1843,37 @@ Round 194's chip titles still take Back's label. New test in
 seven finished descriptions on the six canvases; on the code before it
 fails the 954 px row. With the change the overlays fuzz finds nothing cut,
 and the Game actions fuzz only Round 196's 20-character names on the
-landscape player cards.
+landscape player cards. At 73be1b8 the full suites pass 4,481 of 4,481 on
+Qt 6.4.2 and 6.12.1 with no binding loop, and the new test passes on Qt
+6.5.3, 6.7.3, 6.8.3, 6.9.3 and 6.11 too.
+
+Round 230: an independent review of the top bar and tile changes since
+9d5e163 found that Round 229's two-line title could break inside a part.
+The plan gave the title the wider of its two lines, and where the clock
+was the wider (a two-part title, or where only the first mark fitted),
+word wrap filled the first line with the clock's first words: on the
+1404 px bar beside the "Unsaved variations · Reopen" chip a finished
+"Casual Classical • 30 min + 20 sec/move" read "Casual Classical • 30" /
+"min + 20 sec/move", where 9d5e163 had shown it whole on one line beside
+Back's chevron (32 such breaks in 797 two-line layouts of its scan). The
+width now falls between the first line and the first line with the next
+word, as `ChessDisplay.partLineWidths` sets the Game actions
+description's, and the second line must fit in it, with 2 px to spare on
+either line (the review measured a laid-out line up to 1 px wider than its
+metrics); a title with no such break keeps one line, beside the chevron
+where it needs the room, as before Round 229. New test in
+`tst_top_bar.qml`, `test_aTwoLineTitleBreaksOnlyAfterAMark`: seven
+descriptions beside four chips (and none) on the six bar widths, every
+two-line title broken only where word wrap must break it at a mark; on
+73be1b8 it fails the 954 and 1404 px rows. The review found nothing else
+in the title's weight, its re-layout when the bar changes, Back's label
+or the tiles' centring. With the change, the ten files that show the top
+bar (`tst_top_bar` 42, `tst_top_corner_layout` 38, `tst_live_layout` 197,
+`tst_text_bounds` 548, `tst_touch_bounds` 290, `tst_game_history_screen`
+122, `tst_game_review_layout` 87, `tst_review_explore` 45,
+`tst_startup_screen` 13, `tst_design_system` 11) pass on Qt 6.4.2 and
+6.12.1 with no binding loop; the overlays fuzz finds nothing cut, and the
+Game actions fuzz only Round 196's four landscape names.
 
 ## Run locally
 

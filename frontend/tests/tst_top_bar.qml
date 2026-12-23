@@ -586,6 +586,72 @@ TestCase {
         }
     }
 
+    // A game's description on two lines breaks only after a " • ": the
+    // first line fits, adding the next word would not, and the rest fits on
+    // the second. A clock wider than what comes before it would be pulled
+    // up a word ("Casual Classical • 30" / "min + 20 sec/move"); such a
+    // title keeps one line, beside Back's chevron where it needs the room
+    // (round 229's review).
+    TextMetrics { id: titleLine }
+
+    function test_aTwoLineTitleBreaksOnlyAfterAMark_data() {
+        return [{tag: "954", width: 954}, {tag: "1404", width: 1404}, {tag: "1620", width: 1620},
+                {tag: "1696", width: 1696}, {tag: "1872", width: 1872}, {tag: "2160", width: 2160}]
+    }
+
+    function test_aTwoLineTitleBreaksOnlyAfterAMark(data) {
+        var titles = ["Casual Classical • 30 min + 20 sec/move",
+                      "Rated Correspondence • King of the Hill • 14 days/move",
+                      "Casual Classical • Horde • 180 min + 180 sec/move",
+                      "Rated Blitz • 3 min + 2 sec/move",
+                      "Casual Classical • From Position • 180 min + 180 sec/move",
+                      "Rated Rapid • Chess960 • 15 min + 10 sec/move",
+                      "Casual Correspondence • From Position • 14 days/move"]
+        var chips = ["", "Unsaved variations · Reopen", "Draft retry available shortly", "Unsaved variations (3)"]
+        var twoLines = 0
+        for (var c = 0; c < chips.length; ++c) {
+            for (var t = 0; t < titles.length; ++t) {
+                var bar = createTemporaryObject(chipBarComponent, testCase,
+                                                {width: data.width, title: titles[t], chipText: chips[c]})
+                verify(bar && waitForRendering(bar))
+                var title = findChild(bar, "topBarTitle")
+                var back = findChild(bar, "topBarBackButton")
+                var where = titles[t] + " beside '" + chips[c] + "' on " + data.width
+                verify(title.x >= rightOf(back), where + " starts under Back")
+                if (title.lineCount < 2) continue
+                ++twoLines
+                verify(!title.truncated, where + " is cut short on two lines")
+                titleLine.font.family = title.font.family
+                titleLine.font.pixelSize = title.font.pixelSize
+                titleLine.font.bold = title.font.bold
+                var parts = titles[t].split(" • ")
+                var breaks = false
+                for (var k = 1; k < parts.length && !breaks; ++k) {
+                    var head = parts.slice(0, k).join(" • ") + " •"
+                    titleLine.text = head
+                    var headWidth = titleLine.advanceWidth
+                    titleLine.text = head + " " + parts[k].split(" ")[0]
+                    var withNextWord = titleLine.advanceWidth
+                    titleLine.text = parts.slice(k).join(" • ")
+                    var tailWidth = titleLine.advanceWidth
+                    breaks = headWidth <= title.width && withNextWord > title.width && tailWidth <= title.width
+                }
+                verify(breaks, where + " breaks inside a part in " + title.width + " px")
+            }
+        }
+        // The case the review found: on 1404 px beside the chip, the clock
+        // is wider than "Casual Classical •", and the title keeps one line.
+        if (data.width === 1404) {
+            var kept = createTemporaryObject(chipBarComponent, testCase,
+                                             {width: 1404, title: titles[0], chipText: chips[1]})
+            verify(kept && waitForRendering(kept))
+            var keptTitle = findChild(kept, "topBarTitle")
+            compare(keptTitle.lineCount, 1)
+            verify(!keptTitle.truncated, titles[0] + " is cut short in " + keptTitle.width + " px")
+        }
+        if (data.width === 954) verify(twoLines > 0, "no title took two lines on 954")
+    }
+
     // Beside a long chip ("Unsaved variations · Reopen") a short title had
     // 94 px of a 954 px bar, too little for "History" even at the caption
     // size. Back then shows only its chevron, still a full touch target that
