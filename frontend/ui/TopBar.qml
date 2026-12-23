@@ -152,25 +152,27 @@ Rectangle {
                 captionRegularFont.font.pixelSize !== theme.fontCaption ||
                 captionBoldFont.font.family !== captionRegularFont.font.family) return null
         if (Math.ceil(captionRegularFont.advanceWidth(title)) <= room) return null
-        // Word wrap fills the first line while words fit, so the width
-        // falls between the first line and the first line with the next
-        // word, as ChessDisplay.partLineWidths sets the Game actions
-        // description's (the font's rounding cannot move the break), and the
-        // second line must fit in that width: a clock wider than what comes
-        // before it would otherwise pull its first words up ("Casual
-        // Classical • 30" / "min + 20 sec/move"). Those titles keep one line.
+        // Word wrap fills the first line while words fit, so both lines
+        // must fit in a width narrower than the first line with the next
+        // word: a clock wider than that would pull its first words up
+        // ("Casual Classical • 30" / "min + 20 sec/move"), and such a title
+        // keeps one line. The width falls midway between the wider line
+        // and that, as ChessDisplay.partLineWidths sets the Game actions
+        // description's, 2 px or more from each (a laid-out line measured up
+        // to 1 px wider than its metrics here), so the font's rounding
+        // cannot move the break.
         var parts = title.split(" • ")
         for (var weight = 0; weight < 2; ++weight) {
             var metrics = weight === 0 ? captionBoldFont : captionRegularFont
             for (var k = parts.length - 1; k >= 1; --k) {
                 var headText = parts.slice(0, k).join(" • ") + " •"
-                var head = metrics.advanceWidth(headText)
-                var withNextWord = metrics.advanceWidth(headText + " " + parts[k].split(" ")[0])
-                var tail = metrics.advanceWidth(parts.slice(k).join(" • "))
-                var width = Math.min(room, (head + withNextWord) / 2)
-                // 2 px apart from either line: a laid-out line measured up
-                // to 1 px wider than its metrics here.
-                if (head + 2 <= width && tail + 2 <= width && withNextWord >= width + 2)
+                var lines = Math.max(metrics.advanceWidth(headText),
+                                     metrics.advanceWidth(parts.slice(k).join(" • ")))
+                // Word wrap may also break after a hyphen ("Three-" / "check").
+                var nextWord = parts[k].split(" ")[0].replace(/-.*/, "-")
+                var withNextWord = metrics.advanceWidth(headText + " " + nextWord)
+                var width = Math.min(room, (lines + withNextWord) / 2)
+                if (lines + 2 <= width && withNextWord >= width + 2)
                     return {width: width, bold: weight === 0}
             }
         }

@@ -1850,30 +1850,57 @@ Qt 6.4.2 and 6.12.1 with no binding loop, and the new test passes on Qt
 Round 230: an independent review of the top bar and tile changes since
 9d5e163 found that Round 229's two-line title could break inside a part.
 The plan gave the title the wider of its two lines, and where the clock
-was the wider (a two-part title, or where only the first mark fitted),
-word wrap filled the first line with the clock's first words: on the
-1404 px bar beside the "Unsaved variations · Reopen" chip a finished
-"Casual Classical • 30 min + 20 sec/move" read "Casual Classical • 30" /
-"min + 20 sec/move", where 9d5e163 had shown it whole on one line beside
-Back's chevron (32 such breaks in 797 two-line layouts of its scan). The
-width now falls between the first line and the first line with the next
-word, as `ChessDisplay.partLineWidths` sets the Game actions
-description's, and the second line must fit in it, with 2 px to spare on
-either line (the review measured a laid-out line up to 1 px wider than its
-metrics); a title with no such break keeps one line, beside the chevron
-where it needs the room, as before Round 229. New test in
-`tst_top_bar.qml`, `test_aTwoLineTitleBreaksOnlyAfterAMark`: seven
-descriptions beside four chips (and none) on the six bar widths, every
-two-line title broken only where word wrap must break it at a mark; on
-73be1b8 it fails the 954 and 1404 px rows. The review found nothing else
-in the title's weight, its re-layout when the bar changes, Back's label
-or the tiles' centring. With the change, the ten files that show the top
-bar (`tst_top_bar` 42, `tst_top_corner_layout` 38, `tst_live_layout` 197,
-`tst_text_bounds` 548, `tst_touch_bounds` 290, `tst_game_history_screen`
+was the wider, word wrap filled the first line with the clock's first
+words: on the 1404 px bar beside the "Unsaved variations · Reopen" chip a
+finished "Casual Classical • 30 min + 20 sec/move" read "Casual Classical
+• 30" / "min + 20 sec/move", where 9d5e163 had shown it whole on one line
+beside Back's chevron (32 such breaks in 797 two-line layouts of its
+scan). Both lines must now fit in a width narrower than the first line
+plus the next word, and the width falls midway between the wider line and
+that, 2 px or more from each (the review measured a laid-out line up to 1
+px wider than its metrics), as `ChessDisplay.partLineWidths` sets the Game
+actions description's. A clock wider than that keeps the title on one
+line, beside the chevron where it needs the room, as before Round 229; a
+clock wider than the first line but narrower than it plus the next word
+still takes two ("Blitz • Antichess •" / "3 min + 2 sec/move" beside
+"Opening draft…" on 954 px, which a first cut of this round, 623b743,
+showed cut short). Word wrap also breaks after a hyphen, so the next word
+of "Three-check" is "Three-": counted whole, a finished "Rated
+Correspondence • Three-check • 14 days/move" beside Back on the 954 px bar
+broke as "… • Three-" / "check • 14 days/move". The review's scan now
+finds 765 two-line titles, every one broken at a mark. Checked on fresh
+bars, each of the 14 titles it still finds cut (all beside a chip) was cut
+at 9d5e163 too, and 73be1b8 had broken each inside a part.
+
+`partLineWidths` had the same two gaps. It now takes the next word up to a
+hyphen, keeps each width within the text's, and takes a slack that the
+Game actions description sets to 2 px: at 455 px, "Casual Unlimited •
+Three-check" fitted by its font's measure but not as laid out, and wrapped
+as "Casual Unlimited • Three-" / "check". Across 4,672 widths where every
+part fits, the description now always breaks at a mark (one break inside
+a part before), on Qt 6.4.2 and 6.12.1.
+
+New tests, all additive: in `tst_top_bar.qml`,
+`test_aTwoLineTitleBreaksOnlyAfterAMark` (seven descriptions beside four
+chips and none, six bar widths, every two-line title's width between its
+first line and that line plus the next word) and
+`test_aTwoLineTitleBreaksAtAMarkAsLaidOut` (the break read off a hidden
+copy's laid-out line widths, hyphenated titles included; it fails on
+73be1b8's mid-clock break, on 623b743's cut "Blitz • Antichess" title and
+on this round's rule without the hyphen); in `tst_chess_display.qml`,
+`test_partLineWidthsBreakAfterAHyphenAndKeepSlack`, which fails on the
+previous `partLineWidths`. The review found nothing else in the title's
+weight, its re-layout when the bar changes, Back's label or the tiles'
+centring. A chip whose text changes on a live bar re-lays the title out
+as a fresh bar does.
+With the change, 13 files (`tst_top_bar` 48, `tst_chess_display` 62,
+`tst_top_corner_layout` 38, `tst_live_layout` 197, `tst_text_bounds` 548,
+`tst_board_prompts` 221, `tst_touch_bounds` 290, `tst_game_history_screen`
 122, `tst_game_review_layout` 87, `tst_review_explore` 45,
-`tst_startup_screen` 13, `tst_design_system` 11) pass on Qt 6.4.2 and
-6.12.1 with no binding loop; the overlays fuzz finds nothing cut, and the
-Game actions fuzz only Round 196's four landscape names.
+`tst_startup_screen` 13, `tst_design_system` 11, `tst_app_message_routing`
+934) pass on Qt 6.4.2 and 6.12.1 with no binding loop; the overlays fuzz
+finds nothing cut, and the Game actions fuzz only Round 196's four
+landscape names.
 
 ## Run locally
 

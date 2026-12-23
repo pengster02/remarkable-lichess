@@ -561,4 +561,22 @@ TestCase {
         compare(display.partLineWidths(text, " • ", 20, count), [(17 + 22) / 2, (15 + 19) / 2])
         compare(display.partLineWidths("", " • ", 20, count), [])
     }
+
+    // Word wrap also breaks after a hyphen, so "Three-check" offers
+    // "Three-" as the next word; and a line fits only `slack` short of the
+    // width, as Text can lay one out a pixel wider than its advance. Without
+    // either, "Casual Unlimited • Three-" / "check" (round 230).
+    function test_partLineWidthsBreakAfterAHyphenAndKeepSlack() {
+        var count = function(candidate) { return candidate.length }
+        // "Rated Rapid •" (13) / "Three-check • 10 min": the width falls
+        // short of "Rated Rapid • Three-" (20), not "… Three-check" (25).
+        compare(display.partLineWidths("Rated Rapid • Three-check • 10 min", " • ", 20, count), [(13 + 20) / 2])
+        // 30 characters in 30: whole without slack, at the mark with it.
+        compare(display.partLineWidths("Casual Unlimited • Three-check", " • ", 30, count), [])
+        compare(display.partLineWidths("Casual Unlimited • Three-check", " • ", 30, count, 2), [(18 + 25) / 2])
+        // No width is wider than the text's own.
+        compare(display.partLineWidths("Ab • Cdefghijklmnopqrst", " • ", 20, function(candidate) {
+            return candidate.length === 4 ? 4 : 50
+        }), [20])
+    }
 }

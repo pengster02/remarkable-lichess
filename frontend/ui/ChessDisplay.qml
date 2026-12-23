@@ -399,23 +399,28 @@ QtObject {
     // line and the line plus the next word, so the font's rounding cannot
     // move the break. A part wider than `width` wraps between its words from
     // there on. The last line needs no width. `measure(string)` gives a single
-    // line's advance.
-    function partLineWidths(text, separator, width, measure) {
+    // line's advance. A line counts as fitting only `slack` short of `width`
+    // (none if left out): Text can lay a line out a pixel wider than its
+    // font's advance, and a line that fitted by a hair then wrapped inside a
+    // part ("Casual Unlimited • Three-" / "check" at 455 px, round 230).
+    // Word wrap also breaks after a hyphen, so the next word ends there.
+    function partLineWidths(text, separator, width, measure, slack) {
         var parts = String(text).split(separator)
         var mark = separator.replace(/\s+$/, "")
         var gap = separator.slice(mark.length)
+        var room = width - (slack || 0)
         var widths = []
         var line = ""
         for (var index = 0; index < parts.length; index++) {
             var piece = parts[index] + (index < parts.length - 1 ? mark : "")
             var next = line ? line + gap + piece : piece
-            if (measure(next) <= width) {
+            if (measure(next) <= room) {
                 line = next
                 continue
             }
             if (line) {
-                var nextWord = parts[index].split(" ")[0]
-                widths.push((measure(line) + measure(line + gap + nextWord)) / 2)
+                var nextWord = parts[index].split(" ")[0].replace(/-.*/, "-")
+                widths.push(Math.min(width, (measure(line) + measure(line + gap + nextWord)) / 2))
             }
             if (measure(piece) > width) return widths
             line = piece

@@ -652,6 +652,67 @@ TestCase {
         if (data.width === 954) verify(twoLines > 0, "no title took two lines on 954")
     }
 
+    // The same break read off Text's own layout: a hidden copy of the
+    // title reports each line's natural width, matched to the text up to a
+    // space or a hyphen, as word wrap breaks after either ("Unlimited •
+    // Three-" / "check"). A clock wider than what comes before it still
+    // takes two lines where the first line plus the clock's first word is
+    // wider again ("Blitz • Antichess •" / "3 min + 2 sec/move" beside
+    // "Opening draft…" on 954 px, which 623b743 cut short).
+    Text {
+        id: laidOutTitle
+        visible: false
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        property var naturalWidths: []
+        onLineLaidOut: (line) => {
+            var widths = line.number === 0 ? [] : naturalWidths.slice(0, line.number)
+            widths.push(line.implicitWidth)
+            naturalWidths = widths
+        }
+    }
+    TextMetrics { id: laidOutPrefix }
+
+    function test_aTwoLineTitleBreaksAtAMarkAsLaidOut_data() {
+        return [{tag: "954", width: 954}, {tag: "1404", width: 1404}, {tag: "1620", width: 1620},
+                {tag: "1696", width: 1696}, {tag: "1872", width: 1872}, {tag: "2160", width: 2160}]
+    }
+
+    function test_aTwoLineTitleBreaksAtAMarkAsLaidOut(data) {
+        var titles = ["Unlimited • Three-check", "Rated Correspondence • Three-check • 14 days/move",
+                      "Casual Correspondence • Three-check • 1 day/move", "Casual Classical • Three-check • 180 min + 180 sec/move",
+                      "Blitz • Antichess • 3 min + 2 sec/move", "Rated UltraBullet • 15 sec + 0 sec/move",
+                      "Classical • Atomic • 30 min + 20 sec/move", "Casual Classical • 30 min + 20 sec/move"]
+        var chips = ["", "Unsaved variations · Reopen", "Draft retry available shortly", "Unsaved variations (3)", "Opening draft…"]
+        for (var c = 0; c < chips.length; ++c) {
+            for (var t = 0; t < titles.length; ++t) {
+                var bar = createTemporaryObject(chipBarComponent, testCase,
+                                                {width: data.width, title: titles[t], chipText: chips[c]})
+                verify(bar && waitForRendering(bar))
+                var title = findChild(bar, "topBarTitle")
+                var where = titles[t] + " beside '" + chips[c] + "' on " + data.width
+                if (data.width === 954 && chips[c] === "Opening draft…" && t >= 4 && t <= 5)
+                    verify(!title.truncated, where + " is cut short in " + title.width + " px")
+                if (title.lineCount < 2) continue
+                verify(!title.truncated, where + " is cut short on two lines")
+                laidOutTitle.font = title.font
+                laidOutTitle.width = title.width
+                laidOutTitle.text = ""
+                laidOutTitle.text = titles[t]
+                compare(laidOutTitle.naturalWidths.length, 2, where)
+                laidOutPrefix.font = title.font
+                var best = "", bestGap = 1e9
+                for (var i = 1; i < titles[t].length; ++i) {
+                    if (titles[t][i] !== " " && titles[t][i - 1] !== "-") continue
+                    laidOutPrefix.text = titles[t].slice(0, i)
+                    var gap = Math.abs(laidOutPrefix.advanceWidth - laidOutTitle.naturalWidths[0])
+                    if (gap < bestGap) { bestGap = gap; best = laidOutPrefix.text }
+                }
+                verify(/ •$/.test(best), where + " breaks after '" + best + "'")
+            }
+        }
+    }
+
     // Beside a long chip ("Unsaved variations · Reopen") a short title had
     // 94 px of a 954 px bar, too little for "History" even at the caption
     // size. Back then shows only its chevron, still a full touch target that

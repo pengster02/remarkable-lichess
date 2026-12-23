@@ -3150,7 +3150,7 @@ Rectangle {
                 if (line.number === 0)
                     partLineWidths = chessDisplay.partLineWidths(text, " • ", width, function(candidate) {
                         return gameActionsDescriptionMetrics.advanceWidth(candidate)
-                    })
+                    }, 2)
                 if (line.number < partLineWidths.length) line.width = partLineWidths[line.number]
             }
         }
