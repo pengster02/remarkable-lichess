@@ -1708,7 +1708,25 @@ the result card and its Show last position button said the rest. New tests in
 canvases; Rematch, Accept rematch, Last position and Accepting…) and
 `test_theUnavailableFinishNoticeIsNeverCut` (six canvases × five endings,
 through the backend's `FinalPositionUnavailable` and Show last position).
-On the code before they fail 3 and 14 rows.
+On the code before they fail 3 and 14 rows. At 9e78850 the full suites
+pass 4,397 of 4,397 on Qt 6.4.2 and 6.12.1, with no binding loop or script
+warning.
+
+Round 225 fuzzed Review the same way: random finished games from History
+(long names, titles, provisional ratings, variants, long openings,
+accuracies, clocks, evaluations and judgments, 0 to 121 plies), stepped
+through on the six canvases, found nothing cut in 468 states. A second pass
+opened the opening explorer, cloud evaluations and Explore mode on each
+step, with Lichess's longest values and its lookup failures. Its only cut
+was the explorer's move column: a move is bold, shrinks to the caption size
+at most, and its column left 130 px, while a promotion with check
+("gxh8=Q+") or a queen named by its square ("Qh4xh4+") needs up to 139.
+The column now takes the widest move listed (the dialog measures them),
+and the White / Draw / Black bar beside it gives way, still at least a
+finger wide. New test in `tst_opening_explorer.qml`:
+`test_everyListedMoveShowsWhole` (five long moves on the six canvases),
+which fails 18 rows on the code before. With it the explorer pass finds
+nothing cut in 499 states.
 
 ## Run locally
 

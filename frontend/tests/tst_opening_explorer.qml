@@ -248,4 +248,46 @@ TestCase {
         compare(marker.font.letterSpacing, 1)
         compare(bar.x + bar.width, marker.x - theme.spacingSmall)
     }
+
+    // The longest moves Lichess writes are seven characters: a promotion with
+    // check or mate, or a queen named by its square. In bold at the caption
+    // size they need up to 139 px, and the standard move column left 130, so
+    // they lost their end (round 225). The column takes the widest listed;
+    // the bar beside it gives way and still shows the split.
+    Item { id: canvas }
+
+    function test_everyListedMoveShowsWhole_data() {
+        var sizes = [[954, 1696], [1696, 954], [1620, 2160], [2160, 1620], [1404, 1872], [1872, 1404]]
+        var rows = []
+        for (var size of sizes)
+            for (var san of ["gxh8=Q+", "exd8=Q#", "Qh4xh4+", "Nbxd7+", "O-O-O+"])
+                rows.push({tag: size[0] + "x" + size[1] + " " + san, width: size[0], height: size[1], san: san})
+        return rows
+    }
+
+    function test_everyListedMoveShowsWhole(data) {
+        canvas.width = data.width
+        canvas.height = data.height
+        var dialog = createTemporaryObject(dialogComponent, canvas, {canTryMove: true})
+        verify(dialog)
+        dialog.lookup = ready([move("e2e4", "e4", 52000, 31000, 40000), move("g7h8q", data.san, 1234567, 89, 98765)])
+        verify(waitForRendering(dialog))
+        for (var uci of ["e2e4", "g7h8q"]) {
+            var row = findChild(dialog, "openingMove-" + uci)
+            verify(row && row.visible, uci)
+            var san = findChild(row, "openingMoveSan")
+            verify(!san.truncated, san.text + " is cut short in " + san.width + " px")
+            verify(san.contentWidth <= san.width + 0.5, san.text)
+            compare(san.text, uci === "e2e4" ? "e4" : data.san)
+            var games = findChild(row, "openingMoveGames")
+            verify(!games.truncated && games.contentWidth <= games.width + 0.5, games.text)
+            var bar = findChild(row, "openingMoveResults")
+            verify(bar.x >= games.x + games.width - 0.5)
+            verify(bar.width >= theme.touchTarget, bar.width)
+            verify(bar.x + bar.width <= row.width, uci)
+        }
+        // Every row keeps one column edge.
+        compare(findChild(findChild(dialog, "openingMove-e2e4"), "openingMoveGames").x,
+                findChild(findChild(dialog, "openingMove-g7h8q"), "openingMoveGames").x)
+    }
 }

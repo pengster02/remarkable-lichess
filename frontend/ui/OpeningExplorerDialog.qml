@@ -13,13 +13,25 @@ AppDialog {
     property string cooldownMessage: ""
     property bool canTryMove: false
     readonly property var statistics: lookup && lookup.phase === "ready" ? lookup.data : null
-    readonly property real sanColumnWidth: theme.touchTarget * 1.6
+    // Wide enough for the widest move listed at the smallest size its row
+    // shrinks to. A promotion with check ("gxh8=Q+") or a queen named by its
+    // square ("Qh4xe1+") needs up to 139 px in bold at 30 px, and the
+    // standard column leaves 130 (round 225); the bar beside it gives way.
+    readonly property real sanColumnWidth: {
+        var widest = 0
+        var moves = dialog.statistics ? dialog.statistics.moves : []
+        for (var i = 0; i < moves.length; i++)
+            widest = Math.max(widest, sanMetrics.advanceWidth(moves[i].san || ""))
+        return Math.max(theme.touchTarget * 1.6, Math.ceil(widest) + theme.spacingSmall + 1)
+    }
     readonly property real gamesColumnWidth: theme.touchTarget * 1.9
     signal databaseSelected(string database)
     signal lookupRequested()
     signal moveSelected(string uci)
 
     Theme { id: theme; darkMode: dialog.darkMode }
+    // OpeningMoveRow's move: bold, fitted down to the caption size.
+    FontMetrics { id: sanMetrics; font.family: theme.fontFamily; font.pixelSize: theme.fontSmall; font.bold: true }
 
     function games(stats) {
         return stats.white + stats.draws + stats.black
