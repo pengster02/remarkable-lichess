@@ -1769,6 +1769,46 @@ selection. New test in `tst_text_bounds.qml`,
 modes; on the code before it fails those seven rows. With the change the
 pass finds nothing cut.
 
+The same fuzz over Settings (272 states and pages: every option, the open
+choice lists, account names, version strings, save and sign-out failures
+in the backend's words, sign-out pending, paper and dark) finds only the
+artificial 20-W account name cut, as Round 196 accepted. Over the sign-in
+screen (99 states: QR and token entry, every phase, the shown link,
+cooldowns, saved sign-in errors, the sign-out note, failures in the
+backend's words) it finds nothing cut.
+
+Round 228 fuzzed the board's Game actions menu: 118 states and pages on
+the six canvases, paper and dark, each a random mix of draw and takeback
+offers both ways, a claimable draw, a gone opponent's claim, gifts with
+and without their wait, berserk, abort, the action cooldown, Resign or
+Abort armed, a lost stream, finished games with each rematch, every speed.
+Nothing in the menu was cut. Behind it, the 954 px bar cut the board's
+title: Lichess plays From Position games casual only, so the longest title
+a live game has is "Casual Classical • From Position • 180 min + 180
+sec/move", 851 px in bold at the caption size, and the bar leaves it 841
+(Round 193 measured the rated wording, which fits at 836). The title now
+gives up its weight only where bold would still be cut, as a time-control
+tile does; every other title keeps its weight and size. New test in
+`tst_live_layout.qml`, `test_theLongestCasualTitleShowsWhole`, on all six
+canvases; on the code before it fails the 954 px row. The fuzz's other
+cut is Round 196's: a 20-character name beside a title and a rating on a
+landscape player card has 283-350 px, less than it needs at the caption
+size, and elides there, as `test_aLongNameStepsDownOnAPlayerCard` pins.
+
+An independent review of the UI changes since 0389cef (Rounds 221-227)
+found one fault in Round 227: the tile's caption had grown wider than its
+clock, and a column lays its lines out from its left edge, so every
+clock sat 6 px left of its tile's centre. Both lines are now centred. New
+test in `tst_text_bounds.qml`, `test_aTilesLinesShareItsCentre`, over the
+six canvases in two modes; on 9d5e163 it fails all 12 rows. The review's
+other point, that a first fill of the games list, a first game or one
+added at the end is guarded where it reaches into Refresh all's old place,
+is Round 222's rule (a finger on the place's edge lands on the card;
+`test_aFirstInvitationOverRefreshAllTakesNoTapAtOnce` pins it), so it
+stays; the comment that said a first fill is never guarded now says when
+it is. It found nothing else in the game rows' names, the result card's
+labels and notice, the end presets or the explorer's moves.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

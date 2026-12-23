@@ -547,7 +547,8 @@ Rectangle {
     // by another, or a reordered game list would otherwise hand a finger's
     // tap aimed at one card to the next: Accept on a challenge from someone
     // else, or the wrong game opened. A first fill, a page turn, or a card
-    // added below the others moves nothing, so taps stay as quick as before.
+    // added below the others moves no card, so those cards take taps at
+    // once, unless one reaches into where a control below it stood (below).
     // A control of Home's own that went or moved counts as a card that
     // left: the challenge list's failure card goes as the list answers, and
     // a sent challenge's Withdraw stood where its Retry had (round 221); the
@@ -555,8 +556,12 @@ Rectangle {
     // challenge listed in that answer stood where its Dismiss had; sent
     // challenges listed above New game's failed-seek notice push it down,
     // and one's Withdraw stood where its Dismiss had (round 222). Only a
-    // card on such a place is guarded: a first invitation on an empty Home
-    // stands above where Refresh all was, and answers at once.
+    // card on such a place is guarded, however little of it: a finger on
+    // the place's edge lands on the card. Cards arriving above Refresh all
+    // push it down, so a first invitation, a first game or the first fill
+    // of the games list that reaches into where it stood (on the landscape
+    // canvas, and wherever a game card is taller than the gap) takes no tap
+    // for a moment; one that stops short of it answers at once.
     // A card left in one read and another arriving in a later one are two
     // changes the panel shows in turn: the second is not guarded. Each press
     // on a card runs this first too: queued after a layout, the look could

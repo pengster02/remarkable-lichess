@@ -610,6 +610,49 @@ TestCase {
         }
     }
 
+    // Lichess plays From Position games casual only, so the longest title a
+    // live game has is "Casual Classical • From Position • 180 min + 180
+    // sec/move": 851 px in bold at the caption size, where the 954 px bar
+    // leaves the board's title 841 (round 227). It shows whole on every
+    // canvas, keeps its weight wherever bold fits and gives it up only
+    // where bold would be cut.
+    TextMetrics { id: boldCaptionTitle; font.bold: true }
+
+    function test_theLongestCasualTitleShowsWhole_data() {
+        return [
+            {tag: "portrait", width: 954, height: 1696},
+            {tag: "1404 portrait", width: 1404, height: 1872},
+            {tag: "1620 portrait", width: 1620, height: 2160},
+            {tag: "landscape", width: 1696, height: 954},
+            {tag: "1872 landscape", width: 1872, height: 1404},
+            {tag: "2160 landscape", width: 2160, height: 1620}
+        ]
+    }
+
+    function test_theLongestCasualTitleShowsWhole(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        try {
+            var details = ["Classical • From Position • 180 min + 180 sec/move",
+                           "Correspondence • From Position • 14 days/move", "Blitz • 3 min + 2 sec/move"]
+            for (var i = 0; i < details.length; ++i) {
+                var description = "Casual " + details[i]
+                open({game_details: details[i], game_description: description, rated: false})
+                var title = findChild(app, "topBarTitle")
+                tryCompare(title, "text", description)
+                verify(!title.truncated, description + " is cut short in " + title.width + " px")
+                boldCaptionTitle.font.family = title.font.family
+                boldCaptionTitle.font.pixelSize = title.minimumPixelSize
+                boldCaptionTitle.text = description
+                compare(title.font.bold, Math.ceil(boldCaptionTitle.advanceWidth) <= title.width,
+                        description + " in " + title.width + " px")
+            }
+        } finally {
+            testCase.width = 954
+            testCase.height = 1696
+        }
+    }
+
     // Actions copy is sentence case and verb first; drawing on the board is a
     // mode named by what you do; Resign sits apart from the benign tools.
     function test_actionsSpeakInVerbsAndSetResignApart() {

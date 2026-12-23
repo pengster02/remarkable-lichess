@@ -132,11 +132,16 @@ Rectangle {
         // min + 2 sec/move"), 690 px at full size and more with a variant:
         // wider than the 954 px portrait bar leaves it. It steps down to the
         // caption size before it elides, so the time control stays whole.
+        // The longest a game can have, a casual From Position game on the
+        // longest clock ("Casual Classical • From Position • 180 min + 180
+        // sec/move"), is 851 px in bold at the caption size, and the board's
+        // bar leaves 841 (round 227): the title gives up its weight only
+        // where bold would still not fit, as a time-control tile does.
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: theme.fontCaption
         font.family: theme.fontFamily
         font.pixelSize: theme.fontLarge
-        font.bold: true
+        font.bold: Math.ceil(captionTitleMetrics.advanceWidth) <= width
         color: theme.text
     }
 

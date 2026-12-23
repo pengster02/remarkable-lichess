@@ -135,7 +135,10 @@ Item {
                     anchors.centerIn: parent
                     spacing: 0
 
+                    // Each line is centred: the caption below is wider than
+                    // the clock, and a Column lays its children from x = 0.
                     Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
                         width: tile.width - theme.spacingXs * 2
                         text: tile.clock
                         textFormat: Text.PlainText
@@ -159,6 +162,7 @@ Item {
                         // border, centred as before, and gives up its weight
                         // only where it still would not fit: the border still
                         // marks the selection.
+                        anchors.horizontalCenter: parent.horizontalCenter
                         width: tile.width - 2 * (tile.selectedBorder + 1)
                         text: tile.caption
                         textFormat: Text.PlainText

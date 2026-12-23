@@ -847,6 +847,49 @@ TestCase {
                "weight " + caption.font.bold + " at " + caption.width + " px")
     }
 
+    // A tile's clock and the speed below it are drawn on the tile's centre
+    // line. The caption is wider than the clock (round 227), and a column
+    // lays out its lines from its left edge: the clock moved 6 px left.
+    function test_aTilesLinesShareItsCentre_data() {
+        var rows = []
+        for (var c of nameCanvases) for (var mode of ["seek", "challenge"])
+            rows.push({tag: c[0] + "x" + c[1] + " " + mode, w: c[0], h: c[1], mode: mode})
+        return rows
+    }
+
+    function test_aTilesLinesShareItsCentre(data) {
+        host.width = data.w
+        host.height = data.h
+        var seek = newGame()
+        seek.selectMode(data.mode)
+        settle()
+        var tiles = []
+        var find = function(item) {
+            if (!item || !item.visible) return
+            if (String(item.objectName).indexOf("timeControl") === 0 && item.selected !== undefined) tiles.push(item)
+            for (var i = 0; item.children && i < item.children.length; ++i) find(item.children[i])
+        }
+        find(seek)
+        verify(tiles.length >= 5, tiles.length + " tiles")
+        for (var t = 0; t < tiles.length; ++t) {
+            var tile = tiles[t]
+            var lines = []
+            var collect = function(item) {
+                if (!item || !item.visible) return
+                if (item.text !== undefined && item.contentWidth !== undefined && String(item.text).length > 0) lines.push(item)
+                for (var i = 0; item.children && i < item.children.length; ++i) collect(item.children[i])
+            }
+            collect(tile)
+            verify(lines.length >= 1, tile.objectName + " shows its clock")
+            for (var l = 0; l < lines.length; ++l) {
+                var line = lines[l]
+                var centre = line.mapToItem(tile, line.width / 2, 0).x
+                verify(Math.abs(centre - tile.width / 2) <= 1, tile.objectName + " '" + line.text + "' drawn on " +
+                       centre + " in a " + tile.width + " px tile")
+            }
+        }
+    }
+
     // A failure beside an open offer is named after the offer, so Accept
     // never reads as an answer to it, and Accept and Decline keep the right
     // of the band (round 197). At 220 px each they left the status 364 px in
