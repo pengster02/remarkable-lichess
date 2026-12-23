@@ -1945,6 +1945,76 @@ rather than eliding; none of 479 statuses and names did either at its
 measure), the pager's counter (none of 120 page counts cut), a choice
 tile's label and Withdraw's.
 
+Round 232: an independent review of Round 231 found its 2 px margin cut
+what fits. Two regressions:
+- Back gave up its label beside "Casual Blitz • Chess960 • 3 min + 2
+  sec/move" on the 954 px bar where the board names the account. The
+  title is 658 px in regular and 666 in bold, with 666.16 px beside
+  "Home". The drop-label test used the bold measure plus 2 px, while the
+  title itself falls back to regular.
+- Review's opening line showed "Sicilian Defense: Najdorf…" with room for
+  the whole name ("Queen's Gambit…" likewise).
+
+The overhang is not a margin. Text lays a line out at its advance, plus 1
+px where the last glyph reaches past it ("k", "ł", "_", and in bold "&"
+and "#", depending on the size). That comes out of the glyph's rounded
+bounds, and no metric QML offers predicts it: rounding the tight bounding
+rect missed about 70 of 6,354 cases. A hidden Text holding the string
+gives it exactly: 0 mismatches over 5,200 strings at 30, 36, 44 and 56 px,
+regular and bold, on Qt 6.4.2 and 6.12.1. Such a Text is whole at that
+width and elides 0.05 px short of it.
+
+So each fit now reads a hidden copy of its whole string:
+- The top bar's regular and bold title at the caption size. Back gives up
+  its label only where the title fits neither in regular nor on two
+  lines. The bold test is exact. The two-line plan takes the title's
+  overhang on its last line, and keeps half a pixel, not 2, either side
+  of the break.
+- Review's judged-move row and opening name. A cut ends in "…", and a
+  suggested line's first move ends in a square, piece or mark, all laid
+  out at their advance; a new test holds that.
+- The explorer caption, the page header and a selected tile's bold
+  caption. The tile's copy is held in a property, as an id inside a
+  button's content would defeat its deferral.
+
+History's two-line details and `partLineWidths` keep their margin: there
+it only moves a wrap and never cuts.
+
+The review's third point, which this round leaves:
+- A two-line title's lines share one width, so beside a chip on 954 px
+  "Rated Blitz • 3 min + 2 sec/move" still ends in "…" though each line
+  would fit at its own width.
+- A wider second line laid out by `onLineLaidOut` works on both Qt
+  versions. But `test_aTwoLineTitleBreaksOnlyAfterAMark` asks every line
+  to fit the title's width, and `tst_live_layout`'s finished-variant test
+  asks the first line plus the clock's first word to exceed it.
+- That is an owner's call on those tests.
+
+New tests, all additive:
+- `tst_top_bar.qml`: `test_backKeepsItsLabelWhereTheTitleFitsInRegular`
+  and `test_aTitleIsBoldWhereverBoldFits` (bold at exactly its laid-out
+  width, regular 0.25 px short).
+- `tst_game_review_layout.qml`: `test_anOpeningThatFitsShowsWhole` (four
+  names at their laid-out width to 1.5 px more, and cut between words
+  0.25 px short) and `test_aCutRowEndsInAGlyphLaidOutAtItsAdvance`.
+- `tst_opening_explorer.qml`:
+  `test_theResultsCaptionNamesTheSidesWhereverTheyFit`.
+
+Every one but the glyph check fails on c2ddb0e on both Qt versions.
+
+Results:
+- Every opening name and word cut (7,108) shows whole on the Review
+  screen at exactly its laid-out width, and is cut between words 0.25 px
+  short. Qt never elides one.
+- The chip scan finds 764 two-line titles, none broken inside a part, and
+  the same 1,023 elided, on both versions. Of the 11 titles that changed,
+  9 now fit on one line and 2 stay on two lines, now in bold.
+- The eight cut fuzzes match their Round 231 counts.
+- The full suites pass 4,501 of 4,501 on Qt 6.4.2 and 6.12.1, with no
+  binding loop.
+- The new tests and Round 231's edge tests pass on Qt 6.5.3, 6.7.3,
+  6.8.3, 6.9.3 and 6.11 too.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

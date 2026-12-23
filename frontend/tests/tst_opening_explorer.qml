@@ -290,4 +290,29 @@ TestCase {
         compare(findChild(findChild(dialog, "openingMove-e2e4"), "openingMoveGames").x,
                 findChild(findChild(dialog, "openingMove-g7h8q"), "openingMoveGames").x)
     }
+
+    // The caption's final "k" lays out a pixel past its advance. The
+    // caption names the three sides wherever Text shows them whole, and the
+    // bar just short of that: a 2 px margin had named the bar with room to
+    // spare (round 232).
+    Text { id: laidCaption; visible: false; textFormat: Text.PlainText; text: "White · Draw · Black" }
+
+    function test_theResultsCaptionNamesTheSidesWhereverTheyFit() {
+        var dialog = openDialog()
+        dialog.lookup = ready([move("e2e4", "e4", 52000, 31000, 40000)])
+        verify(waitForRendering(dialog))
+        var caption = findChild(dialog, "openingResultsCaption")
+        verify(caption && caption.visible)
+        laidCaption.font = caption.font
+        var laid = laidCaption.implicitWidth
+        var steps = [0, 0.25, 0.5, 1, 1.5, 2]
+        for (var s = 0; s < steps.length; ++s) {
+            caption.width = laid + steps[s]
+            compare(caption.text, "White · Draw · Black", "in " + caption.width + " px (Text needs " + laid + ")")
+            verify(!caption.truncated, "cut short in " + caption.width + " px")
+        }
+        caption.width = laid - 0.25
+        compare(caption.text, "Results")
+        verify(!caption.truncated)
+    }
 }

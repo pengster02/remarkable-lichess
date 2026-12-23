@@ -785,4 +785,55 @@ TestCase {
         verify(!title.truncated)
         verify(title.x >= rightOf(back))
     }
+
+    // Back keeps its label wherever the title fits beside it, in regular if
+    // not in bold: "Casual Blitz • Chess960 • 3 min + 2 sec/move" is 658 px
+    // in regular and 666 in bold, and the 954 px bar leaves 666 beside
+    // "Home" where the board names the account itself (round 232's review).
+    function test_backKeepsItsLabelWhereTheTitleFitsInRegular() {
+        var titles = ["Casual Blitz • Chess960 • 3 min + 2 sec/move",
+                      "Rapid • King of the Hill • 15 min + 10 sec/move"]
+        for (var t = 0; t < titles.length; ++t) {
+            var bar = createBar({title: titles[t], showAccount: false})
+            var back = findChild(bar, "topBarBackButton")
+            var title = findChild(bar, "topBarTitle")
+            verify(back.visible)
+            verify(findChild(bar, "topBarBackLabel").visible, titles[t] + " takes Back's label")
+            compare(title.lineCount, 1, titles[t])
+            verify(!title.truncated, titles[t] + " is cut short in " + title.width + " px")
+            verify(title.x >= rightOf(back), titles[t] + " starts under Back")
+        }
+    }
+
+    // A title is bold wherever Text lays it out whole in bold at the caption
+    // size, to the fraction of a pixel, and regular just short of that: a
+    // 2 px margin for every title took the bold where it fit (round 232).
+    Text { id: laidTitle; visible: false; textFormat: Text.PlainText }
+
+    function test_aTitleIsBoldWhereverBoldFits() {
+        var titles = ["Unlimited • Three-check", "Rated Blitz • 3 min + 2 sec/move",
+                      "Casual Classical • From Position • 30 min + 20 sec/move"]
+        for (var t = 0; t < titles.length; ++t) {
+            var bar = createBar({title: titles[t]})
+            var title = findChild(bar, "topBarTitle")
+            laidTitle.font.family = title.font.family
+            laidTitle.font.pixelSize = theme.fontCaption
+            laidTitle.font.bold = true
+            laidTitle.text = titles[t]
+            var laid = laidTitle.implicitWidth
+            var spare = bar.width - bar.titleRoom
+            var steps = [0, 0.25, 1]
+            for (var s = 0; s < steps.length; ++s) {
+                bar.width = laid + steps[s] + spare
+                verify(waitForRendering(bar))
+                verify(title.font.bold, "'" + titles[t] + "' is regular in " + bar.titleRoom + " px (bold needs " + laid + ")")
+                compare(title.lineCount, 1)
+                verify(!title.truncated, "'" + titles[t] + "' is cut short in " + bar.titleRoom + " px")
+            }
+            bar.width = laid - 0.25 + spare
+            verify(waitForRendering(bar))
+            verify(!title.font.bold, "'" + titles[t] + "' is bold in " + bar.titleRoom + " px")
+            verify(!title.truncated, "'" + titles[t] + "' is cut short in " + bar.titleRoom + " px")
+        }
+    }
 }

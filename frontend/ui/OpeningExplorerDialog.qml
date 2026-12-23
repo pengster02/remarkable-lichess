@@ -174,8 +174,12 @@ AppDialog {
             font.pixelSize: theme.fontSmall
             color: theme.textMuted
         }
-        TextMetrics {
+        // Its final "k" reaches a pixel past its advance, so a hidden copy
+        // gives the width Text lays it out in (round 232).
+        Text {
             id: resultsCaption
+            visible: false
+            textFormat: Text.PlainText
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             text: "White · Draw · Black"
@@ -186,7 +190,7 @@ AppDialog {
             width: parent.width - x
             elide: Text.ElideRight
             // Narrow dialogs name the bar instead of eliding its three sides.
-            text: resultsCaption.advanceWidth + 2 <= width ? resultsCaption.text : "Results"
+            text: resultsCaption.implicitWidth <= width ? resultsCaption.text : "Results"
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall
             color: theme.textMuted

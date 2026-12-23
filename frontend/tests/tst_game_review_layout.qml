@@ -1555,4 +1555,59 @@ TestCase {
         verify(open.height >= 96)
         verify(findChild(dialog, "openingMovesHeader").visible)
     }
+
+    // A name that fits shows whole: Text needs more than the measure only
+    // where the last glyph reaches past its advance, and a 2 px margin for
+    // every name cut "Sicilian Defense: Najdorf Variation" to "Sicilian
+    // Defense: Najdorf…" with room to spare (round 232's review). Just
+    // short of the width Text needs, the name is cut between words.
+    Text { id: laidOpening; visible: false; textFormat: Text.PlainText }
+
+    function test_anOpeningThatFitsShowsWhole() {
+        var names = ["Sicilian Defense: Najdorf Variation", "Queen's Gambit Declined", "Amazon Attack",
+                     "Alekhine Defense: Buckley Attack"]
+        for (var n = 0; n < names.length; ++n) {
+            if (n > 0) app.navigateTo("GameHistoryScreen.qml")
+            var review = openReview({game_id: "whole" + n, opponent_name: "Owl", opening_name: names[n]}, longGame(4))
+            var line = findChild(review, "reviewOpeningName")
+            verify(line.visible)
+            laidOpening.font = line.font
+            laidOpening.text = names[n]
+            var laid = laidOpening.implicitWidth
+            var steps = [0, 0.25, 0.5, 1, 1.5]
+            for (var s = 0; s < steps.length; ++s) {
+                line.width = laid + steps[s]
+                verify(waitForRendering(line))
+                compare(line.text, names[n], "in " + line.width + " px (Text needs " + laid + ")")
+                verify(!line.truncated, "'" + line.text + "' elided by Qt in " + line.width + " px")
+            }
+            line.width = laid - 0.25
+            verify(waitForRendering(line))
+            verify(line.text !== names[n], names[n] + " shown whole in " + line.width + " px")
+            compare(line.text.charAt(line.text.length - 1), "\u2026")
+            verify(!line.truncated, "'" + line.text + "' elided by Qt in " + line.width + " px")
+        }
+    }
+
+    // A row cut short ends in "…", and a suggested line cut to its first
+    // move ends in a square, a piece or a mark: each lays out at its
+    // advance, so GameReviewScreen gives only the whole row and the whole
+    // name a layout of their own (round 232).
+    Text { id: laidRow; visible: false; textFormat: Text.PlainText }
+    FontMetrics { id: rowMetrics }
+
+    function test_aCutRowEndsInAGlyphLaidOutAtItsAdvance() {
+        var review = openReview({game_id: "glyphs", opponent_name: "Owl", opening_name: "Amazon Attack"}, longGame(4))
+        var line = findChild(review, "reviewOpeningName")
+        laidRow.font = line.font
+        rowMetrics.font = line.font
+        var ends = "\u2026abcdefgh12345678xNBRQKO+#=-"
+        for (var i = 0; i < ends.length; ++i) {
+            var row = "Blunder. Best: 17\u2026 Nx" + ends.charAt(i)
+            laidRow.text = row
+            verify(Math.abs(laidRow.implicitWidth - rowMetrics.advanceWidth(row)) < 0.01,
+                   "'" + ends.charAt(i) + "' lays out " + (laidRow.implicitWidth - rowMetrics.advanceWidth(row)) +
+                   " px past its advance")
+        }
+    }
 }

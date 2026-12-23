@@ -160,8 +160,8 @@ Item {
                         // left 142-145 px inside these margins (round 226).
                         // The caption takes the room inside the selected
                         // border, centred as before, and gives up its weight
-                        // only where it still would not fit (2 px kept for
-                        // Text's own layout, round 231): the border still
+                        // only where it still would not fit, measured as
+                        // Text lays it out (round 232): the border still
                         // marks the selection.
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: tile.width - 2 * (tile.selectedBorder + 1)
@@ -173,8 +173,10 @@ Item {
                         elide: Text.ElideRight
                         font.family: theme.fontFamily
                         font.pixelSize: theme.fontSmall
-                        font.bold: tile.selected && Math.ceil(boldMetrics.advanceWidth) + 2 <= width
-                        readonly property TextMetrics boldMetrics: TextMetrics {
+                        font.bold: tile.selected && boldCaption.implicitWidth <= width
+                        readonly property Text boldCaption: Text {
+                            visible: false
+                            textFormat: Text.PlainText
                             font.family: theme.fontFamily
                             font.pixelSize: theme.fontSmall
                             font.bold: true

@@ -43,15 +43,21 @@ Rectangle {
         backLabelMetrics.advanceWidth + backButton.rightPadding)
     readonly property real labelledTitleRoom:
         statusDot.x - theme.spacingSmall - (backButton.x + labelledBackWidth + theme.spacingXs)
-    // A game's description that fits beside the label on two lines (see
-    // titleTwoLines) keeps the label too.
-    // Text can lay a line out wider than its font's measure: "Unlimited •
-    // Three-check" at the caption size needs 1.23 px more and elided at its
-    // measured width rounded up (round 231). Every fit below keeps 2 px.
-    readonly property real layoutSlack: 2
+    // A title that fits beside the label in regular, or on two lines (see
+    // titleTwoLines), keeps the label too: "Casual Blitz • Chess960 • 3 min
+    // + 2 sec/move" is 658 px in regular and 666 in bold, with 666 beside
+    // "Home" on the 954 px bar (round 232).
     readonly property bool backChevronOnly: backButton.visible && !offline && title.length > 0 &&
-        Math.ceil(captionTitleMetrics.advanceWidth) + topBar.layoutSlack > labelledTitleRoom &&
-        twoLinePlan(labelledTitleRoom) === null
+        captionRegularWidth > labelledTitleRoom && twoLinePlan(labelledTitleRoom) === null
+    // The width Text lays the title out in at the caption size. A last glyph
+    // that reaches past its advance adds a pixel ("k" in Inter: "Unlimited
+    // • Three-check" elided in its measure rounded up, round 231), and no
+    // font metric predicts it, while a blanket 2 px margin took Back's label
+    // and the bold where they fit (round 232). Hidden copies of the title
+    // give it exactly; they do not depend on the title's own layout, so no
+    // loop.
+    readonly property real captionBoldWidth: captionBoldLaid.implicitWidth
+    readonly property real captionRegularWidth: captionRegularLaid.implicitWidth
     signal backClicked()
 
     height: theme.topBarHeight
@@ -117,11 +123,21 @@ Rectangle {
         font.pixelSize: theme.fontLabel
         text: topBar.backLabel
     }
-    TextMetrics {
-        id: captionTitleMetrics
+    Text {
+        id: captionBoldLaid
+        visible: false
+        textFormat: Text.PlainText
         font.family: theme.fontFamily
         font.pixelSize: theme.fontCaption
         font.bold: true
+        text: topBar.title
+    }
+    Text {
+        id: captionRegularLaid
+        visible: false
+        textFormat: Text.PlainText
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontCaption
         text: topBar.title
     }
     FontMetrics {
@@ -155,27 +171,31 @@ Rectangle {
         if (captionBoldFont.font.pixelSize !== theme.fontCaption ||
                 captionRegularFont.font.pixelSize !== theme.fontCaption ||
                 captionBoldFont.font.family !== captionRegularFont.font.family) return null
-        if (Math.ceil(captionRegularFont.advanceWidth(title)) + topBar.layoutSlack <= room) return null
+        if (topBar.captionRegularWidth <= room) return null
         // Word wrap fills the first line while words fit, so both lines
         // must fit in a width narrower than the first line with the next
         // word: a clock wider than that would pull its first words up
         // ("Casual Classical • 30" / "min + 20 sec/move"), and such a title
         // keeps one line. The width falls midway between the wider line
         // and that, as ChessDisplay.partLineWidths sets the Game actions
-        // description's, layoutSlack or more from each, so the font's
-        // rounding cannot move the break.
+        // description's, half a pixel or more from each, so the font's
+        // rounding cannot move the break. The first line ends at a mark,
+        // laid out at its advance; the second ends as the title does, and
+        // takes the title's overhang.
         var parts = title.split(" • ")
         for (var weight = 0; weight < 2; ++weight) {
             var metrics = weight === 0 ? captionBoldFont : captionRegularFont
+            var overhang = Math.max(0, (weight === 0 ? topBar.captionBoldWidth : topBar.captionRegularWidth) -
+                                       metrics.advanceWidth(title))
             for (var k = parts.length - 1; k >= 1; --k) {
                 var headText = parts.slice(0, k).join(" • ") + " •"
                 var lines = Math.max(metrics.advanceWidth(headText),
-                                     metrics.advanceWidth(parts.slice(k).join(" • ")))
+                                     metrics.advanceWidth(parts.slice(k).join(" • ")) + overhang)
                 // Word wrap may also break after a hyphen ("Three-" / "check").
                 var nextWord = parts[k].split(" ")[0].replace(/-.*/, "-")
                 var withNextWord = metrics.advanceWidth(headText + " " + nextWord)
                 var width = Math.min(room, (lines + withNextWord) / 2)
-                if (lines + topBar.layoutSlack <= width && withNextWord >= width + topBar.layoutSlack)
+                if (lines + 0.5 <= width && withNextWord >= width + 0.5)
                     return {width: width, bold: weight === 0}
             }
         }
@@ -210,7 +230,7 @@ Rectangle {
         font.family: theme.fontFamily
         font.pixelSize: topBar.titleTwoLines ? theme.fontCaption : theme.fontLarge
         font.bold: topBar.titleTwoLines ? topBar.titleTwoLines.bold
-            : Math.ceil(captionTitleMetrics.advanceWidth) + topBar.layoutSlack <= width
+            : topBar.captionBoldWidth <= width
         color: theme.text
     }
 

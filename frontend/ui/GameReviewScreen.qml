@@ -15,6 +15,35 @@ Rectangle {
     ChessDisplay { id: chessDisplay }
     // Measures the judged-move row, set as that row is.
     FontMetrics { id: judgmentMetrics; font.family: theme.fontFamily; font.pixelSize: theme.fontSmall }
+    // Text lays a line out a pixel wider than its advance where the last
+    // glyph reaches past it ("Amazon Attack" ends in "k"), and no font
+    // metric predicts it, while a blanket 2 px margin cut words that fit
+    // ("Sicilian Defense: Najdorf…", round 232). Hidden copies of the whole
+    // judged-move row and the whole opening name give the width Text needs.
+    // A row cut short ends in "…" and a suggested line's first move in a
+    // square, piece or mark, which lay out at their advance
+    // (tst_game_review_layout holds that).
+    Text {
+        id: wholeJudgment
+        visible: false
+        textFormat: Text.PlainText
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontSmall
+        text: chessDisplay.judgmentText(gameReviewScreen.displayedArchiveAnalysis,
+                                        gameReviewScreen.currentIndex, gameReviewScreen.fens[0])
+    }
+    Text {
+        id: wholeOpening
+        visible: false
+        textFormat: Text.PlainText
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontSmall
+        text: gameReviewScreen.game && gameReviewScreen.game.opening_name
+            ? String(gameReviewScreen.game.opening_name) : ""
+    }
+    function laidOutFits(candidate, whole, width) {
+        return (candidate === whole.text ? whole.implicitWidth : judgmentMetrics.advanceWidth(candidate)) <= width
+    }
     property var backendSender
     property var returnToGameHistory
     property var openPgnExport
@@ -1592,8 +1621,8 @@ Rectangle {
                     text: chessDisplay.judgmentText(gameReviewScreen.displayedArchiveAnalysis,
                                                     gameReviewScreen.currentIndex, gameReviewScreen.fens[0],
                                                     function(candidate) {
-                                                        // 2 px for Text's own layout, as History's details keep.
-                                                        return judgmentMetrics.advanceWidth(candidate) + 2 <= reviewMoveJudgment.width
+                                                        return gameReviewScreen.laidOutFits(candidate, wholeJudgment,
+                                                                                            reviewMoveJudgment.width)
                                                     })
                     textFormat: Text.PlainText
                     font.family: theme.fontFamily
@@ -1618,15 +1647,10 @@ Rectangle {
                     objectName: "reviewOpeningName"
                     visible: positionPanel.atStart && text.length > 0
                     text: {
-                        var name = gameReviewScreen.game && gameReviewScreen.game.opening_name
-                            ? String(gameReviewScreen.game.opening_name) : ""
                         // advanceWidth() is a call, so name the font to re-fit when it changes.
                         var metricsFont = judgmentMetrics.font
-                        return chessDisplay.fitAtWordBoundary(name, function(candidate) {
-                            // Text lays some names out wider than measured ("Alekhine
-                            // Defense: Buckley Attack" elided at its measure, round 231),
-                            // so 2 px for its layout, as History's details keep.
-                            return judgmentMetrics.advanceWidth(candidate) + 2 <= reviewOpeningName.width
+                        return chessDisplay.fitAtWordBoundary(wholeOpening.text, function(candidate) {
+                            return gameReviewScreen.laidOutFits(candidate, wholeOpening, reviewOpeningName.width)
                         })
                     }
                     textFormat: Text.PlainText
