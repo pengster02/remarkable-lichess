@@ -2451,6 +2451,8 @@ What the round checked:
   seven Qt versions with no binding loop or script error.
 - Leaving out either assignment back in `main.qml` fails routing tests
   (two for the routes, five for the waits).
+- The full suites pass 4,528 of 4,528 at b273583 on Qt 6.4.2 and 6.12.1,
+  with no script error and no binding loop.
 
 The soak is now `scripts/chooser-soak.sh` (below). Against the old cache
 emptied every 50 entries, it stops on Qt 6.8.3's crash. A planted leak of
