@@ -2495,6 +2495,8 @@ What the round checked, all under the collector:
 - Nothing the app makes from JavaScript is left without a parent: the
   e-ink flash areas, their timers, the cooldown counts and the warmed
   screens all have one, so the collector cannot take them early.
+- Without the collector, the full suites pass 4,528 of 4,528 at e28c09a
+  on Qt 6.4.2 and 6.12.1, with no script error and no binding loop.
 
 ## Run locally
 
