@@ -2375,17 +2375,16 @@ Rectangle {
                 visible: !gameOverLoader.active
                 width: parent ? parent.width : 0
                 height: parent ? parent.height : 0
-                // Both widths are read every time. Read only once the notice
-                // had text, its implicitWidth stayed 0 (Qt 6.4 and 6.12), the
-                // slot gave it no room and the notice never drew. The slot
-                // asks for the whole notice's width, measured apart: the
-                // notice picks its words by the room it gets, so asking for
-                // the words it shows looped (round 224).
+                // The chat line's width is read every time: read only once
+                // the line had text, a Text's implicitWidth stayed 0 (Qt 6.4
+                // and 6.12) and the slot gave it no room. The notice's is the
+                // whole notice's, measured apart: the notice picks its words
+                // by the room it gets, so asking for the words it shows, or
+                // its Text's width, looped (round 224).
                 implicitWidth: {
-                    var notice = finalPositionNoticeText.implicitWidth
                     var chat = chatLineText.implicitWidth
                     return boardScreen.finalPositionNotice.length > 0
-                        ? Math.max(notice, Math.ceil(finalPositionNoticeMetrics.advanceWidth)) : chat
+                        ? Math.ceil(finalPositionNoticeMetrics.advanceWidth) : chat
                 }
 
                 TextMetrics {
@@ -2447,7 +2446,9 @@ Rectangle {
                     id: chatLineText
                     objectName: "chatLineText"
                     anchors.fill: parent
-                    text: finalPositionNoticeText.text.length > 0 || gameOverLoader.active ? "" : gameChat.line
+                    // The notice's source, not its shown words, which hang
+                    // on this slot's width (round 224).
+                    text: boardScreen.finalPositionNotice.length > 0 || gameOverLoader.active ? "" : gameChat.line
                     textFormat: Text.PlainText
                     maximumLineCount: 1
                     font.family: theme.fontFamily

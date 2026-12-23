@@ -681,7 +681,8 @@ status closer, and `test_aLongNoticeWrapsInTheBandBeforeItElides` caught
 two-line notices at the label size coming out 1 px short of two full
 lines. The final-position notice ("Final position unavailable · showing
 last loaded position", 784 px) sat on one elided line in its 432 px slot
-beside the status; it now wraps to the band's two lines. The review error
+beside the status; it now wraps to the band's two lines (three since
+Round 224, which also makes the status leave it room). The review error
 in the waiting-review pair stays capped at two lines. Its height comes out
 of the board's room, and at 660 px only "PGN." is lost, beside the Export
 PGN button. On Home with both chips up (eight invitations and a saved
@@ -1690,7 +1691,13 @@ card's whole sentence in the band beside "You lost · Checkmate · −5
 rating" (248 px there); and before that, a slot that asked for the words
 shown looped, which
 `test_aSecondUnavailableFinishLaysOutTheStatusInOnePass` caught. The slot
-asks for the whole notice's width, measured apart. A probe of eight
+asks for the whole notice's width, measured apart. The first full suite
+after the commit found one more loop, in
+`test_finalPositionNoticeOutranksTheLine` (the suite passed, but
+`scripts/qml-tests.sh` fails on loop warnings): the chat line read the
+notice's shown text to know it was up, and the slot still read the notice
+Text's width. Both read the notice's source now; the measured width is
+the Text's own to the 1/64 px on Qt 6.4.2 and 6.12.1. A probe of eight
 endings on the six canvases now shows the whole sentence in every one, in
 one, two or three lines, with the status whole on one or two lines beside
 it. Only where the status can't make room and the notice would need more
