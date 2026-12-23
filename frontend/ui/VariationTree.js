@@ -280,9 +280,19 @@ function fittedLine(row, rows, fits, index) {
         var head = headOf(from)
         return head > 0 ? numbered(0, head) + " … " + numbered(from, count) : null
     }
-    from = earliest(Math.max(1, latest + 1), count - 1, function(at) {
-        return headed(at) || row.label
+    // The head grows as the end starts past where another row parts, or past
+    // the move where this one parts, so the text is shorter as the start
+    // moves on only between those points: search each stretch in turn.
+    var stops = [Math.max(1, latest + 1)]
+    sameEnd.map(function(other) { return other.last + 1 }).concat([split + 1]).forEach(function(at) {
+        if (at > stops[0] && at < count && stops.indexOf(at) < 0) stops.push(at)
     })
+    stops.sort(function(a, b) { return a - b })
+    from = -1
+    for (var stretch = 0; from < 0 && stretch < stops.length; stretch++) {
+        from = earliest(stops[stretch], stretch + 1 < stops.length ? stops[stretch + 1] - 1 : count - 1,
+            function(at) { return headed(at) || row.label })
+    }
     var headedMoves = from >= 0 ? headOf(from) + count - from : 0
     // 3. From before they part, cut after a whole move once past every row
     // that plays the same moves from there. Of this and 2., the one that
@@ -349,7 +359,17 @@ function fittedLine(row, rows, fits, index) {
         if (run && run[1] >= at) run[1] = Math.max(run[1], at + 1)
         else runs.push([at, at + 1])
     })
+    // Runs that meet read as one: " … " stands only for moves left out.
+    function joined(runs) {
+        return runs.reduce(function(all, run) {
+            var last = all[all.length - 1]
+            if (last && last[1] >= run[0]) last[1] = Math.max(last[1], run[1])
+            else all.push([run[0], run[1]])
+            return all
+        }, [])
+    }
     function spaced(runs) {
+        runs = joined(runs)
         var last = runs[runs.length - 1]
         return (runs[0][0] > 0 ? "… " : "") + runs.map(function(run) {
             return numbered(run[0], run[1])
@@ -357,19 +377,34 @@ function fittedLine(row, rows, fits, index) {
     }
     // The first moves ahead of an early run.
     if (runs[0][0] > 0) {
-        var headed = [[0, runs[0][1]]].concat(runs.slice(1))
-        if (fits(spaced(headed))) runs = headed
+        var withHead = [[0, runs[0][1]]].concat(runs.slice(1))
+        if (fits(spaced(withHead))) runs = joined(withHead)
     }
-    // Later moves after the last run, up to the end.
-    var tailRun = runs[runs.length - 1]
-    var low = tailRun[1], high = count
-    while (low < high) {
-        var to = (low + high + 1) >> 1
-        tailRun[1] = to
-        if (fits(spaced(runs))) low = to
-        else high = to - 1
+    // Each run reaches as far on as fits: the last one toward the end, then
+    // each earlier one toward the next, joining it where the moves between
+    // fit ("11. c4 c6 12. cxb5 axb5 … 14. Bg5 b4", not "11. c4 … 14. Bg5 b4").
+    function widen(at, limit) {
+        var run = runs[at]
+        var low = run[1], high = limit
+        if (at + 1 < runs.length) {
+            run[1] = limit
+            if (fits(spaced(runs))) { runs = joined(runs); return }
+            high = limit - 1
+        }
+        while (low < high) {
+            var to = (low + high + 1) >> 1
+            run[1] = to
+            if (fits(spaced(runs))) low = to
+            else high = to - 1
+        }
+        run[1] = low
     }
-    tailRun[1] = low
+    widen(runs.length - 1, count)
+    for (var at = 0; at < runs.length - 1; at++) {
+        var before = runs.length
+        widen(at, runs[at + 1][0])
+        if (runs.length < before) at--
+    }
     return spaced(runs)
 }
 

@@ -48,8 +48,9 @@ AppDialog {
         textFormat: Text.PlainText
     }
 
-    function lineKey(ply, nodeIndex) {
-        return ply + ":" + nodeIndex
+    // By position as well as ply: the tree keys its roots by both.
+    function lineKey(ply, fen, nodeIndex) {
+        return ply + ":" + fen + ":" + nodeIndex
     }
 
     // Whether each text measured fits, by weight, font and room: refitting
@@ -84,7 +85,7 @@ AppDialog {
         var index = VariationTree.movesAt(rows)
         var titles = {}
         rows.forEach(function(row, i) {
-            var key = lineKey(row.ply, row.nodeIndex)
+            var key = lineKey(row.ply, row.fen, row.nodeIndex)
             if (only && !(i < current.length && only.indexOf(row.nodeIndex) >= 0) && lineTitles[key] !== undefined) {
                 titles[key] = lineTitles[key]
                 return
@@ -167,7 +168,7 @@ AppDialog {
         MenuRow {
             objectName: "variationLine-" + modelData.nodeIndex
             required property var modelData
-            title: dialog.lineTitles[dialog.lineKey(dialog.linesPly, modelData.nodeIndex)] || modelData.label
+            title: dialog.lineTitles[dialog.lineKey(dialog.linesPly, modelData.fen, modelData.nodeIndex)] || modelData.label
             highlighted: dialog.currentNode === modelData.nodeIndex
             darkMode: dialog.darkMode
             onClicked: dialog.selected(modelData.nodeIndex)
@@ -192,7 +193,7 @@ AppDialog {
         MenuRow {
             objectName: "savedLine-" + modelData.ply + "-" + modelData.nodeIndex
             required property var modelData
-            title: dialog.lineTitles[dialog.lineKey(modelData.ply, modelData.nodeIndex)] || modelData.label
+            title: dialog.lineTitles[dialog.lineKey(modelData.ply, modelData.fen, modelData.nodeIndex)] || modelData.label
             darkMode: dialog.darkMode
             onClicked: dialog.openedLine(modelData.ply, modelData.nodeIndex)
         }

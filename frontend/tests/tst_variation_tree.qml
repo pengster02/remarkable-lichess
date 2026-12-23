@@ -401,4 +401,126 @@ TestCase {
         compare(overflow[32], undefined, "titles too long for 32 characters")
         compare(overflow[48], undefined, "titles too long for 48 characters")
     }
+
+    // A line that ends like another move order but parts from its own
+    // siblings a few moves before its end: behind its first moves it shows
+    // as much of its end as fits, not only the moves after the part.
+    function test_aLineThatPartsBeforeItsEndShowsAsMuchOfItAsFits() {
+        function chain(nodes, parent, sans) {
+            sans.forEach(function(san) { nodes.push(node(parent, san)); parent = nodes.length - 1 })
+            return parent
+        }
+        function fitted(rows, limit) {
+            var fits = function(text) { return text.length <= limit }
+            var index = VariationTree.movesAt(rows)
+            var titles = rows.map(function(row) { return VariationTree.fittedLine(row, rows, fits) })
+            compare(rows.map(function(row) { return VariationTree.fittedLine(row, rows, fits, index) }), titles)
+            return titles
+        }
+        // 1. d4 Nf6 2. c4 and 1. c4 Nf6 2. d4, each going on two ways for two moves.
+        var nodes = []
+        var tail = ["e6", "Nc3", "Bb4", "e3", "O-O", "Bd3", "d5", "Nf3", "c5", "O-O"]
+        var d4 = chain(nodes, null, ["d4", "Nf6", "c4"].concat(tail))
+        chain(nodes, d4, ["Nc6", "a3"])
+        chain(nodes, d4, ["dxc4", "Bxc4"])
+        var c4 = chain(nodes, null, ["c4", "Nf6", "d4"].concat(tail))
+        chain(nodes, c4, ["Nc6", "a3"])
+        chain(nodes, c4, ["dxc4", "Bxc4"])
+        var rows = VariationTree.tipRows({ply: 0, fen: startFen, nodes: nodes})
+        compare(fitted(rows, 40), ["1. d4 … 5… d5 6. Nf3 c5 7. O-O Nc6 8. a3",
+                                   "1. d4 … 6. Nf3 c5 7. O-O dxc4 8. Bxc4",
+                                   "1. c4 … 5… d5 6. Nf3 c5 7. O-O Nc6 8. a3",
+                                   "1. c4 … 6. Nf3 c5 7. O-O dxc4 8. Bxc4"])
+        compare(fitted(rows, 24), ["1. d4 … 7. O-O Nc6 8. a3", "1. d4 … 7… dxc4 8. Bxc4",
+                                   "1. c4 … 7. O-O Nc6 8. a3", "1. c4 … 7… dxc4 8. Bxc4"])
+
+        // The Queen's Gambit Declined going on two ways after 8… Nxd5, and
+        // one of those ends reached from 1. c4.
+        nodes = []
+        var qgd = ["d4", "Nf6", "c4", "e6", "Nc3", "d5", "Bg5", "Be7", "e3", "O-O", "Nf3", "h6", "Bh4", "b6",
+                   "cxd5", "Nxd5"]
+        var main = chain(nodes, null, qgd)
+        chain(nodes, main, ["Bxe7", "Qxe7"])
+        chain(nodes, main, ["Nxd5", "exd5"])
+        chain(nodes, null, ["c4", "Nf6", "d4"].concat(qgd.slice(3), ["Bxe7", "Qxe7"]))
+        rows = VariationTree.tipRows({ply: 0, fen: startFen, nodes: nodes})
+        compare(fitted(rows, 40)[0], "1. d4 … 7… b6 8. cxd5 Nxd5 9. Bxe7 Qxe7")
+        compare(fitted(rows, 36)[0], "1. d4 … 8. cxd5 Nxd5 9. Bxe7 Qxe7")
+
+        // Lines saved after 2… Nf6 that end like the ones saved from the start.
+        var line = ["c4", "e6", "Nf3", "Nf6", "Nc3", "d5", "d4", "Be7", "Bg5", "O-O", "e3", "h6", "Bh4", "b6"]
+        var fromStart = [], later = []
+        var shared = chain(fromStart, null, line)
+        chain(fromStart, shared, ["cxd5", "exd5"])
+        chain(fromStart, shared, ["Rc1", "c5"])
+        shared = chain(later, null, line.slice(4))
+        chain(later, shared, ["cxd5", "exd5"])
+        chain(later, shared, ["Rc1", "c5"])
+        var ply4 = "rnbqkb1r/pppp1ppp/4pn2/8/2P5/5N2/PP1PPPPP/RNBQKB1R w KQkq - 2 3"
+        var all = VariationTree.savedRows({positions: [{ply: 4, fen: ply4, nodes: later},
+                                                       {ply: 0, fen: startFen, nodes: fromStart}]})
+        compare(fitted(all, 40), ["1. c4 … 6. e3 h6 7. Bh4 b6 8. cxd5 exd5",
+                                  "1. c4 … 6. e3 h6 7. Bh4 b6 8. Rc1 c5",
+                                  "… 5… O-O 6. e3 h6 7. Bh4 b6 8. cxd5 exd5",
+                                  "… 5… O-O 6. e3 h6 7. Bh4 b6 8. Rc1 c5"])
+
+        // The Closed Ruy Lopez from 6. Re1 three ways, and two lines saved
+        // from the start: one goes on as the first of those.
+        var ruy = ["e4", "e5", "Nf3", "Nc6", "Bb5", "a6", "Ba4", "Nf6", "O-O", "Be7"]
+        var breyer = ["Re1", "b5", "Bb3", "d6", "c3", "O-O", "h3", "Nb8", "d4", "Nbd7", "Nbd2", "Bb7"]
+        var current = []
+        chain(current, chain(current, null, breyer.slice(0, 7)), ["Nb8", "d4", "Nbd7", "Nbd2", "Bb7"])
+        chain(current, 6, ["Na5", "Bc2", "c5", "d4", "Qc7"])
+        chain(current, 2, ["O-O", "c3", "d5", "exd5", "Nxd5", "Nxe5", "Nxe5", "Rxe5", "c6"])
+        var fromStart = []
+        chain(fromStart, chain(fromStart, null, ruy.concat(breyer.slice(0, 7))), ["Nb8", "d4", "Nbd7", "Nbd2", "Bb7"])
+        chain(fromStart, ruy.length + 6, ["Bb7", "d4", "Re8", "Nbd2", "Bf8"])
+        var ply10 = "r1bqk2r/1pppbppp/p1n2n2/4p3/B3P3/5N2/PPPP1PPP/RNBQ1RK1 w kq - 4 6"
+        rows = VariationTree.tipRows({ply: 10, fen: ply10, nodes: current}).map(function(row) {
+            return Object.assign({ply: 10}, row)
+        }).concat(VariationTree.savedRows({positions: [{ply: 0, fen: startFen, nodes: fromStart}]}))
+        compare(rows.length, 5)
+        compare(rows[3].label.indexOf("1. e4 e5"), 0)
+        compare(rows[3].moves[17], "Nb8")
+        compare(fitted(rows, 40)[3], "1. e4 … 9… Nb8 10. d4 Nbd7 11. Nbd2 Bb7")
+    }
+
+    // Where a title needs moves from apart in a long line, each run of moves
+    // reaches on as far as fits, not only the last one, and runs that meet
+    // read as one ("2. c4 e6 3. Nc3", not "2. c4 … 3. Nc3").
+    function test_runsOfMovesReachOnAndJoin() {
+        var main = ["d4", "Nf6", "c4", "e6", "Nc3", "d5", "Bg5", "Be7", "e3", "O-O", "Nf3", "h6", "Bh4", "b6",
+                    "Rc1"]
+        // Three other move orders, each with two moves of the main line swapped.
+        var nodes = []
+        function addLine(sans) {
+            var parent = null
+            sans.forEach(function(san) {
+                var at = nodes.findIndex(function(each) { return each.parent === parent && each.san === san })
+                if (at < 0) {
+                    nodes.push(node(parent, san))
+                    at = nodes.length - 1
+                }
+                parent = at
+            })
+        }
+        addLine(main)
+        ;[0, 4, 7].forEach(function(at) {
+            var sans = main.slice()
+            sans[at] = main[at + 2]
+            sans[at + 2] = main[at]
+            addLine(sans)
+        })
+        var rows = VariationTree.tipRows({ply: 0, fen: startFen, nodes: nodes})
+        function fitted(limit) {
+            var fits = function(text) { return text.length <= limit }
+            return rows.map(function(row) { return VariationTree.fittedLine(row, rows, fits) })
+        }
+        compare(fitted(28), ["… 2. c4 e6 3. Nc3 … 4… Be7 …", "1. c4 Nf6 2. d4 e6 3. Nc3 …",
+                             "… 3. Bg5 d5 4. Nc3 Be7 …", "… 4… O-O 5. e3 Be7 6. Nf3 …"])
+        // With less room the runs stay apart.
+        compare(fitted(24)[0], "… 2. c4 … 3. Nc3 … 4… Be7 …")
+        // With more, they meet.
+        compare(fitted(36)[0], "… 2. c4 e6 3. Nc3 d5 4. Bg5 Be7 …")
+    }
 }

@@ -2123,8 +2123,8 @@ Round 233b fixes all three.
      6. Nf3 c5 7. O-O Nc6"), or the cut after a whole move from where it
      parts. Whichever shows more moves wins.
   4. Last, single moves apart with as much around them as fits
-     ("1. Bb5 O-O … 7. bxa4 …"). In the fuzz this form never appeared in
-     a 740 px row.
+     ("1. Bb5 O-O … 7. bxa4 …"). This said the form never appeared in a
+     740 px row; the review of 98c7e47 showed it can (Round 233c).
 - The dialog fits every title in one pass over both lists (`refitTitles`).
   The pass runs on a change to the lines, the saved lines, `linesPly`,
   the current line, the room or the font.
@@ -2187,6 +2187,97 @@ as the current ones, and a random current line in bold.
 
 The full suites pass 4,524 of 4,524 on Qt 6.4.2 and 6.12.1, with no script
 error and no binding loop.
+
+An independent review of 98c7e47 found one defect, one risk and three
+nits.
+- Defect: form 3's search for where the end starts assumed the text gets
+  shorter the later it starts. But the first moves in front grow where the
+  end passes a move at which another row parts from it, or the move at
+  which this row leaves its own lines. So a row that leaves its siblings
+  a few moves before its end skipped the form that shows most of its end.
+  Three repros, in a 740 px row (about 40 characters):
+  - 1. d4 Nf6 2. c4 and 1. c4 Nf6 2. d4, each going on two ways for two
+    moves: "1. d4 Nf6 2. c4 … 7… Nc6 8. a3", where "1. d4 … 5… d5 6. Nf3
+    c5 7. O-O Nc6 8. a3" fits.
+  - The Queen's Gambit Declined going on two ways after 8… Nxd5, one end
+    also reached from 1. c4: "1. d4 Nf6 2. c4 … 9. Bxe7 Qxe7", where
+    "1. d4 … 7… b6 8. cxd5 Nxd5 9. Bxe7 Qxe7" fits.
+  - The Closed Ruy Lopez saved from the start beside lines from 6. Re1
+    that go on alike: "… 5… Be7 … 9… Nb8 10. d4 Nbd7 11. Nbd2 …", where
+    "1. e4 … 9… Nb8 10. d4 Nbd7 11. Nbd2 Bb7" fits.
+- Risk: form 4 does appear in a 740 px row, which this handoff denied.
+  Five move orders, each swapping one pair of the Queen's Gambit
+  Declined's moves, give the main line a form-4 title too long for its
+  row, and Qt cuts it.
+- Nits: runs a move apart were joined by " … "; only the last run reached
+  on; the cost differs by Qt version; titles were kept by ply and node,
+  which assumed one saved position per ply.
+- The rest held: no row reading like another and none showing a move its
+  line doesn't play, over 188,000 rows in a Node fuzz, and the dialog's
+  refit fuzz on Qt 6.4.2, 6.5.3, 6.8.3 and 6.12.1, plain and under full
+  hinting.
+
+Round 233c fixes the defect and the nits.
+- Form 3 searches the start in stretches between those points, each one
+  from its first move, and takes the earliest start that fits. Over
+  3,000 random trees in rooms of 30, 42 and 60 characters, and two more
+  seeds at 42, it gives the same title as trying every start in turn:
+  0 differences in about 150,000 rows. The three repros now read as the
+  review expected.
+- In form 4, runs that meet read as one. Each run reaches on as far as
+  fits: the last toward the end, then each earlier one toward the next,
+  joining it where the moves between fit ("… 2. c4 e6 3. Nc3 … 4… Be7 …",
+  not "… 2. c4 … 3. Nc3 … 4… Be7 …").
+- The dialog keeps each title by ply, position and node
+  (`VariationDialog.lineKey`), as the tree keys its roots, so lines saved
+  at one ply from two positions keep their own titles. The app saves one
+  position per ply, so this was not reachable.
+- Left as it was: between the first moves with the end (form 3) and the
+  cut after a whole move, the one that shows more moves still wins. So in
+  the second repro the 1. c4 row reads "1. c4 Nf6 2. d4 e6 3. Nc3 d5
+  4. Bg5 …", seven moves, against six with its end.
+- Still a limit: with five or more move orders reaching one position, a
+  row can need more moves than its room holds. Reading apart comes first,
+  so Qt cuts the end of such a title. The property test holds every title
+  within 32 characters or more for its trees; a 740 px row holds about 40.
+- Cost is unchanged. Opening the chooser with 200 rows of 36 plies takes
+  245–268 ms on Qt 6.4.2 (235–278 ms at 98c7e47) and 123–143 ms on 6.12.1
+  (135–157 ms). A new current line takes 21 ms and 12 ms. Almost all of
+  it is JavaScript, and it grows with the rows squared times the plies.
+  With 12 rows, opening takes 4–10 ms.
+
+New tests, all additive:
+- `tst_variation_tree.qml`:
+  - `test_aLineThatPartsBeforeItsEndShowsAsMuchOfItAsFits`: the three
+    repros, and lines saved from the start and after 2… Nf6 with two-move
+    ends ("1. c4 … 6. e3 h6 7. Bh4 b6 8. cxd5 exd5", which read "1. c4 e6
+    2. Nf3 Nf6 … 8. cxd5 exd5"), in rooms counted in characters, with and
+    without the shared moves index.
+  - `test_runsOfMovesReachOnAndJoin`: four move orders of the Queen's
+    Gambit Declined, whose main line needs runs: they stay apart in 24
+    characters, the first reaches on and meets the next in 28, and they
+    read as one in 36.
+- `tst_variation_rows.qml`:
+  - `test_rowsFromTwoPositionsAtOnePlyKeepTheirOwnTitles`: two positions
+    saved at one ply, their tips numbered alike, each row fitted and whole
+    in its own moves.
+- All three fail on 98c7e47 and pass on Qt 6.4.2, 6.5.3, 6.7.3, 6.8.3,
+  6.9.3, 6.11 and 6.12.1, with the chooser's other tests (tree, rows,
+  dialog, Review explore) and, on 6.4.2 and 6.12.1, the Review layout.
+
+Checks:
+- The review's Node fuzz, seeds 4, 5 and 6 of 3,000 trees and its small
+  trees: no row alike and none unfaithful. Titles longer than their room:
+  1,328, 1,461 and 1,421, against 1,331, 1,467 and 1,429 at 98c7e47. Rows
+  shown whole though they don't fit, because nothing shorter reads apart,
+  are the same as at 98c7e47.
+- The chooser fuzz (seeds 233, 7, 99 and 4242; 12,409 rows) on Qt 6.4.2
+  and 6.12.1, plain and under full hinting: no row cut by Qt, none whole
+  without fitting, none alike and none unfaithful.
+- The full suites pass 4,527 of 4,527 on Qt 6.4.2 and 6.12.1, with no
+  script error and no binding loop. They ran before the Closed Ruy Lopez
+  case joined the first new tree test; that file then passed on all seven
+  Qt versions.
 
 ## Run locally
 

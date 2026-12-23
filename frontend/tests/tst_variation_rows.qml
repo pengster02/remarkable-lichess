@@ -213,4 +213,42 @@ TestCase {
         })
         verify(narrower > 0, "some title is shorter")
     }
+
+    // Lines saved at one ply from two positions (the tree keys its roots by
+    // ply and position) each keep their own title, though their nodes are
+    // numbered alike.
+    function test_rowsFromTwoPositionsAtOnePlyKeepTheirOwnTitles() {
+        var canvas = createTemporaryObject(canvasComponent, this, {width: 954, height: 1696})
+        var dialog = canvas.dialog
+        var afterE6 = "rnbqkb1r/pppp1ppp/4pn2/8/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3"
+        var one = [], other = []
+        chain(one, null, queensGambit.slice(4).concat(["cxd5"]))
+        chain(other, null, ["Nc3", "Bb4", "e3", "O-O", "Bd3", "d5", "Nf3", "c5", "O-O", "Nc6", "a3"])
+        dialog.linesPly = 0
+        dialog.lines = VariationTree.tipRows(fromStart())
+        dialog.otherLines = VariationTree.savedRows({positions: [{ply: 4, fen: afterNf6, nodes: one},
+                                                                 {ply: 4, fen: afterE6, nodes: other}]})
+        wait(0)
+        var saved = dialog.otherLines.filter(function(row) { return row.ply === 4 && row.nodeIndex === 10 })
+        compare(saved.length, 2)
+        var first = findChild(dialog, "savedLine-4-10")
+        verify(first)
+        var items = []
+        for (var i = 0; i < first.parent.children.length; ++i) {
+            var child = first.parent.children[i]
+            if (child.objectName === "savedLine-4-10") items.push(child)
+        }
+        compare(items.length, 2)
+        var rows = shownRows(dialog).map(function(shown) { return shown.row })
+        saved.forEach(function(row) {
+            var item = items.filter(function(each) { return each.modelData.fen === row.fen })[0]
+            verify(item, row.label)
+            verify(item.title !== row.label, item.title + " is fitted")
+            compare(item.title, expectedTitle(dialog, {row: row}, false))
+            verify(!item.titleItem.truncated, item.title + " is whole")
+            compare(item.title.split(" ").slice(0, 3).join(" "), row.label.split(" ").slice(0, 3).join(" "))
+        })
+        verify(items[0].title !== items[1].title, items[0].title)
+        compare(rows.filter(function(row) { return row.ply === 4 }).length, 2)
+    }
 }
