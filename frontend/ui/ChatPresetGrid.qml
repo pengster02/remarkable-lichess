@@ -23,16 +23,21 @@ Grid {
             readonly property string sendState: presetGrid.chat ? presetGrid.chat.stateOf(modelData) : ""
             objectName: "chatPreset:" + modelData
             width: presetGrid.cellWidth
+            // Its sizes from its own tokens: a collection that runs while the
+            // board closes can drop the grid, and the grid's tokens, before
+            // these buttons, whose compact turns false as they leave it
+            // (round 238).
+            Theme { id: presetTheme }
             // Compact cells share the board's band: its tool buttons' type
             // size, and a second line when the check a sent preset takes
             // leaves the label too little room on one (the result's band
             // beside the board on landscape cut "Well played" short). A
             // compact button keeps its height, so the thinner padding above
             // and below only makes room for that line; one stays centred.
-            font.pixelSize: compact ? theme.fontSmall : theme.fontButton
-            leftPadding: compact ? theme.spacingXs : theme.buttonPaddingH
+            font.pixelSize: compact ? presetTheme.fontSmall : presetTheme.fontButton
+            leftPadding: compact ? presetTheme.spacingXs : presetTheme.buttonPaddingH
             rightPadding: leftPadding
-            topPadding: compact ? theme.spacingXs / 2 : theme.buttonPaddingV
+            topPadding: compact ? presetTheme.spacingXs / 2 : presetTheme.buttonPaddingV
             bottomPadding: topPadding
             maximumLabelLines: compact ? 2 : 1
             text: modelData
