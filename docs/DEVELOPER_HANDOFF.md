@@ -1748,7 +1748,26 @@ value longer than Lichess's 20-character names still elides at full size,
 as `test_longOpponentNamesElideBeforeTheRating` pins. What stays cut is
 the widest possible name (20 W's), 542-559 px even at 30 px. New test in
 `tst_text_bounds.qml`, `test_aLongNameStepsDownOnAGameRow`, on all six
-canvases; on the code before it fails the 954 px row.
+canvases; on the code before it fails the 954 px row. At ff5e35b the full
+suites pass 4,433 of 4,433 on Qt 6.4.2 and 6.12.1, with no binding loop or
+script warning.
+
+Round 227 fuzzed New game the same way: 240 random states (mode, preset or
+custom clock, days, variant, side, start position, rating range and
+ratings, rated, opponent name, form errors, every cooldown, waiting, ended
+seek and the open link's share page) on the six canvases. It found one
+cut: a custom clock under 30 s names its speed on the Custom tile,
+"UltraBullet", 154 px in bold at the caption size, and five-column tiles on
+the 954 px portrait canvas and the 169 px tiles on 1696x954 left it
+142-145 px inside their 12 px margins, so the tile read "UltraBull…" on
+seven of the 24 mode and canvas pairs. A tile's caption now takes the room
+inside its 5 px selected border (centred, so the captions that fitted do
+not move), and gives up its weight only where it still would not fit,
+which is the 954 px five-column grid: the border still marks the
+selection. New test in `tst_text_bounds.qml`,
+`test_theCustomClocksSpeedShowsWhole`, over the six canvases and four
+modes; on the code before it fails those seven rows. With the change the
+pass finds nothing cut.
 
 ## Run locally
 

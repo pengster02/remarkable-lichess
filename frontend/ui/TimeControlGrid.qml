@@ -94,6 +94,7 @@ Item {
             required property int index
             required property var modelData
             readonly property bool days: modelData === "days"
+            readonly property int selectedBorder: 5
             readonly property bool custom: !days && index === grid.presets.length
             readonly property var preset: custom || days ? null : grid.presets[index]
             readonly property bool selected: days ? grid.correspondenceActive
@@ -124,7 +125,7 @@ Item {
                 // weight and text weight carry the selection.
                 color: tile.pressed ? theme.text
                     : tile.selected ? theme.background : theme.buttonBackground
-                border.width: tile.selected ? 5 : 1
+                border.width: tile.selected ? tile.selectedBorder : 1
                 border.color: tile.selected ? theme.text : theme.buttonBorder
             }
 
@@ -149,7 +150,16 @@ Item {
                     }
 
                     Text {
-                        width: tile.width - theme.spacingXs * 2
+                        // The widest speed a tile names is "UltraBullet" (a
+                        // custom clock under 30 s): 154 px in bold at the
+                        // caption size, where a five-column grid on the 954 px
+                        // portrait canvas and the 169 px tiles on 1696x954
+                        // left 142-145 px inside these margins (round 226).
+                        // The caption takes the room inside the selected
+                        // border, centred as before, and gives up its weight
+                        // only where it still would not fit: the border still
+                        // marks the selection.
+                        width: tile.width - 2 * (tile.selectedBorder + 1)
                         text: tile.caption
                         textFormat: Text.PlainText
                         horizontalAlignment: Text.AlignHCenter
@@ -158,7 +168,13 @@ Item {
                         elide: Text.ElideRight
                         font.family: theme.fontFamily
                         font.pixelSize: theme.fontSmall
-                        font.bold: tile.selected
+                        font.bold: tile.selected && Math.ceil(boldMetrics.advanceWidth) <= width
+                        readonly property TextMetrics boldMetrics: TextMetrics {
+                            font.family: theme.fontFamily
+                            font.pixelSize: theme.fontSmall
+                            font.bold: true
+                            text: tile.caption
+                        }
                         color: tile.pressed ? theme.background
                             : tile.selected ? theme.text : theme.textMuted
                     }

@@ -804,6 +804,49 @@ TestCase {
         compare(stepped, data.steps)
     }
 
+    // A custom clock under 30 s names its speed on the Custom tile:
+    // "UltraBullet", 154 px in bold at the caption size, the widest a tile
+    // names. Five-column tiles on the 954 px portrait canvas and 169 px tiles
+    // on 1696x954 left it 142-145 px (round 226). It shows whole on every
+    // canvas and in every mode, inside the tile's selected border, and keeps
+    // its weight wherever that fits.
+    function test_theCustomClocksSpeedShowsWhole_data() {
+        var rows = []
+        for (var c of nameCanvases) for (var mode of ["seek", "challenge", "computer", "open"])
+            rows.push({tag: c[0] + "x" + c[1] + " " + mode, w: c[0], h: c[1], mode: mode})
+        return rows
+    }
+
+    function test_theCustomClocksSpeedShowsWhole(data) {
+        host.width = data.w
+        host.height = data.h
+        var seek = newGame()
+        seek.selectMode(data.mode)
+        seek.customClock = true
+        findChild(seek, "minutesField").text = "0.25"
+        findChild(seek, "incrementField").text = "0"
+        seek.dismissKeyboard()
+        settle()
+        var tile = findChild(seek, "timeControlCustom")
+        verify(tile && tile.visible && tile.selected)
+        var caption = null
+        var visit = function(item) {
+            if (item.text === "UltraBullet") caption = item
+            for (var i = 0; item.children && i < item.children.length; ++i) visit(item.children[i])
+        }
+        visit(tile)
+        verify(caption, "the Custom tile names the speed")
+        verify(!caption.truncated, "cut at " + caption.width + " px")
+        verify(caption.contentWidth <= caption.width + 0.5)
+        compare(caption.fontInfo.pixelSize, captionTheme.fontCaption)
+        // The painted text stays inside the 5 px selected border.
+        var left = caption.mapToItem(tile, (caption.width - caption.contentWidth) / 2, 0).x
+        verify(left >= 5 && left + caption.contentWidth <= tile.width - 5,
+               "drawn from " + left + " in a " + tile.width + " px tile")
+        verify(caption.font.bold === (nameWidth("UltraBullet", true, captionTheme.fontCaption) <= caption.width),
+               "weight " + caption.font.bold + " at " + caption.width + " px")
+    }
+
     // A failure beside an open offer is named after the offer, so Accept
     // never reads as an answer to it, and Accept and Decline keep the right
     // of the band (round 197). At 220 px each they left the status 364 px in
