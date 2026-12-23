@@ -761,6 +761,49 @@ TestCase {
         compare(checkNameFits(name, room, "sent challenge") ? 1 : 0, data.steps)
     }
 
+    // A Home game row leaves its name 516 px beside a four-digit rating on
+    // the 954 px portrait canvas, and a 20-character name is 533 px in bold
+    // on your move (round 226). steps: how many of the two rows (your move,
+    // their move) step down on that canvas.
+    function test_aLongNameStepsDownOnAGameRow_data() {
+        var steps = [1, 0, 0, 0, 0, 0]
+        return nameCanvases.map(function(c, i) {
+            return {tag: c[0] + "x" + c[1], w: c[0], h: c[1], steps: steps[i]}
+        })
+    }
+
+    function test_aLongNameStepsDownOnAGameRow(data) {
+        host.width = data.w
+        host.height = data.h
+        signIn()
+        var fen = "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+        endpoint.reply({type: "HomeState", request_id: screen.item.homeRequestId, ongoing_games: [
+            {game_id: "mine", opponent_name: "MagnusCarlsenFan2024", opponent_rating: 3012, is_my_turn: true,
+             fen: fen, color: "white", speed: "correspondence", correspondence_seconds_left: 90061},
+            {game_id: "theirs", opponent_name: "MagnusCarlsenFan2024", opponent_rating: 3012, is_my_turn: false,
+             fen: fen, color: "black", speed: "correspondence"}]})
+        settle()
+        var names = []
+        var collect = function(item) {
+            if (!item || !item.visible) return
+            if (item.objectName === "homeGameOpponent") names.push(item)
+            for (var i = 0; item.children && i < item.children.length; ++i) collect(item.children[i])
+        }
+        collect(screen.item)
+        compare(names.length, 2)
+        var stepped = 0
+        for (var n = 0; n < names.length; ++n) {
+            var name = names[n]
+            compare(name.text, "MagnusCarlsenFan2024")
+            var rating = findChild(name.parent, "homeGameRating")
+            verify(rating.visible)
+            var room = name.parent.width - rating.implicitWidth - captionTheme.spacingXs
+            if (checkNameFits(name, room, name.font.bold ? "your move" : "their move")) stepped++
+            verify(rating.mapToItem(screen.item, rating.width, 0).x <= screen.item.width)
+        }
+        compare(stepped, data.steps)
+    }
+
     // A failure beside an open offer is named after the offer, so Accept
     // never reads as an answer to it, and Accept and Decline keep the right
     // of the band (round 197). At 220 px each they left the status 364 px in

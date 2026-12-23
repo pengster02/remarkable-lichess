@@ -134,11 +134,19 @@ Rectangle {
             Text {
                 id: opponentText
                 objectName: "homeGameOpponent"
-                width: Math.min(implicitWidth,
-                    parent.width - (ratingText.visible ? ratingText.implicitWidth + theme.spacingXs : 0))
+                width: Math.min(Math.ceil(implicitWidth), Math.max(0,
+                    parent.width - (ratingText.visible ? ratingText.implicitWidth + theme.spacingXs : 0)))
                 text: gameRow.modelData.opponent_name || "Opponent"
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
+                // Beside a four-digit rating the 954 px portrait canvas leaves
+                // the name 516 px, and a 20-character name in bold on your
+                // move ("MagnusCarlsenFan2024") is 533 px. It steps down to
+                // the caption size before it elides, as a sent challenge's
+                // name does (round 226). A longer value than Lichess's
+                // 20-character names elides at full size.
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: text.length <= 20 ? theme.fontCaption : theme.fontLarge
                 font.family: theme.fontFamily
                 font.pixelSize: theme.fontLarge
                 font.bold: gameRow.attention

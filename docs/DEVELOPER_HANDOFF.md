@@ -1730,7 +1730,25 @@ nothing cut in 499 states. A History pass (lists of 14 random games: every
 speed, clock and correspondence day, variant, termination, title, rating
 change and analysis, with and without a next page) found nothing cut on
 83 pages across the six canvases. At c2cc922 the full suites pass 4,427 of
-4,427 on Qt 6.4.2 and 6.12.1, with no binding loop or script warning.
+4,427 on Qt 6.4.2 and 6.12.1, with no binding loop or script warning. The
+touch monkey at 37e9e57 passes seeds 9855-9858 on both, every quick re-tap
+that had to be swallowed swallowed (199 of 199 and 197 of 197).
+
+Round 226 fuzzed Home: random games (every speed, clock and correspondence
+time left, variant, rating, unplayable reasons), invitations and sent
+challenges (titles, provisional ratings, every clock, side, variant, rule
+and rematch, open links) and ratings, paper and dark, on the six canvases.
+It found one realistic name cut: on the 954 px portrait canvas a game row
+leaves its name 516 px beside a four-digit rating, and a 20-character name
+in bold on your move ("MagnusCarlsenFan2024") is 533 px, so it lost its
+last characters exactly when the game wanted attention. Round 196 had
+measured the row at regular weight, where it is 511 px. The name now steps
+down to the caption size before it elides, as a sent challenge's does; a
+value longer than Lichess's 20-character names still elides at full size,
+as `test_longOpponentNamesElideBeforeTheRating` pins. What stays cut is
+the widest possible name (20 W's), 542-559 px even at 30 px. New test in
+`tst_text_bounds.qml`, `test_aLongNameStepsDownOnAGameRow`, on all six
+canvases; on the code before it fails the 954 px row.
 
 ## Run locally
 
