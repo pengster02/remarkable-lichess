@@ -2459,6 +2459,43 @@ emptied every 50 entries, it stops on Qt 6.8.3's crash. A planted leak of
 200 KB a refit fails it within 200 rounds. Don't delete keys from an
 object that a property holds: replace the object.
 
+Round 238 ran test files under Qt's aggressive garbage collector
+(`QV4_MM_AGGRESSIVE_GC=1`: a collection on every allocation, 30 to 60
+times slower), to catch an object freed while something still used it.
+Run that way, the screen warm-up test logged nine TypeErrors as the board
+closed. The chat preset grid's `Theme` was gone while its buttons still
+laid out, and their `compact`, turning false as they left the grid, read
+sizes from it. Each preset button now reads its sizes from a `Theme` of
+its own. They are fixed sizes, so nothing changes on screen.
+
+What the round checked, all under the collector:
+- The warm-up file passes with no script error on Qt 6.4.2 and 6.12.1
+  (nine before).
+- These pass in full on both versions with no script error or binding
+  loop: variation rows, the variation dialog, Home boards, Home last
+  games, Home moved controls, the review sheet, promotion, confirm
+  action, board preview, the start screen and move list rows.
+- On 6.4.2, Settings moved rows, Home moved cards, the cooldown, Back to
+  Home and the opening explorer pass in full. On 6.12.1, the shared
+  components, dialog moved controls, live chat and rematch do.
+- Files that build the whole app for each test take an hour and more.
+  On 6.12.1, board prompts reached every test before its limit. Text
+  bounds on both versions, and board prompts, chat and rematch on 6.4.2,
+  ran in part. Every test reached passed, with no script error.
+- Three checks fail, none from the app. Two in the moved-row dialog file
+  check that the one-second moment after a move is still running, and 11
+  and 19 seconds had passed (402 and 108 ms without the collector). Their
+  checks that the guarded taps answered nothing pass. On 6.12.1, the
+  cooldown test whose change handler extends the wait never ends: the
+  handler clears its `action` only after `extend()` returns, so the change
+  that call makes runs the handler again. Each nested call reads a later
+  millisecond under the collector and moves the wait once more. Clearing
+  `action` before the call makes it pass in 3,043 ms. No handler in the
+  app changes a wait from a change of it. The test is left as it is.
+- Nothing the app makes from JavaScript is left without a parent: the
+  e-ink flash areas, their timers, the cooldown counts and the warmed
+  screens all have one, so the collector cannot take them early.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
