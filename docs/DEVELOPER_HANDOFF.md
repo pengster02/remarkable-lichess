@@ -2313,7 +2313,15 @@ laid out wider than their advance rounded up, by up to 3 px.
   hinting "c" lays out 1 px past it. Review's fits run in bindings, which
   cannot measure with a hidden Text without a binding loop. So a candidate
   within a pixel or two of its room can still be cut under full hinting.
-  Left as a limit.
+  Left as a limit: the cut fuzzes under full hinting cut no Review row.
+  If a tablet does hint fully, there is an exact way. Put every candidate
+  (`judgmentText` with a `fits` that records each and returns false; each
+  word-boundary cut of the opening) in one hidden Text, one per line. Its
+  `onLineLaidOut` reports each line's laid width (`line.implicitWidth`,
+  `line.isLast` at the end). Collect them into a property the fits read:
+  the candidates do not depend on the widths, so there is no loop. This
+  gave each candidate's exact width on Qt 6.4.2 and 6.12.1, plain and
+  hinted.
 - Settings at 620x980, which no reMarkable has: under full hinting
   Gameplay ends 2 px short of a page, so the last page starts at 2958,
   inside the 24 px gap above About (2980). With the save notice the reader
@@ -2378,7 +2386,8 @@ defect and two nits.
   full hinting: no row cut by Qt, none whole without fitting, none alike
   and none unfaithful.
 - The full suites pass 4,528 of 4,528 on Qt 6.4.2 and 6.12.1, with no
-  script error and no binding loop.
+  script error and no binding loop; at 732dcde also on 6.5.3, 6.8.3, 6.9.3
+  and 6.11.
 
 ## Run locally
 
