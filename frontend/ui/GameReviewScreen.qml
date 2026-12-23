@@ -1960,8 +1960,8 @@ Rectangle {
         anchors.fill: parent
         visible: gameReviewScreen.showVariations
         darkMode: gameReviewScreen.darkMode
-        lines: visible ? VariationTree.tips(gameReviewScreen.activeVariation) : []
-        otherLines: visible ? VariationTree.savedLines(gameReviewScreen.reviewVariations).filter(function(line) {
+        lines: visible ? VariationTree.tipRows(gameReviewScreen.activeVariation) : []
+        otherLines: visible ? VariationTree.savedRows(gameReviewScreen.reviewVariations).filter(function(line) {
             return line.ply !== gameReviewScreen.currentIndex
         }) : []
         currentNode: gameReviewScreen.activeVariationNode

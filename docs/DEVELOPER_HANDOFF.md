@@ -2046,6 +2046,45 @@ and two on 6.4.2 (2323, 2324), took about 2,960 steps each. They used the
 Round 219 harvest; the protocol is unchanged since 17 December. All pass,
 with no warning and no binding loop.
 
+Round 233 looked for cut text in the dialogs no fuzz had covered: the
+variation chooser, PGN export, the open-challenge share card, promotion,
+and Home's posted-seeks note. PGN export, the share card and the
+posted-seeks note wrap their long texts. Promotion shows only piece
+buttons and Cancel. The variation chooser had a real fault:
+- Its rows give a line 740 px on every canvas, about eight plies.
+- Lines from one position share their first moves. Qt cut each row at its
+  end, partway through a move, so three Closed Ruy Lopez lines that part
+  at move 9 all read "1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 4. Ba4 Nf6 5. O-O…".
+- Now a line that fits still shows whole. A longer line shows from the
+  move where it leaves the others, with as many earlier moves as fit, and
+  reaches its end: "… 8. c3 O-O 9. h3 Nb8 10. d4 Nbd7".
+- If even that is too long, the line is cut after a whole move (" …").
+  A line that differs from the start is cut the same way.
+- `VariationTree.fittedLine` decides this. `tipRows` and `savedRows`
+  give the chooser each line's moves, and `tips` and `savedLines` keep
+  their shape. "Elsewhere in the game" rows work the same way, for each
+  position.
+
+New tests, both additive:
+- `tst_variation_tree.qml`: `test_chooserRowsCarryEachLinesMoves` and
+  `test_aLongLineShowsFromWhereItLeavesTheOthers`.
+- `tst_review_explore.qml`:
+  `test_longLinesFromOnePositionReadApartInTheChooser`. It loads three
+  Ruy Lopez lines and a Queen's Gambit as saved lines and checks them
+  through the Review screen, in regular and bold. It fails on c63e63a on
+  both Qt versions.
+
+A fuzz of 400 random variation trees, 1,562 chooser rows with a random
+current line in bold:
+- At c63e63a, Qt cut 826 rows, and 194 read the same as another row in
+  the same chooser.
+- Now no row is cut, none reads like another, and every line that fits
+  shows unchanged. This holds on Qt 6.4.2, 6.5.3, 6.7.3, 6.8.3, 6.9.3,
+  6.11 and 6.12.1.
+
+The new tests pass on the same seven Qt versions. The full suites pass
+4,504 of 4,504 on Qt 6.4.2 and 6.12.1, with no binding loop.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

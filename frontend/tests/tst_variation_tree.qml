@@ -174,4 +174,59 @@ TestCase {
         ])
         compare(VariationTree.savedLines({positions: []}), [])
     }
+
+    // Rows for a chooser carry each line's moves and root; tips() and
+    // savedLines() keep their shape (round 233).
+    function test_chooserRowsCarryEachLinesMoves() {
+        var root = {ply: 0, fen: blackStart, nodes: [node(null, "e6"), node(0, "a3"), node(null, "e5")]}
+        compare(VariationTree.tipRows(root), [
+            {nodeIndex: 1, label: "17… e6 18. a3", fen: blackStart, moves: ["e6", "a3"]},
+            {nodeIndex: 2, label: "17… e5", fen: blackStart, moves: ["e5"]}
+        ])
+        var later = {ply: 3, fen: nf3, nodes: [node(null, "Nc6")]}
+        compare(VariationTree.savedRows({positions: [later, root]}), [
+            {ply: 0, nodeIndex: 1, label: "17… e6 18. a3", fen: blackStart, moves: ["e6", "a3"]},
+            {ply: 0, nodeIndex: 2, label: "17… e5", fen: blackStart, moves: ["e5"]},
+            {ply: 3, nodeIndex: 0, label: "2… Nc6", fen: nf3, moves: ["Nc6"]}
+        ])
+    }
+
+    // Lines from one position share their first moves, so cut at the end
+    // they can read alike. A line that does not fit shows from the move where
+    // it leaves the others, with as many earlier moves as fit, and is cut
+    // after a whole move when even that is too long (round 233).
+    function test_aLongLineShowsFromWhereItLeavesTheOthers() {
+        function chain(nodes, parent, sans) {
+            sans.forEach(function(san) { nodes.push(node(parent, san)); parent = nodes.length - 1 })
+            return parent
+        }
+        var nodes = []
+        var shared = chain(nodes, null, ["e4", "e5", "Nf3", "Nc6", "Bb5", "a6"])
+        chain(nodes, shared, ["Ba4", "Nf6"])
+        chain(nodes, shared, ["Bxc6", "dxc6"])
+        chain(nodes, null, ["d4", "d5", "c4", "e6", "Nc3", "Nf6"])
+        var root = {ply: 0, fen: startFen, nodes: nodes}
+        var rows = VariationTree.tipRows(root)
+        function within(limit) { return function(text) { return text.length <= limit } }
+        function fitted(limit) {
+            return rows.map(function(row) { return VariationTree.fittedLine(row, rows, within(limit)) })
+        }
+        // Room for every line: each shows whole.
+        compare(fitted(60), rows.map(function(row) { return row.label }))
+        // 3. Bb5 a6 is shared: each Ruy Lopez line keeps the move where it
+        // leaves the other and reaches its end; the Queen's Gambit, apart
+        // from its first move, is cut after a whole move.
+        compare(fitted(24), ["… 3. Bb5 a6 4. Ba4 Nf6", "… 3. Bb5 a6 4. Bxc6 dxc6", "1. d4 d5 2. c4 e6 …"])
+        // Less room: the Ba4 line still reaches its end from the move where
+        // it parts; the Bxc6 line cannot, so it is cut after that move.
+        compare(fitted(12), ["… 4. Ba4 Nf6", "… 4. Bxc6 …", "1. d4 d5 …"])
+        // A line no other shares cuts from its start; one row without
+        // moves keeps its label.
+        compare(VariationTree.fittedLine(rows[2], [rows[2]], within(18)), "1. d4 d5 2. c4 …")
+        compare(VariationTree.fittedLine({nodeIndex: 0, label: "7. c3"}, [], within(1)), "7. c3")
+        // The same root at another ply is another position's line.
+        var elsewhere = Object.assign({}, rows[1], {ply: 5})
+        compare(VariationTree.fittedLine(elsewhere, [rows[0], elsewhere], within(24)),
+                "1. e4 e5 2. Nf3 Nc6 …")
+    }
 }

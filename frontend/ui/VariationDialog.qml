@@ -1,4 +1,5 @@
 import QtQuick 2.9
+import "VariationTree.js" as VariationTree
 
 AppDialog {
     id: dialog
@@ -28,6 +29,28 @@ AppDialog {
     signal retrySave()
 
     Theme { id: theme; darkMode: dialog.darkMode }
+
+    // A row's title at its own weight (bold marks the current line).
+    readonly property FontMetrics lineMetrics: FontMetrics {
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontBody
+    }
+    readonly property FontMetrics boldLineMetrics: FontMetrics {
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontBody
+        font.bold: true
+    }
+
+    // Lines from one position share their first moves, so a long line shows
+    // from where it leaves the others (VariationTree.fittedLine). Its glyphs
+    // (moves, numbers and "…") lay out at their advance.
+    function fittedTitle(row, rows, width, bold) {
+        if (!(width > 0)) return row.label
+        var metrics = bold ? boldLineMetrics : lineMetrics
+        return VariationTree.fittedLine(row, rows, function(text) {
+            return metrics.advanceWidth(text) <= width
+        })
+    }
 
     Text {
         objectName: "variationStorageError"
@@ -86,7 +109,7 @@ AppDialog {
         MenuRow {
             objectName: "variationLine-" + modelData.nodeIndex
             required property var modelData
-            title: modelData.label
+            title: dialog.fittedTitle(modelData, dialog.lines, titleItem.width, highlighted)
             highlighted: dialog.currentNode === modelData.nodeIndex
             darkMode: dialog.darkMode
             onClicked: dialog.selected(modelData.nodeIndex)
@@ -111,7 +134,7 @@ AppDialog {
         MenuRow {
             objectName: "savedLine-" + modelData.ply + "-" + modelData.nodeIndex
             required property var modelData
-            title: modelData.label
+            title: dialog.fittedTitle(modelData, dialog.otherLines, titleItem.width, highlighted)
             darkMode: dialog.darkMode
             onClicked: dialog.openedLine(modelData.ply, modelData.nodeIndex)
         }

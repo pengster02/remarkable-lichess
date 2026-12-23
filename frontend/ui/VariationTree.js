@@ -167,6 +167,58 @@ function savedLines(variations) {
         }, [])
 }
 
+// tips() and savedLines() with each line's moves and its root's FEN, for a
+// chooser that fits a long line to its row (fittedLine).
+function tipRows(root) {
+    return tips(root).map(function(tip) {
+        return {nodeIndex: tip.nodeIndex, label: tip.label, fen: root.fen,
+                moves: line(root, tip.nodeIndex, root.fen).moves}
+    })
+}
+
+function savedRows(variations) {
+    return variations.positions.slice().sort(function(a, b) { return a.ply - b.ply })
+        .reduce(function(rows, root) {
+            return rows.concat(tipRows(root).map(function(tip) {
+                return {ply: root.ply, nodeIndex: tip.nodeIndex, label: tip.label,
+                        fen: tip.fen, moves: tip.moves}
+            }))
+        }, [])
+}
+
+// A row's line in the room fits() allows. Lines from one root share their
+// first moves, so cutting each at the end can leave two rows reading alike.
+// Whole where it fits; otherwise from the move where it leaves the other
+// rows' lines ("… 15. Re1 b5"), with as many earlier moves as fit, and cut
+// after a whole move (" …") if even that is too long. A row without moves
+// keeps its label.
+function fittedLine(row, rows, fits) {
+    var moves = row.moves
+    if (!moves || moves.length === 0 || fits(row.label)) return row.label
+    var split = 0
+    rows.forEach(function(other) {
+        // A Repeater's modelData is a copy, so a row is known by its node.
+        if (other.nodeIndex === row.nodeIndex || !other.moves || other.fen !== row.fen ||
+            other.ply !== row.ply) return
+        var shared = 0
+        while (shared < moves.length && shared < other.moves.length && moves[shared] === other.moves[shared])
+            shared++
+        split = Math.max(split, shared)
+    })
+    split = Math.min(split, moves.length - 1)
+    for (var start = 1; start <= split; start++) {
+        var tail = "… " + numberedLine(row.fen, moves.slice(start), start)
+        if (fits(tail)) return tail
+    }
+    var lead = split > 0 ? "… " : ""
+    for (var end = moves.length - 1; end > split + 1; end--) {
+        var cut = lead + numberedLine(row.fen, moves.slice(split, end), split) + " …"
+        if (fits(cut)) return cut
+    }
+    return lead + numberedLine(row.fen, moves.slice(split, split + 1), split) +
+        (moves.length > split + 1 ? " …" : "")
+}
+
 // The earliest child, as Lichess follows children[0]. Parents precede
 // children, so array order is the order in which branches were added.
 function firstChild(root, nodeIndex) {

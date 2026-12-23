@@ -1053,4 +1053,54 @@ TestCase {
         verify(!findChild(review, "archiveVariationsButton").enabled)
         verify(!findChild(review, "showVariationsButton").enabled)
     }
+
+    // Three Closed Ruy Lopez lines share 17 plies, more than the 740 px row
+    // holds, so cut at the end they read alike. Each shows from where it
+    // leaves the others and reaches its own end, whole and apart, in bold
+    // too; the Queen's Gambit, apart from the first move, is cut after a
+    // whole move (round 233).
+    function test_longLinesFromOnePositionReadApartInTheChooser() {
+        var nodes = []
+        function chain(parent, sans) {
+            sans.forEach(function(san) {
+                nodes.push({parent: parent, san: san, fen: "8/8/8/8/8/8/8/K6k w - - 0 " + (nodes.length + 1)})
+                parent = nodes.length - 1
+            })
+            return parent
+        }
+        var shared = chain(null, ["e4", "e5", "Nf3", "Nc6", "Bb5", "a6", "Ba4", "Nf6", "O-O", "Be7",
+                                  "Re1", "b5", "Bb3", "d6", "c3", "O-O", "h3"])
+        var tips = [
+            {node: chain(shared, ["Nb8", "d4", "Nbd7"]), parts: "Nb8", end: "10. d4 Nbd7"},
+            {node: chain(shared, ["Bb7", "d4", "Re8"]), parts: "Bb7", end: "10. d4 Re8"},
+            {node: chain(shared, ["Na5", "Bc2", "c5"]), parts: "Na5", end: "10. Bc2 c5"}
+        ]
+        var gambit = chain(null, ["d4", "d5", "c4", "e6", "Nc3", "Nf6", "Bg5", "Be7", "e3", "O-O",
+                                  "Nf3", "Nbd7", "Rc1", "c6"])
+        openReview("long-lines", [], [startFen], [{ply: 0, fen: startFen, nodes: nodes}])
+        review.beginExploration()
+        position(startFen)
+        var dialog = openLines()
+        for (var bold of [false, true]) {
+            dialog.currentNode = bold ? tips[0].node : null
+            var titles = []
+            tips.forEach(function(tip) {
+                var row = findChild(dialog, "variationLine-" + tip.node)
+                verify(row && row.visible, tip.end)
+                compare(row.highlighted, bold && tip === tips[0])
+                verify(!row.titleItem.truncated, row.title + " is whole")
+                verify(row.title.indexOf("… ") === 0, row.title + " leaves out the shared moves")
+                verify(row.title.indexOf(" " + tip.parts + " ") > 0, row.title + " shows where it parts")
+                verify(row.title.slice(-tip.end.length) === tip.end, row.title + " reaches its end")
+                titles.push(row.title)
+            })
+            var other = findChild(dialog, "variationLine-" + gambit)
+            verify(!other.titleItem.truncated, other.title + " is whole")
+            verify(other.title.indexOf("1. d4 d5 2. c4") === 0, other.title)
+            verify(other.title.slice(-2) === " …", other.title + " is cut after a whole move")
+            titles.push(other.title)
+            compare(titles.filter(function(title, i) { return titles.indexOf(title) === i }).length, 4,
+                    "every line reads apart")
+        }
+    }
 }
