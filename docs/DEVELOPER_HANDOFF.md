@@ -2498,6 +2498,39 @@ What the round checked, all under the collector:
 - Without the collector, the full suites pass 4,528 of 4,528 at e28c09a
   on Qt 6.4.2 and 6.12.1, with no script error and no binding loop.
 
+Round 239 finished the collector pass on Qt 6.8.3, nearer the tablet's
+Qt than the two versions before. The 36 test files round 238 left, and
+the message routing file, ran under `QV4_MM_AGGRESSIVE_GC=1`. Files that
+reached their time limit ran again from the first test not reached. All
+61 test files have now run under the collector, some in part. On 6.8.3,
+1,436 test results passed and eight failed, none from the app. No log
+held a script error, a binding loop or any other warning. Nothing in
+the app changed.
+- These pass in full: board square refresh and marks, the move request
+  gate, the steady clock, theme contrast and tokens, dark mode edges,
+  board style, QR encoding, small controls, the variation tree, history
+  format, chess display, the paged flickable, Home screen and layout,
+  the design system, sign-in layout and screen, board interaction, top
+  corner layout, the top bar and swipe gestures.
+- These ran in part, up to 40 minutes a file, each test reached passing:
+  live layout, Review layout and explore, judgments, New game, History,
+  Settings, premove, live confirm and Explore, touch bounds, the real
+  game replay, message routing and the rest of double tap.
+- `tst_qr_code` failed once, in `test_runsAtTheEdgesArePaintedWhole`: the
+  known grab of a half-drawn frame (rounds 142 and 148). With
+  `docs/proposed-test-changes/qr-code-retry-grabs.patch` applied, the
+  file passed three runs of three under the collector.
+- Seven double-tap cases failed at the guard's wall-clock cap. By the
+  test's event times each press came 39 to 700 ms after the first tap,
+  but under the collector the screen that tap opened took so long to
+  build that the press reached the guard 9.6 to 18 s later by its wall
+  clock (a probe logged each gap). Past 1.5 s, plus the answer's delay of
+  up to 1.5 s more, the guard takes no press as a double tap's second, by
+  design, for platforms that leave event times at zero. Without the
+  collector the file passes 71 of 71 on 6.8.3. Screens open in tens of
+  milliseconds here (round 156), so the tablet's slower cores stay well
+  inside the cap.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
