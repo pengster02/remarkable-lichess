@@ -251,4 +251,101 @@ TestCase {
         verify(items[0].title !== items[1].title, items[0].title)
         compare(rows.filter(function(row) { return row.ply === 4 }).length, 2)
     }
+
+    // Where the current line's bold title needs a shorter form than its
+    // regular one (a 720 px dialog with these lines), choosing that line
+    // refits it bold, and choosing another line, or none, gives it its
+    // regular form back (round 259).
+    function test_aLineThatNeedsLessRoomBoldTakesItsBoldFormAndBack() {
+        var canvas = createTemporaryObject(canvasComponent, this, {width: 720, height: 1696})
+        var dialog = canvas.dialog
+        show(dialog)
+        var rows = shownRows(dialog)
+        var differs = rows.filter(function(shown) {
+            return shown.current && expectedTitle(dialog, shown, true) !== expectedTitle(dialog, shown, false)
+        })
+        verify(differs.length > 0, "no line here needs a shorter form bold")
+        var line = differs[0]
+        var regular = expectedTitle(dialog, line, false)
+        var bold = expectedTitle(dialog, line, true)
+        compare(line.item.title, regular)
+        dialog.currentNode = line.row.nodeIndex
+        compare(line.item.title, bold)
+        verify(!line.item.titleItem.truncated, line.item.title + " is whole")
+        var other = rows.filter(function(shown) { return shown.current && shown !== line })[0]
+        dialog.currentNode = other.row.nodeIndex
+        compare(line.item.title, regular)
+        dialog.currentNode = line.row.nodeIndex
+        compare(line.item.title, bold)
+        dialog.currentNode = null
+        compare(line.item.title, regular)
+    }
+
+    // Lines that change while the chooser is shown are fitted among the rows
+    // then shown, and so are lines given before the ply they start from, as
+    // Review's bindings may give them (round 259).
+    function test_linesGivenAfterTheChooserOpensAreFitted_data() {
+        return [{tag: "new lines", plyLast: false}, {tag: "the ply after the lines", plyLast: true}]
+    }
+
+    function test_linesGivenAfterTheChooserOpensAreFitted(data) {
+        var canvas = createTemporaryObject(canvasComponent, this, {width: 954, height: 1696})
+        var dialog = canvas.dialog
+        if (data.plyLast) {
+            dialog.linesPly = 4
+            dialog.lines = VariationTree.tipRows(fromStart())
+            dialog.otherLines = VariationTree.savedRows({positions: [savedLater()]})
+            wait(0)
+            dialog.linesPly = 0
+        } else {
+            show(dialog)
+            var nodes = []
+            var shared = chain(nodes, null, ["e4", "c5", "Nf3", "d6", "d4", "cxd4", "Nxd4", "Nf6", "Nc3", "a6",
+                                             "Be3", "e5", "Nb3", "Be6", "f3", "Be7"])
+            chain(nodes, shared, ["Qd2"])
+            chain(nodes, shared, ["g4"])
+            dialog.lines = VariationTree.tipRows({ply: 0, fen: startFen, nodes: nodes})
+        }
+        wait(0)
+        var rows = shownRows(dialog)
+        compare(rows.length, data.plyLast ? 5 : 4)
+        rows.forEach(function(shown) {
+            verify(shown.item && shown.item.visible, shown.row.label)
+            verify(shown.item.title !== shown.row.label, shown.item.title + " is fitted")
+            compare(shown.item.title, expectedTitle(dialog, shown, false))
+            verify(!shown.item.titleItem.truncated, shown.item.title + " is whole")
+        })
+    }
+
+    // Each text is measured once for each weight and room: choosing lines
+    // already chosen lays out nothing anew, while new room measures again
+    // (round 259).
+    SignalSpy { id: probeSpy; signalName: "textChanged" }
+
+    function test_aLineChosenAgainMeasuresNothingAnew() {
+        var canvas = createTemporaryObject(canvasComponent, this, {width: 954, height: 1696})
+        var dialog = canvas.dialog
+        show(dialog)
+        var choices = [dialog.lines[0].nodeIndex, dialog.lines[1].nodeIndex, null]
+        choices.forEach(function(node) { dialog.currentNode = node })
+        probeSpy.target = dialog.lineProbe
+        probeSpy.clear()
+        choices.forEach(function(node) { dialog.currentNode = node })
+        compare(probeSpy.count, 0)
+        canvas.width = 720
+        wait(0)
+        verify(probeSpy.count > 0, "new room is measured")
+        probeSpy.target = null
+    }
+
+    // The measured texts are kept to 4000, so a long session of refits does
+    // not grow them without end (round 259).
+    function test_theMeasuredTextsAreKeptTo4000() {
+        var canvas = createTemporaryObject(canvasComponent, this, {width: 954, height: 1696})
+        var dialog = canvas.dialog
+        for (var i = 0; i <= 4000; ++i) dialog.fitsRoom("1. e4 e5 " + i, false, 400)
+        verify(dialog.fitsMeasured.size > 0)
+        verify(dialog.fitsMeasured.size <= 4000, dialog.fitsMeasured.size + " texts kept")
+        compare(dialog.fitsRoom("1. e4 e5 4000", false, 400), true)
+    }
 }

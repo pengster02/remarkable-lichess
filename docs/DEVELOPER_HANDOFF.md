@@ -3007,6 +3007,39 @@ left behave the same as the original:
 The file passes 69 of 69 on Qt 6.4.2, 6.8.3 and 6.12.1, with no binding
 loop or script error.
 
+Round 259 swept the variation chooser's row fitting
+(`VariationDialog.qml`, rounds 233 to 237): the measuring cache, the refit
+and its triggers, and each row's title. Of 36 mutants against
+`tst_variation_dialog`, `tst_variation_rows` and `tst_review_explore`, 13
+failed and 23 passed, one of them with a script error. Four tests were
+added to `tst_variation_rows` (a judge file; additive only, no line changed
+or removed):
+- In a 720 px dialog, where a current line needs a shorter form bold than
+  regular (none of the six canvases has one with the test's lines),
+  choosing it refits it bold, and choosing another line, or none, gives
+  back its regular form.
+- Lines that change while the chooser is shown are fitted, and so are
+  lines given before the ply they start from.
+- Choosing lines already chosen measures no text again, while new room
+  does.
+- The measured texts are kept to 4000.
+They fail 11 of the 23: the cache's lookup, store and limit, the refit
+of the line that was bold, and the refits on new lines, a new ply and a
+new current line. The 12 left behave the same as the original:
+- Three refit more rows than needed; the cache gives them the same titles.
+- Six touch only the state before the first layout (the starting ply,
+  the hidden measuring text, a room of 0 or 1 px) or a text exactly as
+  wide as the room.
+- One drops the refit on a new font, which never comes: the bundled font
+  loads synchronously, before the dialog is made.
+- One fits bold a saved row whose node number matches the current line's:
+  no data in the suite has one, and the title is only shorter, not cut.
+- One drops the refit at creation, which the first layout's width change
+  also makes.
+The file passes 23 of 23 on Qt 6.4.2, 6.8.3 and 6.12.1, with no binding
+loop or script error, and the new tests pass under the aggressive
+collector on 6.4.2 and 6.8.3.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
