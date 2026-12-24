@@ -3318,6 +3318,36 @@ Round 268 took the Round 267 coverage further with a scratch copy of
   under "Run locally", reports nothing in `frontend/ui`, `frontend/tests`
   or `frontend/stress`.
 
+Round 269 marked the bodies Round 268's copy still skipped: the line after
+an `if (test)` or a lone `else` that opens no brace, and one-line
+`else statement` bodies. Of the 148 such bodies in `frontend/ui`, the suite
+reached all but nine; the coverage script itself is still unchanged.
+- Four new tests reach five of them, and each fails when its line is
+  broken (5 of 5 mutants caught):
+  - Claim draw, once confirmed, sends the draw claim for the game
+    (`tst_app_message_routing`);
+  - a piece choice open in Explore closes when Explore steps to another of
+    its positions or ends (`tst_live_confirm_explore`);
+  - a saved draft takes the positions it saved out of the game's other
+    drafts, and a draft left with other positions keeps them
+    (`tst_app_message_routing`);
+  - a paged view reveals a row above its page by moving up to it
+    (`tst_eink_paged_flickable`).
+- The other four are left:
+  - `main.qml`'s refusal when a rematch accept is not sent: past the wait
+    checks before it, only a missing token or an offer without an id
+    fails, and signing out clears the offers, which always carry an id;
+  - Settings' fallback to an anchor's card when the anchor's row leaves
+    the layout: an About fact goes only on sign-out, which leaves
+    Settings, and the sign-out reason goes only on a confirmed retry,
+    while the sign-out hold normally places the page;
+  - two `DoubleTapGuard` lines: a touch cancel, which QtTest cannot send,
+    and a third finger held while two carried taps wait on one frame.
+    Both belong with `tst_double_tap`, which stays as it is.
+- The suite passed with these changes on Qt 6.4.2, 6.12.1 and 6.8.3:
+  4,679 tests each, no failure, binding loop or script error. qmllint,
+  with the settings under "Run locally", reports nothing.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

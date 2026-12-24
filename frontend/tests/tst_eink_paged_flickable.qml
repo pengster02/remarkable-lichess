@@ -716,6 +716,14 @@ TestCase {
         compare(pager.contentY, 0)
     }
 
+    // A row above the shown page is revealed by moving up to it.
+    function test_revealMovesUpToARowAbove() {
+        pager.moveTo(pager.maximumContentY)
+        verify(pager.contentY > 100)
+        compare(pager.reveal(20, 40), true)
+        compare(pager.contentY, 20)
+    }
+
     function test_shorterContentClampsAnOldOffset() {
         pager.moveTo(pager.maximumContentY)
         verify(pager.currentPage > 1)

@@ -905,6 +905,39 @@ TestCase {
         compare(board.topStatusText(), "Your move")
     }
 
+    // A piece choice open in Explore closes when Explore steps to another of
+    // its positions or ends: no picker stays up for a move not on the board.
+    function test_explorePiecePickerClosesOnAStepOrTheEnd() {
+        var promotion = "7k/P7/8/8/8/8/8/K7 w - - 0 1"
+        var afterKb1 = "7k/P7/8/8/8/8/8/1K6 b - - 1 1"
+        open(correspondence({fen: promotion, position_history: [promotion], move_history: [], last_move: null,
+                             legal_moves: []}))
+        startExploring([{from: "a1", to: "b1", promotion: null, san: "Kb1"},
+                        {from: "a7", to: "a8", promotion: "q", san: "a8=Q+"},
+                        {from: "a7", to: "a8", promotion: "n", san: "a8=N"}])
+        board.onSquareTapped("a1")
+        board.onSquareTapped("b1")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterKb1, "Kb1",
+                                    {legal_moves: [{from: "h8", to: "g8", promotion: null, san: "Kg8"}]}))
+        compare(board.exploreIndex, 1)
+        board.showExploreStep(0)
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        verify(board.pendingPromotion && board.pendingPromotion.explore)
+        board.showExploreStep(1)
+        compare(board.exploreIndex, 1)
+        compare(board.pendingPromotion, null)
+
+        board.showExploreStep(0)
+        board.onSquareTapped("a7")
+        board.onSquareTapped("a8")
+        verify(board.pendingPromotion && board.pendingPromotion.explore)
+        board.stopExploring()
+        verify(!board.exploring)
+        compare(board.pendingPromotion, null)
+        compare(sent("MakeAnalysisMove").length, 1)
+    }
+
     // Answering the game's takeback offer from Explore keeps Explore's own
     // piece choice: only the game's picker goes, as lila's takebackYes's.
     function test_answeringATakebackKeepsExploresPicker() {

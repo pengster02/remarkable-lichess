@@ -7004,6 +7004,25 @@ TestCase {
         verify(notice.height > 0 && notice.lineCount >= 1)
     }
 
+    // A saved draft takes the positions it saved out of the game's other
+    // drafts: one left with others keeps only those, one left with none goes.
+    function test_aSavedDraftTrimsTheGamesOtherDrafts() {
+        var e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var e5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        var first = {ply: 0, fen: startFen, nodes: [{parent: null, san: "e4", fen: e4}]}
+        var second = {ply: 1, fen: e4, nodes: [{parent: null, san: "e5", fen: e5}]}
+        var game = {game_id: "trim0001", variant: "standard"}
+        app.rememberVariationDraft("saving", {gameId: "trim0001", revision: 1, requestId: 7, reviewId: 70,
+            error: "", game: game, variations: {positions: [first]}, submitted: {positions: [first]}})
+        app.rememberVariationDraft("both", {gameId: "trim0001", revision: 1, requestId: null, error: "",
+            game: game, variations: {positions: [first, second]}})
+        app.rememberVariationDraft("same", {gameId: "trim0001", revision: 1, requestId: null, error: "",
+            game: game, variations: {positions: [first]}})
+        endpoint.reply({type: "ReviewVariationsSaved", review_id: 70, request_id: 7})
+        compare(Object.keys(app.reviewVariationDrafts), ["trim0001:both"])
+        compare(app.reviewVariationDrafts["trim0001:both"].variations, {positions: [second]})
+    }
+
     function test_variationRecoveryAcknowledgesOnlyMatchingDraftPositions() {
         var game = "archive1"
         var reviewId = choose(game)
@@ -10023,6 +10042,34 @@ TestCase {
         compare(board.pendingActionRequest.action, "ClaimVictory")
         compare(board.pendingActionRequest.request_id, request.request_id)
         verify(!board.showGameActions)
+    }
+
+    // Claim draw, once confirmed, sends the draw claim for this game.
+    function test_confirmingTheDrawClaimSendsIt() {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("selected")
+        var snapshot = boardState("selected")
+        snapshot.game_stream_connected = true
+        snapshot.opponent_departure = {claim_win_in_seconds: 0}
+        endpoint.reply(snapshot)
+        var board = screen.item
+        board.showGameActions = true
+        var dialog = findChild(board, "gameActionsLoader").item
+        verify(dialog !== null && waitForRendering(dialog))
+        var claim = findChild(board, "claimDrawAction")
+        verify(claim.visible)
+        var primary = findChild(claim, "confirmActionPrimary")
+        var sentBefore = endpoint.sentMessages.length
+        primary.clicked()
+        compare(primary.text, "Confirm draw claim")
+        compare(endpoint.sentMessages.length, sentBefore)
+        primary.clicked()
+        compare(endpoint.sentMessages.length, sentBefore + 1)
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "ClaimDraw")
+        compare(request.expected_game_id, "selected")
+        compare(board.pendingActionRequest.action, "ClaimDraw")
+        compare(board.pendingActionRequest.request_id, request.request_id)
     }
 
     function test_seekIgnoresAnUnrelatedChallengeAndOpensItsMatch() {
