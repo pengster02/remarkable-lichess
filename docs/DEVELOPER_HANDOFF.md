@@ -2533,6 +2533,29 @@ the app changed.
 - Without the collector, the full suites pass 4,528 of 4,528 at c2a4075
   on Qt 6.8.3 and 6.9.3, with no script error and no binding loop.
 
+Round 240 ran the stress tools under the collector, to reach screen
+changes and timings the suite does not. Nothing failed, no log held a
+script error or a crash, and nothing in the app changed.
+- The monkey (`scripts/monkey.sh`, round 235's harvest) ran seeds
+  24001–24004 at 400 steps, two on Qt 6.8.3 and two on 6.12.1, 42 to 56
+  minutes each. All four passed with no warning, over 1,562 steps: 593
+  taps, 348 injected backend messages, 262 answered requests, 156 fired
+  timers, 50 clock jumps, 41 turns across the six canvases, 29 boards
+  opened, 33 reviews and 33 screen changes. The scratch copy had the
+  proposed monkey patch applied, and it never came into play: no target
+  hid under a tap.
+- The chooser soak ran 150 rounds a test. On 6.12.1 both tests passed:
+  the kept chooser read 66, 101, 101 and 101 MB, the one made each round
+  100 MB throughout. On 6.8.3 the kept chooser passed (62, 82, 82, 83
+  MB) and the other test reached the 90-minute limit unfinished.
+- The screen soak ran 90 minutes on each version, but a cycle takes over
+  100 seconds under the collector, so neither reached its first reading
+  at cycle 50.
+- Without the collector, the full suites pass 4,528 of 4,528 at f969a67
+  on Qt 6.5.3 and 6.7.3 too, with no script error and no binding loop.
+  With rounds 238 and 239, the same suite now passes at the current app
+  on 6.4.2, 6.5.3, 6.7.3, 6.8.3, 6.9.3 and 6.12.1.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
