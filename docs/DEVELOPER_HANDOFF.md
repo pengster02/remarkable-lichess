@@ -2686,6 +2686,43 @@ Together they fail 38 of the 41 survivors whose titles differ. The three left
 differ only at 20 characters or fewer. The file takes about 5 s instead of
 0.7, passing 40 of 40 on Qt 6.4.2 and 6.12.1, with no binding loop.
 
+Round 250 ran the full suite at 980386d on Qt 6.4.2: 4542 passed, 0 failed,
+no binding loop or script error. It then swept the title layout in
+`TopBar.qml` (lines 20 to 225: the edges, Back's label, `twoLinePlan` and
+the title's bindings), which rounds 229 to 232 changed after round 135's
+component sweep. 121 mutants ran against `tst_top_bar`; the 31 that passed
+ran against `tst_design_system`, `tst_live_layout` and `tst_text_bounds`.
+- 90 failed `tst_top_bar`, and two more (the measuring copies made visible)
+  failed `tst_live_layout`.
+- Nine changed how the title fits and nothing failed: a plan from the bold
+  font's measures with regular widths, a lost overhang, a regular width
+  read for the bold, only one weight tried, two lines where one fits.
+  The tests checked the title at a few fixed widths, and the changes show
+  only in between.
+- One kept Back's label with a quarter pixel too little room for the title.
+- One loosened the half-pixel margin that keeps a font's rounding from
+  moving the break.
+- The rest are left as they are. Six change the guard that waits for the
+  measuring fonts; once those fonts load, the title comes out the same. The
+  other twelve change only a title or Back label of one character, an empty
+  title, a room of 1 px where there is none, exact ties of measures, a near
+  tie, an overhang of at least a pixel, or a pass of the loop that can never
+  return or repeats the regular one.
+`tst_top_bar.qml` (a judge file) gains three tests, additive only:
+- `test_aTwoLineTitleIsWholeInEveryRoom` sweeps five titles from 120 px to
+  their bold width in quarter pixels. A title on two lines is never cut and
+  takes two lines only where one would not hold it. Each title takes two
+  bold lines somewhere and two regular lines somewhere. With room for
+  exactly its regular width, it shows whole on one line.
+- `test_backKeepsItsLabelWhereTheTitleFitsExactly` checks that Back keeps
+  its label with exactly room for "Settings", and drops it a quarter pixel
+  short of that.
+- `test_aTwoLineTitleKeepsHalfAPixelEitherSide` lays each two-line title out
+  again: each line sits half a pixel or more inside the width, and the
+  first line plus the next word is half a pixel or more too wide.
+They fail 11 of the 29 survivors. The file takes about 20 s instead of 14,
+passing 54 of 54 on Qt 6.4.2, 6.8.3 and 6.12.1, with no binding loop.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

@@ -836,4 +836,119 @@ TestCase {
             verify(!title.truncated, "'" + titles[t] + "' is cut short in " + bar.titleRoom + " px")
         }
     }
+
+    // Across every room from too narrow to wide, a title on two lines is
+    // never cut, and it takes two lines only where one would not hold it:
+    // each break is measured with the last glyph's overhang ("k" reaches
+    // past its advance) and set midway, so Text's own layout keeps it. Where
+    // both lines fit in bold the title is bold, and just short of that it
+    // takes two regular lines rather than an elided one (round 250, from a
+    // sweep of TopBar's mutations).
+    function test_aTwoLineTitleIsWholeInEveryRoom() {
+        var titles = ["Unlimited • Three-check", "Casual Unlimited • Three-check",
+                      "Blitz • Antichess • 3 min + 2 sec/move",
+                      "Rated Correspondence • Three-check • 14 days/move",
+                      "Casual Classical • From Position • 30 min + 20 sec/move"]
+        for (var t = 0; t < titles.length; ++t) {
+            var bar = createBar({title: titles[t]})
+            var title = findChild(bar, "topBarTitle")
+            var spare = bar.width - bar.titleRoom
+            var boldTwo = 0, regularTwo = 0
+            for (var room = 120; room <= bar.captionBoldWidth + 2; room += 0.25) {
+                bar.width = room + spare
+                title.forceLayout()
+                var where = "'" + titles[t] + "' in " + bar.titleRoom + " px"
+                if (title.lineCount === 2) {
+                    verify(!title.truncated, where + " is cut short on two lines")
+                    verify(bar.captionRegularWidth > bar.titleRoom, where + " takes two lines where one fits")
+                    if (title.font.bold) ++boldTwo
+                    else ++regularTwo
+                } else if (bar.captionRegularWidth <= bar.titleRoom) {
+                    verify(!title.truncated, where + " is cut short on one line")
+                }
+            }
+            verify(boldTwo > 0, "'" + titles[t] + "' never takes two bold lines")
+            verify(regularTwo > 0, "'" + titles[t] + "' never takes two regular lines")
+            // Room for exactly its regular width keeps it on one line.
+            bar.width = bar.captionRegularWidth + spare
+            title.forceLayout()
+            compare(title.lineCount, 1, "'" + titles[t] + "' in exactly its regular width")
+            verify(!title.truncated, "'" + titles[t] + "' is cut short in exactly its regular width")
+        }
+    }
+
+    // Back keeps its label where the title has exactly its regular width
+    // beside it, and gives it up a quarter pixel short of that.
+    function test_backKeepsItsLabelWhereTheTitleFitsExactly() {
+        var bar = createBar({title: "Settings"})
+        var label = findChild(bar, "topBarBackLabel")
+        var title = findChild(bar, "topBarTitle")
+        var spare = bar.width - bar.labelledTitleRoom
+        bar.width = bar.captionRegularWidth + spare
+        verify(waitForRendering(bar))
+        verify(label.visible, "Back gives up its label with exactly room for 'Settings'")
+        verify(!title.truncated)
+        bar.width = bar.captionRegularWidth - 0.25 + spare
+        verify(waitForRendering(bar))
+        verify(!label.visible, "Back keeps its label without room for 'Settings'")
+        verify(!title.truncated)
+    }
+
+    // A title on two lines lays each line out at least half a pixel inside
+    // its width, and its first line plus the next word would be at least
+    // half a pixel too wide, so a rounding of the font cannot move the
+    // break or push a word onto a third line (round 250).
+    Text {
+        id: twoLineCopy
+        visible: false
+        textFormat: Text.PlainText
+        wrapMode: Text.WordWrap
+        property var lineWidths: []
+        onLineLaidOut: (line) => {
+            var widths = line.number === 0 ? [] : lineWidths.slice(0, line.number)
+            widths.push(line.implicitWidth)
+            lineWidths = widths
+        }
+    }
+    TextMetrics { id: twoLineHead }
+
+    function test_aTwoLineTitleKeepsHalfAPixelEitherSide() {
+        var titles = ["Unlimited • Three-check", "Casual Unlimited • Three-check",
+                      "Blitz • Antichess • 3 min + 2 sec/move",
+                      "Rated Correspondence • Three-check • 14 days/move",
+                      "Casual Classical • From Position • 30 min + 20 sec/move"]
+        for (var t = 0; t < titles.length; ++t) {
+            var bar = createBar({title: titles[t]})
+            var title = findChild(bar, "topBarTitle")
+            var spare = bar.width - bar.titleRoom
+            var seen = 0
+            for (var room = 120; room <= bar.captionRegularWidth; room += 0.25) {
+                bar.width = room + spare
+                title.forceLayout()
+                if (title.lineCount !== 2) continue
+                ++seen
+                var where = "'" + titles[t] + "' in " + title.width + " px"
+                twoLineCopy.font = title.font
+                twoLineCopy.width = title.width
+                twoLineCopy.text = ""
+                twoLineCopy.text = titles[t]
+                compare(twoLineCopy.lineWidths.length, 2, where)
+                for (var i = 0; i < 2; ++i)
+                    verify(twoLineCopy.lineWidths[i] + 0.5 <= title.width + 0.01,
+                           where + ": line " + (i + 1) + " is " + twoLineCopy.lineWidths[i] + " px")
+                var parts = titles[t].split(" • ")
+                twoLineHead.font = title.font
+                var head = ""
+                for (var k = 1; k < parts.length; ++k) {
+                    head = parts.slice(0, k).join(" • ") + " •"
+                    twoLineHead.text = head
+                    if (Math.abs(twoLineHead.advanceWidth - twoLineCopy.lineWidths[0]) < 0.75) break
+                }
+                twoLineHead.text = head + " " + parts[k].split(" ")[0].replace(/-.*/, "-")
+                verify(twoLineHead.advanceWidth >= title.width + 0.5 - 0.01,
+                       where + ": '" + twoLineHead.text + "' is " + twoLineHead.advanceWidth + " px")
+            }
+            verify(seen > 0, "'" + titles[t] + "' never takes two lines")
+        }
+    }
 }
