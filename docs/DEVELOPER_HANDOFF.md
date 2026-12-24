@@ -2957,6 +2957,25 @@ three:
 all nine. On Qt 6.4.2, 6.8.3 and 6.12.1 the two files pass 92 of 92 and
 20 of 20, with no binding loop or script error.
 
+Round 257 ran the full suite at the round 256 head on Qt 6.4.2: 4568 of
+4568 pass in 1143 s, with no binding loop or script error. It then swept
+the live board's `TapGuard` (`BoardScreen.qml`), which holds the offer's
+Accept and Decline, Next game, the result card and the end presets beside
+it for a moment as each appears. The sweep tool leaves property bindings
+alone, so 12 mutants were written by hand: each guard's key emptied or its
+area shrunk, the result guard no longer re-armed when its dock moves, the
+arm delay set to 0, the result actions always armed. Eight more came from
+the component's own lines. They ran against `tst_board_prompts`,
+`tst_live_chat`, `tst_dialog_moved_rows`, `tst_rematch`,
+`tst_app_message_routing` and `tst_live_layout`. Of 20, 16 failed and 4
+passed:
+- Two raise the key-length test from 0 to 1; every key is longer.
+- Two, one by hand and one generated, drop the arm a guard takes when it
+  is made with its key already set. The app never reaches it: main.qml
+  loads the board by its source alone, and every state arrives after the
+  guards exist, as a change their handler sees.
+No test changed.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
