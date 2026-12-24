@@ -17,7 +17,7 @@ screen designed for paper rather than pixels.
 > **Status:** functional, but not a packaged release — you build and deploy it
 > yourself. See [Build and deploy](#build-and-deploy-to-a-tablet). A final
 > real-device pass for ghosting, latency, and Paper Pro Move orientation is
-> still outstanding. On a landscape surface (xochitl turns with a Type Folio)
+> still outstanding ([its checklist](docs/TABLET_CHECKLIST.md)). On a landscape surface (xochitl turns with a Type Folio)
 > the live board and Review put the board beside the rest; that layout is
 > checked only in the offscreen harness so far. Screenshots below come from the offscreen capture harness
 > (`scripts/ui-screenshots.sh`) at the device's real 954×1696 canvas, with
@@ -950,10 +950,11 @@ The constraints that shaped this app, and that changes should respect:
 | [`docs/DEVELOPER_HANDOFF.md`](docs/DEVELOPER_HANDOFF.md) | The fastest path to running, understanding, and extending the app |
 | [`docs/remarkable-appload-platform-notes.md`](docs/remarkable-appload-platform-notes.md) | AppLoad, XOVI, e-ink refresh, build, and deploy constraints |
 | [`docs/ui-audit.md`](docs/ui-audit.md) | The UI audit harness, its findings and their status |
+| [`docs/TABLET_CHECKLIST.md`](docs/TABLET_CHECKLIST.md) | Step-by-step checks that need a real reMarkable, each with what should happen |
 | [`docs/ui-gap-research.md`](docs/ui-gap-research.md) | What Lichess mobile, lila, chessground, KOReader and Oxide do that this app doesn't yet, with source links |
 
 Known remaining work includes a final real-device pass for ghosting, latency,
-and Paper Pro Move orientation.
+and Paper Pro Move orientation; `docs/TABLET_CHECKLIST.md` lists its steps.
 
 A real-time challenge whose connection drops before anyone answers turns
 "offline" on Lichess: Lichess leaves it out of the challenge list but lets the

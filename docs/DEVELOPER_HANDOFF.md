@@ -3199,6 +3199,13 @@ Round 264 finished the backtest at 3953902.
 - The only warnings were the app's logs of the backend errors the monkeys
   inject. No binding loop, no script error.
 
+Round 265 put the real-device pass in `docs/TABLET_CHECKLIST.md`: the
+checks under "Highest-value remaining work" as 20 numbered steps, each
+with what should happen and the round that explains it, after the build,
+smoke test and deploy commands and AppLoad's reload. The README's status
+line and documentation table point to it. Both patches in
+`docs/proposed-test-changes/` still apply at d57a023 (`git apply --check`).
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -7520,6 +7527,9 @@ This does not cover e-ink, xochitl's input or the tablet's own AppLoad
 build.
 
 ## Highest-value remaining work
+
+`docs/TABLET_CHECKLIST.md` lists the steps below as a checklist, each with
+what should happen.
 
 A final real-device pass for ghosting, latency, physical touch size, and
 Paper Pro Move orientation: check that the app opens portrait on the Move

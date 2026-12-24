@@ -1,0 +1,122 @@
+# Tablet checklist
+
+The suites, monkeys, emulator passes and audits run on a PC. A few things
+only a reMarkable can show. This page lists them as steps, each with what
+should happen. The reasons and measurements behind each step are in
+`DEVELOPER_HANDOFF.md`, under "Highest-value remaining work" and the round
+named in brackets.
+
+Note what each step showed, with the tablet model and firmware version,
+and bring the notes back to the handoff.
+
+## Before you start
+
+1. Build, smoke-test the cross-built backend, and deploy:
+
+   ```bash
+   ./scripts/build-rm.sh
+   ```
+
+   ```bash
+   ./scripts/arm-smoke.py --build
+   ```
+
+   ```bash
+   TABLET_HOST=10.11.99.1 ./scripts/deploy.sh
+   ```
+
+2. Close the app, then tap reload in AppLoad's app list or restart
+   xochitl. Reopening the app alone keeps screens compiled from the old
+   build (round 156).
+3. Have a second Lichess account to hand (for chat and challenges), and an
+   analysed game with many moves in the account's history.
+
+## First open after an install (rounds 156–157)
+
+4. Open the app. Home should come up as soon as the saved sign-in is
+   checked, as fast as on later opens.
+5. Wait about three seconds on Home, then open a game. The board should
+   come up about as fast as on a second visit.
+6. Count xochitl's cache files after a reboot and an app open, and again
+   after a reload of AppLoad's list and an app open:
+
+   ```bash
+   find /home/root/.cache -name '*.qmlc' | wc -l
+   ```
+
+   - No files at all: xochitl keeps no cache and every boot compiles.
+   - A count that holds across the reboot: boots reuse the cache.
+   - About 77 more after the reload: the 2 MB set each reload leaves
+     behind, which only AppLoad could stop.
+
+## Screen, orientation and touch
+
+7. Look for ghosting, slow refreshes and controls too small for a finger
+   on every screen: sign-in, Home, New game, a live game, Review, History,
+   Settings.
+8. Paper Pro Move: the app opens in portrait.
+9. Paper Pro with a keyboard folio: the landscape side-by-side layout
+   fills the surface xochitl hands AppLoad (round 44).
+
+## Double-tap guard (rounds 141–152)
+
+Use a finger, not the pen. The answers decide how long the guard waits,
+because only a tablet shows whether its scene graph reports frames.
+
+10. On Home, double-tap Settings. Settings opens, and nothing on it takes
+    the second tap: Sign out stays shut.
+11. Tap History and, before it has drawn, tap where a card will be. No
+    game opens.
+    - If a game does open, the tablet reports no frames. The guard then
+      keeps only the plain double-tap time and radius; step 10 is still
+      caught. Note it: the handoff says what that means for the guard.
+12. Once a screen has drawn, a second tap works as usual.
+13. In Settings, tap Sign out, then quickly tap just above it and on it
+    again. It stays armed, and nobody is signed out.
+14. Leave the app alone after a tap. The window should go still within
+    half a second: no refreshes at rest. If the panel keeps refreshing or
+    the battery drains on an idle screen, a timer is being restarted by
+    the frames it causes (round 151).
+
+## Sleep during a wait (`RequestCooldown`'s sleep watch)
+
+15. Get a button held for a Lichess wait (a 429's minute, say), put the
+    tablet to sleep, and wake it after the wait has run out. The button
+    should be free within two seconds of waking.
+
+## Back to Home and Review (rounds 159–164)
+
+16. From a game, go back to Home. The panel should change once, to Home
+    with its games, ratings and any challenge, marked "Showing the last
+    loaded games.". It changes once more when the read lands (the mark
+    goes). It should never show "Loading your games…" first.
+17. With many games, note how long Back takes to show Home. Then turn the
+    page: its mini boards should be drawn in the same refresh as the page,
+    not a moment after it.
+18. Open Review on the longest analysed game in History. Note the time
+    from the tap to the board and score sheet. The PC took about 0.25 ms a
+    ply plus 35 ms (round 162). The sheet should appear with its clocks and
+    judgment marks in the same refresh as the board.
+
+## Fonts (rounds 155 and 234)
+
+19. Have the second account send chat lines in Russian, Greek and
+    Vietnamese, and "gg 👍". The first three should read in the app's own
+    typeface. Emoji are not in the bundled font: they draw from the
+    firmware's fonts if it has an emoji face, otherwise as boxes or
+    nothing. Chinese, Japanese and Korean show as boxes unless a font is
+    added under `/home/root/.local/share/fonts`.
+20. List the firmware's fonts and how it hints them:
+
+    ```bash
+    fc-list
+    ```
+
+    ```bash
+    fc-match -v Inter | grep -E 'hint|antialias'
+    ```
+
+    Without fontconfig's tools, read the files under `/etc/fonts/conf.d`.
+    If the hinting is `hintfull`, look at Review's judged-move row and
+    opening line, the first texts to be cut by a pixel or two there; round
+    234 lists the widths and says how to measure them.
