@@ -2767,6 +2767,51 @@ script error.
 The full suite with these changes passes 4548 of 4548 on Qt 6.4.2, with no
 binding loop or script error.
 
+Round 252 swept the dialog's half of that guard in `AppDialog.qml` (lines
+120 to 250: `takesTaps`, `controlLayout`, `noteRowMoves`, the reset on
+hiding and the overlay hooks), added in rounds 217 and 218 after round 134's
+component sweep. 145 mutants ran against `tst_variation_rows`,
+`tst_variation_dialog` and the two dialog guard files: 71 failed and 74
+passed. Of those, `tst_components` failed six (the first page on showing
+again, the overlay flash on opening and on a size change).
+- Nine of the 68 left were real gaps:
+  - a control that is a MouseArea inside a row (a choice tile, a Moves
+    list cell) went unseen as it moved sideways, or one nested in a frame,
+    or every visible one, or the first;
+  - the page bar coming in as rows outgrow a page went unguarded;
+  - a turn of the screen held back every row it moved;
+  - a card placed by x flashed on closing where it had opened.
+- The rest are left as they are:
+  - Five see controls made of a TapHandler; no dialog has one.
+  - 20 loosen the filters that keep hidden, empty or barely shown rows and
+    controls out. They only look at more, and nothing moves a hidden
+    control.
+  - 14 shift an offset or a threshold by a pixel or less.
+  - Five change how deep controls are looked for; they differ only five
+    levels down.
+  - Four drop the check for rows stacked mid-layout, which no look ever
+    sees: a press lays the column out first, and looks come after layout.
+  - Five change the starting or reset width, or the empty first look,
+    which returns anyway as the width is new.
+  - Two more: any item with `down` or `autoRepeat` alone counts as a
+    control, and a row that is a control has its inner controls listed.
+    No such item or row exists.
+  - Two only skip a scheduled look or a stopped timer: dialogs look every
+    frame, and a hidden card's rects are cleared.
+  - Two drop the width or the height handler; a Loader sets both at once,
+    so either alone covers the other.
+Two judge files gain tests, additive only:
+- `tst_dialog_moved_controls.qml`:
+  `test_aTouchAreaMovedSidewaysInARowIsHeldBack` (a MouseArea cell widens
+  and moves a nested one sideways),
+  `test_aTurnOfTheScreenHoldsNothingBack` (portrait to landscape, Right
+  answers at once) and `test_aPageBarComingInTakesNoFingerTap` (30 rows
+  arrive; a finger on the page bar's Next does not turn the page until the
+  moment is over).
+- `tst_components.qml`: `test_aCardMovedWhileOpenFlashesWhereItStands`.
+They fail all nine. Both files pass, 24 of 24 each, on Qt 6.4.2, 6.8.3 and
+6.12.1, with no binding loop or script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

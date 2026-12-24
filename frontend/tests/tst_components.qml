@@ -830,4 +830,43 @@ TestCase {
         compare(under.currentPage, 2)
         compare(host.rowClicks, 0)
     }
+
+    // A card placed by x rather than anchors keeps its flash area where it
+    // is: moved while open, it closes with a flash over where it now stands,
+    // not where it opened (round 252).
+    Component {
+        id: placedOverlayComponent
+        Item {
+            id: placedHost
+            width: 954
+            height: 1696
+            property alias dialog: placed
+            property real cardX: 0
+            AppDialog {
+                id: placed
+                x: placedHost.cardX
+                width: 954
+                height: 1696
+                visible: false
+                title: "Game actions"
+                AppButton { width: parent.width; text: "Offer draw" }
+            }
+        }
+    }
+
+    function test_aCardMovedWhileOpenFlashesWhereItStands() {
+        var host = createTemporaryObject(placedOverlayComponent, testCase)
+        var dialog = host.dialog
+        dialog.visible = true
+        verify(dialog.flashesOnToggle)
+        compare(dialog.overlayState.rect.x, 0)
+        tryVerify(function() { return flashesIn(host).length === 0 }, 2000)
+        host.cardX = 120
+        compare(dialog.overlayState.rect.x, 120)
+        dialog.visible = false
+        var flashes = flashesIn(host)
+        compare(flashes.length, 1)
+        compare(flashes[0].x, 120)
+        tryVerify(function() { return flashesIn(host).length === 0 }, 2000)
+    }
 }

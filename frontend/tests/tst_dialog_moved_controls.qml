@@ -540,4 +540,157 @@ TestCase {
         fingerTap(centre(item("rowB")))
         compare(tappedB, 1, "B, which nothing moved, did not answer")
     }
+
+    // Controls inside a row that are touch areas rather than buttons (a
+    // tile's MouseArea in its frame, as in a choice grid or the Moves list)
+    // count as the row's controls too: one widening moves the next sideways
+    // while the row keeps its place, and a finger aimed at the next takes
+    // nothing for a moment (round 252).
+    property real firstCellWidth: 200
+    property int tappedFirstCell: 0
+    property int tappedSecondCell: 0
+    Component {
+        id: cellsDialogComponent
+        AppDialog {
+            anchors.fill: parent
+            title: "Cells"
+            visible: false
+            verticalAlignment: Qt.AlignTop
+            AppButton { width: parent.width; text: "Top" }
+            Row {
+                width: parent.width
+                height: 120
+                Item {
+                    width: host.firstCellWidth
+                    height: 120
+                    MouseArea { objectName: "firstCell"; anchors.fill: parent; onClicked: host.tappedFirstCell++ }
+                }
+                Item {
+                    width: 200
+                    height: 120
+                    Item {
+                        anchors.fill: parent
+                        MouseArea { objectName: "secondCell"; anchors.fill: parent; onClicked: host.tappedSecondCell++ }
+                    }
+                }
+            }
+        }
+    }
+
+    function test_aTouchAreaMovedSidewaysInARowIsHeldBack() {
+        dialog.visible = false
+        firstCellWidth = 200
+        tappedFirstCell = 0
+        tappedSecondCell = 0
+        var cells = createTemporaryObject(cellsDialogComponent, host)
+        verify(cells)
+        cells.visible = true
+        wait(200)
+        verify(!cells.moveGuarded)
+        var second = findChild(cells, "secondCell")
+        var aimed = centre(second)
+        firstCellWidth = 400
+        wait(50)
+        var first = findChild(cells, "firstCell")
+        verify(first.contains(first.mapFromItem(host, aimed.x, aimed.y)), "the first cell came under the finger")
+        verify(cells.moveGuarded, "a cell moving sideways was not seen")
+        fingerTap(aimed)
+        compare(tappedFirstCell, 0, "a finger aimed at the second cell took the first")
+        compare(tappedSecondCell, 0)
+        tryVerify(function() { return !cells.moveGuarded }, 3000)
+        wait(400)
+        fingerTap(centre(second))
+        compare(tappedSecondCell, 1, "the second cell answers once the moment is over")
+    }
+
+    // A turn of the screen moves every row and control, and none of it is
+    // held back: the card is laid out anew for the reader, who has not yet
+    // aimed at anything on it (round 252).
+    Component {
+        id: turnHostComponent
+        Item {
+            width: 954
+            height: 1696
+            property alias dialog: turnDialog
+            AppDialog {
+                id: turnDialog
+                anchors.fill: parent
+                title: "Turn"
+                visible: false
+                AppButton { width: parent.width; text: "A"; onClicked: host.tappedA++ }
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    AppButton { width: (parent.width - 8) / 2; text: "Left" }
+                    AppButton { objectName: "turnRight"; width: (parent.width - 8) / 2; text: "Right"; onClicked: host.tappedRight++ }
+                }
+            }
+        }
+    }
+
+    function test_aTurnOfTheScreenHoldsNothingBack() {
+        dialog.visible = false
+        var turnHost = createTemporaryObject(turnHostComponent, host)
+        verify(turnHost)
+        var turned = turnHost.dialog
+        turned.visible = true
+        wait(200)
+        verify(!turned.moveGuarded)
+        var right = findChild(turned, "turnRight")
+        var before = centre(right)
+        turnHost.width = 1696
+        turnHost.height = 954
+        wait(100)
+        var after = centre(right)
+        verify(Math.abs(after.x - before.x) > 1 || Math.abs(after.y - before.y) > 1, "the turn moved nothing")
+        verify(!turned.moveGuarded, "a turn of the screen held back what it moved")
+        fingerTap(after)
+        compare(tappedRight, 1, "Right did not answer just after the turn")
+    }
+
+    // A page bar coming in as the card's rows outgrow one page is new under
+    // the finger too: a finger aimed at the bottom of the card as it comes
+    // does not turn the page (round 252).
+    property bool showManyRows: false
+    Component {
+        id: pagedDialogComponent
+        AppDialog {
+            anchors.fill: parent
+            title: "Pages"
+            visible: false
+            verticalAlignment: Qt.AlignTop
+            AppButton { width: parent.width; text: "A" }
+            Repeater {
+                model: host.showManyRows ? 30 : 0
+                AppButton { width: parent.width; text: "Row " + index }
+            }
+            AppButton { width: parent.width; text: "B" }
+        }
+    }
+
+    function test_aPageBarComingInTakesNoFingerTap() {
+        dialog.visible = false
+        showManyRows = false
+        var paged = createTemporaryObject(pagedDialogComponent, host)
+        verify(paged)
+        paged.visible = true
+        wait(200)
+        verify(!paged.moveGuarded)
+        var pager = findChild(paged, "dialogPager")
+        var bar = findChild(paged, "pageBar")
+        verify(!bar.visible, "one page has no page bar")
+        showManyRows = true
+        wait(50)
+        verify(bar.visible, "the rows outgrew one page")
+        verify(paged.moveGuarded)
+        var next = findChild(bar, "pageDownButton")
+        verify(next && next.visible && next.enabled)
+        fingerTap(centre(next))
+        compare(pager.contentY, 0, "a finger aimed at the card's bottom turned the page")
+        tryVerify(function() { return !paged.moveGuarded }, 3000)
+        wait(400)
+        fingerTap(centre(next))
+        tryVerify(function() { return pager.contentY > 0 }, 1000, "the page bar answers once the moment is over")
+        showManyRows = false
+    }
 }
