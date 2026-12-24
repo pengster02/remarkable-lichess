@@ -9990,6 +9990,41 @@ TestCase {
         verify(!screen.item.opponentGone)
     }
 
+    // Claim victory sends the claim for this game once Lichess allows it,
+    // and Game actions closes on it; while the countdown runs a click on
+    // it sends nothing.
+    function test_claimVictorySendsTheClaimOnceAllowed() {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("selected")
+        var snapshot = boardState("selected")
+        snapshot.game_stream_connected = true
+        snapshot.opponent_departure = {claim_win_in_seconds: 12}
+        endpoint.reply(snapshot)
+        var board = screen.item
+        board.showGameActions = true
+        var dialog = findChild(board, "gameActionsLoader").item
+        verify(dialog !== null && waitForRendering(dialog))
+        var claim = findChild(board, "claimVictoryButton")
+        verify(claim.visible && !claim.enabled)
+        var sentBefore = endpoint.sentMessages.length
+        claim.clicked()
+        compare(endpoint.sentMessages.length, sentBefore)
+        compare(board.pendingActionRequest, null)
+
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true,
+                        claim_win_in_seconds: 0})
+        verify(claim.enabled)
+        waitForRendering(dialog)
+        mouseClick(claim)
+        compare(endpoint.sentMessages.length, sentBefore + 1)
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "ClaimVictory")
+        compare(request.expected_game_id, "selected")
+        compare(board.pendingActionRequest.action, "ClaimVictory")
+        compare(board.pendingActionRequest.request_id, request.request_id)
+        verify(!board.showGameActions)
+    }
+
     function test_seekIgnoresAnUnrelatedChallengeAndOpensItsMatch() {
         app.navigateTo("SeekScreen.qml")
         screen.item.submitSeek()
@@ -14550,6 +14585,28 @@ TestCase {
         endpoint.reply({type: "GameMoves", request_id: review.request_id, moves: [], fens: [startFen]})
         compare(screen.item.game.result, data.reviewResult)
         compare(screen.item.gameDetailsLabel(), data.reason)
+    }
+
+    // A final-position notice for a game whose board already shows its end
+    // keeps that board, and takes only its rated flag: a Casual game drops
+    // the rating line.
+    function test_aLateFinalPositionNoticeKeepsTheShownEnd() {
+        app.navigateTo("HomeScreen.qml")
+        app.openGame("finished")
+        var finalBoard = boardState("finished")
+        finalBoard.outcome = {result: "white", reason: "Checkmate", rating_diff: 5}
+        endpoint.reply(finalBoard)
+        var board = screen.item
+        verify(board.gameOver)
+        compare(board.statusText, "You won · Checkmate · +5 rating")
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "finished", review_supported: true,
+                        your_color: "white", rated: false,
+                        outcome: {result: "white", reason: "Checkmate"}})
+        verify(board.gameOver)
+        verify(!board.finalPositionUnavailable)
+        compare(board.fen, startFen)
+        compare(board.statusText, "You won · Checkmate")
+        compare(findChild(board, "gameOverSummary").text, "You won · Checkmate")
     }
 
     function test_unavailableFinalPositionKeepsKnownResultAndReview_data() {

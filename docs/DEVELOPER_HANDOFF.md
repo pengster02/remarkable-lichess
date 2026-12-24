@@ -3220,6 +3220,52 @@ since round 246's run).
 - `scripts/arm-smoke.py --build` passed all seven checks on the aarch64
   build under qemu-user.
 
+Round 267 ran `scripts/qml-block-coverage.py` over the 69 files in
+`frontend/ui` against the suite's test files: 53 of 3,936 code regions
+never ran.
+- 30 are property defaults that every user of the component overrides
+  (`TimeControlGrid`'s five, `BoardPreview`'s three, and so on). Two more
+  are `main.qml`'s empty `unloading()` and `EinkRefreshArea`'s branch for
+  AppLoad's platform, which runs only on the tablet.
+- Ten new tests run 12 of the others. Each fails when its line is broken
+  (14 mutants, all caught):
+  - the live board lets go of a piece tapped again, and with premoves off
+    a drag on the opponent's turn chooses nothing (`tst_board_interaction`);
+  - Explore lets go of a piece tapped again, and a press and release on one
+    square is a tap (`tst_live_confirm_explore`);
+  - Claim victory sends the claim once Lichess allows it, and nothing while
+    its countdown runs (`tst_app_message_routing`);
+  - a final-position notice for a game whose board already shows its end
+    keeps that board and takes only its rated flag (same file);
+  - in drawing mode the board's own taps ring a square and its drags draw
+    arrows (`tst_live_layout`), and a ring is painted as a ring
+    (`tst_review_judgments`);
+  - Review's Explore names stalemate and insufficient material
+    (`tst_review_explore`);
+  - a games wait replayed at a restart keeps each saved game's time left
+    (`tst_home_screen`);
+  - on a canvas too short for a stacked picker, Settings breaks it between
+    its tiles (`tst_settings_screen`).
+- `SettingsScreen.leafRows` loses the branch that joined a `keepWithNext`
+  caption to the row after it: no Settings row has set it since bea711e.
+- Eight cannot be reached or seen:
+  - BoardScreen's restore when a confirmed move cannot be sent: whatever
+    stops moves clears the parked move first;
+  - `GameChat.handleMessage`'s `false` for other messages: the board
+    ignores the answer;
+  - `cloudEvaluationLabel`'s loading and not-cached texts: its one caller,
+    `cloudNoticeText`, returns nothing in those phases, because the eval
+    slot and the cloud button already say so;
+  - the page plan's merge of stops less than 0.01 px apart;
+  - `DoubleTapGuard`'s release with no press (`tst_double_tap.qml` is left
+    as it is);
+  - the touch-cancel branches of `EinkPagedFlickable` and `RefreshSwipe`:
+    QtTest cannot send a touch cancel.
+- The suite passed with these changes on Qt 6.4.2, 6.12.1 and 6.8.3:
+  4,652 tests each, no failure, binding loop or script error. qmllint,
+  with the settings under "Run locally", reports nothing in `frontend/ui`,
+  `frontend/tests` or `frontend/stress`.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

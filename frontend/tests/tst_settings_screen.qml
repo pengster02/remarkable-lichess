@@ -752,6 +752,19 @@ TestCase {
         }
     }
 
+    // On a canvas so short that a stacked picker is taller than a page, the
+    // picker breaks between its tiles: each page shows whole tiles.
+    function test_aPickerTallerThanAPageBreaksBetweenItsTiles() {
+        var holder = createTemporaryObject(sizedViewport, testCase, {width: 620, height: 440})
+        var screen = holder.children[0]
+        var pager = findChild(screen, "settingsFlickable")
+        tryVerify(function() { return pager.pagingNeeded && pager.pageCount > 1 })
+        var pieces = findChild(screen, "pieceSetControl")
+        verify(pieces.expandPageRows)
+        verify(pieces.height > pager.pageHeight, "the piece list " + pieces.height + " fits a page " + pager.pageHeight)
+        verifyPagesKeepControlsWhole(screen)
+    }
+
     // On every canvas and in every state no control is cut at a page edge
     // (one taller than a page opens its own), arming sign-out keeps the page
     // plan, each picker's tiles stand upright only beside other tiles, and

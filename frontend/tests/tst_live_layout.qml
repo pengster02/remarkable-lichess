@@ -803,6 +803,34 @@ TestCase {
         compare(board.boardAnnotations.length, 2)
     }
 
+    // In drawing mode the board's own taps and drags draw: a tap rings its
+    // square, a drag draws an arrow, and a second tap takes the ring away.
+    // Nothing is played.
+    function test_drawingModeTapsRingAndDragsDrawArrows() {
+        open()
+        findChild(board, "boardGameActionsButton").clicked()
+        findChild(board, "annotateBoardButton").clicked()
+        verify(board.annotationMode)
+        verify(waitForRendering(board))
+        var e2 = findChild(board, "boardSquare-e2")
+        var e4 = findChild(board, "boardSquare-e4")
+        mouseClick(e4)
+        compare(board.boardAnnotations, [{from: "e4", to: "e4"}])
+        waitForRendering(board)
+        var from = e2.mapToItem(board, e2.width / 2, e2.height / 2)
+        var to = e4.mapToItem(board, e4.width / 2, e4.height / 2)
+        mousePress(board, from.x, from.y)
+        mouseMove(board, from.x, (from.y + to.y) / 2)
+        mouseMove(board, to.x, to.y)
+        mouseRelease(board, to.x, to.y)
+        compare(board.boardAnnotations, [{from: "e4", to: "e4"}, {from: "e2", to: "e4"}])
+        waitForRendering(board)
+        mouseClick(e4)
+        compare(board.boardAnnotations, [{from: "e2", to: "e4"}])
+        compare(endpoint.sentMessages.filter(function(message) { return message.type === "MakeMove" }).length, 0)
+        compare(board.selectedSquare, "")
+    }
+
     // Arming Resign adds "Keep playing" under it. The card is pinned to the
     // top, so it grows downward: the rows above keep their place instead of
     // all moving up by half a row, which repaints the whole card on e-ink.

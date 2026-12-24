@@ -633,6 +633,19 @@ TestCase {
         verify(Qt.colorEqual(windowPixel(250, 550), "#808080"), "c3 untouched")
     }
 
+    // A mark from a square to itself is a ring around it: core ink on the
+    // circle, a paper halo just outside it, and the square's middle bare.
+    function test_aRingIsDrawnAroundItsSquare() {
+        var field = createTemporaryObject(bareArrowsComponent, testCase, {arrows: [{from: "e4", to: "e4"}]})
+        verify(field)
+        // e4's centre is (450, 450); the ring's radius is 34 px.
+        tryVerify(function() { return Qt.colorEqual(windowPixel(484, 450), field.overlay.innerInk) }, 5000,
+                  "ring core, right")
+        verify(Qt.colorEqual(windowPixel(450, 416), field.overlay.innerInk), "ring core, top")
+        verify(Qt.colorEqual(windowPixel(489, 450), field.overlay.outerInk), "ring halo")
+        verify(Qt.colorEqual(windowPixel(450, 450), "#808080"), "e4's middle bare")
+    }
+
     // The promotion disc pass reads every arrow: a plain one before the
     // promotion leaves its disc in place.
     function test_aPromotionAfterAPlainArrowKeepsItsDisc() {

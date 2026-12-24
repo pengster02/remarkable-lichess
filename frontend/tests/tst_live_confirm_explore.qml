@@ -461,6 +461,24 @@ TestCase {
         settle()
     }
 
+    // In Explore a second tap on the chosen piece lets it go, and a press
+    // and release on one square is a tap: it chooses the piece, then lets
+    // it go.
+    function test_exploreLetsGoOfAPieceTappedAgain() {
+        open(correspondence())
+        startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"},
+                        {from: "b1", to: "c3", promotion: null, san: "Nc3"}])
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "g1")
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "")
+        board.onBoardGesture("b1", "b1")
+        compare(board.selectedSquare, "b1")
+        board.onBoardGesture("b1", "b1")
+        compare(board.selectedSquare, "")
+        compare(sent("MakeAnalysisMove").length, 0)
+    }
+
     // Opening another game while exploring refreshes what the screen showed,
     // the explored position and its move, against the next game's board.
     function test_aGameChangeWhileExploringRefreshesTheExploredSquares() {

@@ -397,8 +397,7 @@ Rectangle {
     // A child that reports expandPageRows and is taller than a page
     // contributes its own children, so a stacked picker that cannot fit
     // breaks between options; one that fits a page stays whole, its choices
-    // shown together. A keepWithNext caption joins the row after it instead
-    // of ending a page alone.
+    // shown together.
     function leafRows(items, offset, rows) {
         for (var i = 0; i < items.length; ++i) {
             var item = items[i]
@@ -408,14 +407,7 @@ Rectangle {
                 settingsScreen.leafRows(item.children, top, rows)
                 continue
             }
-            var pending = rows.length > 0 && rows[rows.length - 1].keepWithNext
-            if (pending) {
-                var caption = rows.pop()
-                rows.push({item: caption.item, y: caption.y, height: top + item.height - caption.y,
-                           keepWithNext: item.keepWithNext === true})
-            } else {
-                rows.push({item: item, y: top, height: item.height, keepWithNext: item.keepWithNext === true})
-            }
+            rows.push({item: item, y: top, height: item.height})
         }
         return rows
     }

@@ -288,4 +288,43 @@ TestCase {
         board.returnToLive()
         compare(board.topStatusText(), "Your move")
     }
+
+    // A second tap on the chosen piece lets it go, on your turn and, with
+    // premoves on, on the opponent's; a press and release on that square
+    // reads as the same tap.
+    function test_aSecondTapOnTheChosenPieceLetsItGo() {
+        var yours = state([start], [], "white")
+        yours.legal_moves = [{from: "e2", to: "e4", promotion: null}, {from: "g1", to: "f3", promotion: null}]
+        endpoint.reply(yours)
+        board.onSquareTapped("e2")
+        compare(board.selectedSquare, "e2")
+        board.onSquareTapped("e2")
+        compare(board.selectedSquare, "")
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "g1")
+        board.onBoardGesture("g1", "g1")
+        compare(board.selectedSquare, "")
+        compare(sentMoves().length, 0)
+
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = true
+        board.onSquareTapped("d2")
+        compare(board.selectedSquare, "d2")
+        board.onSquareTapped("d2")
+        compare(board.selectedSquare, "")
+        compare(board.pendingPremove, null)
+    }
+
+    // With premoves off, the opponent's turn takes no piece: neither a tap
+    // nor a drag leaves one chosen or queues a move.
+    function test_premovesOffTheOpponentsTurnChoosesNothing() {
+        endpoint.reply(state([start, afterE4], ["e4"], "black"))
+        board.premovesEnabled = false
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "")
+        board.onBoardGesture("g1", "f3")
+        compare(board.selectedSquare, "")
+        compare(board.pendingPremove, null)
+        compare(sentMoves().length, 0)
+    }
 }

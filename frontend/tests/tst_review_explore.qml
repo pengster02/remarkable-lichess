@@ -1029,6 +1029,24 @@ TestCase {
         compare(status.text, "Fifty moves without progress.")
     }
 
+    // Explore names a drawn end of a candidate line, as it names checkmate
+    // and fifty moves.
+    function test_explorePromptsADrawnEnd_data() {
+        return [
+            {tag: "insufficient material", fen: "7k/8/5K2/8/8/8/8/4N3 b - - 0 60",
+             status: "insufficient_material", text: "Draw by insufficient material."},
+            {tag: "stalemate", fen: "7k/5Q2/6K1/8/8/8/8/8 b - - 0 60",
+             status: "stalemate", text: "Stalemate — candidate line ends."}
+        ]
+    }
+
+    function test_explorePromptsADrawnEnd(data) {
+        openReview("drawn-" + data.status, [], [data.fen])
+        review.beginExploration()
+        position(data.fen, [], data.status)
+        compare(findChild(review, "reviewPositionStatus").text, data.text)
+    }
+
     function test_archiveLinesListBranchesSavedAtOtherMoves() {
         openReview("hidden-roots", ["e4", "e5"], [startFen, e4, e5], [
             {ply: 1, fen: e4, nodes: [{parent: null, san: "c5", fen: c5}]}

@@ -1264,6 +1264,24 @@ TestCase {
         compare(state.ratingsWait, null)
     }
 
+    // A games wait replayed at a restart keeps the saved games, and each one
+    // on your move keeps its time left, aged by the saved list's age and
+    // counted from when the waits arrived.
+    function test_aStartupWaitKeepsTheSavedGamesAndTheirClocks() {
+        var state = createTemporaryObject(readStateComponent, testCase)
+        state.stageStartup({username: "player", games: {retry_after_ms: 60000, message: "Paused",
+            cached_games: {age_ms: 5000, games: [
+                {game_id: "mine", is_my_turn: true, correspondence_seconds_left: 3600},
+                {game_id: "theirs", is_my_turn: false, correspondence_seconds_left: 7200}]}}})
+        var received = state.startup.clocksReceivedAt
+        state.restoreStartup("player")
+        compare(state.gamesWait.message, "Paused")
+        compare(state.gamesWait.games.map(function(game) { return game.game_id }), ["mine", "theirs"])
+        compare(Object.keys(state.gamesWait.clocks), ["mine"])
+        compare(state.gamesWait.clocks.mine.remainingMs, 3600000 - 5000)
+        compare(state.gamesWait.clocks.mine.receivedAtMs, received)
+    }
+
     // A finish is noted once per game; an id that is no string, or empty,
     // never. The last 128 are kept, as the backend keeps its finished games.
     function test_finishesAreNotedOnceAndTheLast128Kept() {
