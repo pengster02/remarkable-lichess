@@ -2594,6 +2594,17 @@ cards' rails sit at their padding plus `sectionRailWidth`), and are gone.
 - The full suite passes 4,528 of 4,528 on Qt 6.4.2 without them, with
   no binding loop or script error.
 
+Round 244 checked the README's twenty images against the screens at
+b05178c, captured with `scripts/ui-screenshots.sh` and scaled as in round
+198 (600 px wide, 256 colours). Seventeen match their capture to the pixel.
+- `game-over.png` is replaced: since round 238 the chat presets above the
+  board size themselves from their own tokens, so they sit narrower.
+- `game-history.png` is kept. Its dates differ only because the capture
+  sets its games' times from the moment it runs: a game two hours old
+  reads "Yesterday" just after midnight.
+- `home.png` is kept: a few pixels of the clock differ, the
+  capture's time again.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
