@@ -2654,6 +2654,38 @@ added 28% more lines to it (holds, the reader's place, the moved-row guard).
 The board, New game, Review and Home still compile ahead on Qt's loader
 thread, so a tap waits on this only for Settings, History and sign-in.
 
+Round 249 swept `VariationTree.fittedLine`, the chooser's row fit, with 373
+mutants: operators, constants, `…` strings and deleted statements. Each ran
+against `tst_variation_tree`, `tst_variation_rows` and `tst_review_explore`.
+- 255 failed a test (25 of them by hanging in a binary search).
+- 118 passed. A scratch harness ran each of those beside the original on the
+  fuzz's trees: 12 seeds, one in three from six moves only, at rooms of 10
+  to 48 characters (64,143 titles).
+- 77 gave the same titles everywhere.
+- 34 showed fewer moves, or a title that no longer fit, where the original
+  fitted more. The fuzz checks only that titles differ as text and show the
+  row's own moves, so it let them pass.
+- Three broke a promise in the code's comment: a title holds, for every other
+  row, a move that row does not play there. Two titles that differ as text
+  can still both fit one line. The original keeps this on all 64,143 titles.
+- Seven showed more moves on some rows. Two of them dropped the `… ` before
+  a cut that leaves out the first move ("1… Rxe8+ …"), which hides the
+  left-out move. Two only broke ties the other way. One (`reach = start +
+  2`) shows "1. d6 d6 …" where the original shows "… 1… d6 …": form 3
+  wins whenever it fits, and is not weighed against form 4. That happens
+  only at 20 characters or fewer, and the chooser's rows hold about 40 on
+  every canvas, so the app is left as it is.
+`tst_variation_tree.qml` (a judge file) gains two tests, additive only:
+- `test_fittedLinesShowWhatTheyHaveRoomFor` pins the exact titles of 13
+  small choosers (43 lines, rooms 24 to 48). They were picked from the
+  harness's cases, then shrunk line by line while each mutant still failed.
+- `test_eachTitleHoldsAMoveNoOtherRowPlaysThere` checks that promise over 6
+  other seeds at rooms of 10 to 48 characters. A line wholly inside another
+  (a saved line at a later move) is excused from that one.
+Together they fail 38 of the 41 survivors whose titles differ. The three left
+differ only at 20 characters or fewer. The file takes about 5 s instead of
+0.7, passing 40 of 40 on Qt 6.4.2 and 6.12.1, with no binding loop.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

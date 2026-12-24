@@ -554,4 +554,264 @@ TestCase {
         compare(title(57), "1. e4 a3 2. h6 Nf3 3. Nc6 … 4… Bc4 5. Bc5 d3 6. d6 Be3")
         compare(title(61), "1. e4 a3 2. h6 Nf3 3. Nc6 … 4. Kxd8 Bc4 5. Bc5 d3 6. d6 Be3")
     }
+
+    // Exact titles for small choosers that a sweep of fittedLine's mutations
+    // found (round 249): each shows as much of its line as its form allows. A
+    // change that shows fewer moves, takes a later start on a tie, or drops
+    // the "… " before a cut that leaves out the first moves fails here. A line
+    // is [ply, moves]; its position follows the fuzz above.
+    function test_fittedLinesShowWhatTheyHaveRoomFor_data() {
+        return [
+            {tag: "room 24, 3 lines from ply 10", room: 24, lines: [
+                    [10, "e5 Nf3 Re1 Bb5 e5"],
+                    [10, "e5 Nb8"],
+                    [10, "Re1 Nf3 e5 Bb5 e5"]
+                ], titles: [
+                    "6. e5 Nf3 … 7… Bb5 8. e5",
+                    "6. e5 Nb8",
+                    "6. Re1 Nf3 7. e5 Bb5 …"
+                ]},
+            {tag: "room 32, 3 lines from ply 0 and 3", room: 32, lines: [
+                    [0, "Nc6 Nc6 d4 Nf3 e4 Nc6 d4 d5 d4 Nf3 Nc6"],
+                    [3, "d4 Nc6 e5 Nc6 e5 e4 Nc6 Nc6 e5 d4"],
+                    [3, "Nf3 e4 Nc6 d5 e5 d4 Nc6 Nc6"]
+                ], titles: [
+                    "1. Nc6 Nc6 2. d4 Nf3 3. e4 Nc6 …",
+                    "2… d4 3. Nc6 e5 4. Nc6 e5 …",
+                    "2… Nf3 3. e4 Nc6 4. d5 … 6. Nc6"
+                ]},
+            {tag: "room 48, 3 lines from ply 0", room: 48, lines: [
+                    [0, "Nc6 Nc6 Nf3 Nf3 d5 e5 e5 Nc6 d4 Nf3 Nc6 d5 Nc6 d5 Nf3 Nf3 e5 Nc6 d4 d5 e5 Nc6"],
+                    [0, "Nc6 Nc6 Nf3 Nf3 d5 e5 e5 Nc6 d4 Nf3 Nc6 d5 Nf3 Nc6 e5 d4 Nc6 Nc6 Nf3 Nc6 d4"],
+                    [0, "Nc6 Nf3 Nf3 Nc6 d5 e5 e5 Nc6 d4 Nf3 Nc6 d5 Nf3 Nc6 e5 d4 Nc6 Nc6 Nf3 Nc6 d4"]
+                ], titles: [
+                    "… 7. Nc6 d5 8. Nf3 Nf3 9. e5 Nc6 10. d4 d5 …",
+                    "1. Nc6 Nc6 2. Nf3 Nf3 … 7. Nf3 Nc6 8. e5 d4 …",
+                    "1. Nc6 Nf3 … 8… d4 9. Nc6 Nc6 10. Nf3 Nc6 11. d4"
+                ]},
+            {tag: "room 24, 2 lines from ply 0 and 5", room: 24, lines: [
+                    [0, "e4 Nf3 e4 d5 d5 Nf3 e4 Nf3 d5 d4"],
+                    [5, "Nf3 e4 Nf3 d5 e5"]
+                ], titles: [
+                    "1. e4 Nf3 2. e4 d5 …",
+                    "3… Nf3 4. e4 Nf3 … 5… e5"
+                ]},
+            {tag: "room 24, 4 lines from ply 5 and 6", room: 24, lines: [
+                    [5, "e5 e4 e4 e4 Nf3 e4 e5 d4 e5 Nf3 e4 e4 e5 d5 e4 Nf3"],
+                    [5, "e5 e4 e4 e4 Nf3 e4 d4 Nc6 Nf3 e5 d4 e5"],
+                    [5, "e5 e4 e4 e4 Nf3 Nf3 Nc6 d5 Nf3 Nf3 Nc6 e5"],
+                    [6, "e4 e4 e4 Nf3 e4 e5 d4 e5 Nf3 Nc6 Nc6 d5 d5 Nf3"]
+                ], titles: [
+                    "3… e5 … 6… e5 7. d4 e5 …",
+                    "… 6… d4 7. Nc6 Nf3 …",
+                    "… 6. Nf3 Nc6 7. d5 Nf3 …",
+                    "4. e4 … 6… e5 … 8… Nc6 …"
+                ]},
+            {tag: "room 24, 4 lines from ply 0 and 3", room: 24, lines: [
+                    [0, "e5 d4 e5 d4 Nf3 Nf3 e4 Nf3 d5 d4 e5"],
+                    [0, "e5 d4 Nc6 d4 d4 Nc6 e5 d4 d4 Nf3 e5"],
+                    [0, "e5 d4 Nc6 d4 d4 Nc6 e5 d4 d4 Nf3 d4"],
+                    [3, "d4 d4 Nc6 e5 d4 d4 Nf3 e5"]
+                ], titles: [
+                    "1. e5 d4 2. e5 … 6. e5",
+                    "1. e5 … 5. d4 Nf3 6. e5",
+                    "… 4… d4 5. d4 Nf3 6. d4",
+                    "2… d4 3. d4 … 6. e5"
+                ]},
+            {tag: "room 40, 2 lines from ply 0", room: 40, lines: [
+                    [0, "Qh5 c5 Qh5 h3 Nbd7 Qh5 d6 O-O"],
+                    [0, "Qh5 c5 Qh5 h3 Nbd7 Qh5 fxg6 b5 Ng5 a6"]
+                ], titles: [
+                    "… 1… c5 2. Qh5 h3 3. Nbd7 Qh5 4. d6 O-O",
+                    "… 2… h3 3. Nbd7 Qh5 4. fxg6 b5 5. Ng5 a6"
+                ]},
+            {tag: "room 24, 3 lines from ply 0", room: 24, lines: [
+                    [0, "Bb3 Qxd8+ O-O Bb5 Re1 Nf3 Ng5 Nbd7 Nbxd2 Nc6 h3"],
+                    [0, "Bb3 Bb5 O-O Qxd8+ Re1 Nf3 Ng5 Nbd7 Nbxd2 Nc6 h3"],
+                    [0, "Bb3 Bb5 O-O Qxd8+ Re1 Nf3 Ng5 Nbd7 Nbxd2 Nc6 b5"]
+                ], titles: [
+                    "1. Bb3 Qxd8+ … 6. h3",
+                    "1. Bb3 Bb5 … 6. h3",
+                    "… 5. Nbxd2 Nc6 6. b5"
+                ]},
+            {tag: "room 24, 3 lines from ply 0 and 3", room: 24, lines: [
+                    [0, "e4 Nf3 Nf3 e5 Nf3 e4 e5 Nf3"],
+                    [3, "e4 e4 e5 Nf3 Nf3 Nf3 Nf3 Nc6 Nc6 Nc6 e4 e5 e4"],
+                    [3, "e5 Nf3 e4 e5 Nf3"]
+                ], titles: [
+                    "1. e4 … 3… e4 4. e5 Nf3",
+                    "2… e4 3. e4 e5 4. Nf3 …",
+                    "2… e5 3. Nf3 e4 4. e5 …"
+                ]},
+            {tag: "room 24, 4 lines from ply 0 and 6", room: 24, lines: [
+                    [0, "e4 e4 e4 e5 d4 Nc6 Nf3 d4 d4 Nf3 e5 e5 Nf3 Nf3"],
+                    [0, "e4 e4 e4 e5 d4 Nc6 Nf3 Nc6 Nc6 d5 e4 Nc6 d4 Nf3 d5 e4 e4 d4"],
+                    [0, "e4 e4 e4 e5 d4 Nc6 Nf3 d4 d4 Nf3 e5 e5 Nf3 d5"],
+                    [6, "Nf3 d4 d4 Nf3 e5 e5 Nf3 Nf3"]
+                ], titles: [
+                    "1. e4 … 6… e5 7. Nf3 Nf3",
+                    "… 4… Nc6 5. Nc6 d5 …",
+                    "… 6. e5 e5 7. Nf3 d5",
+                    "4. Nf3 d4 … 7… Nf3"
+                ]},
+            {tag: "room 24, 4 lines from ply 17", room: 24, lines: [
+                    [17, "b5 Re1 fxg6 Kh1 e4 b5 Ba4 e4 d4 Na5 Be7 b5 d6 Qxd8+ Kxd8 c3 d4"],
+                    [17, "b5 Re1 fxg6 Kh1 Qh5 Nbxd2 Bb5 Kxd8 Kh1 O-O Be7 Rxe8+ d4"],
+                    [17, "b5 Re1 fxg6 Kh1 e4 b5 Ba4 e4 d4 Na5 Re1 Re8 Nf6 g4"],
+                    [17, "b5 Kh1 fxg6 Re1 e4 b5 Ba4 e4 d4 Na5 Be7 b5 d6 Qxd8+ Kxd8 c3 Qh5"]
+                ], titles: [
+                    "… 10. Re1 … 11… e4 … 14… Be7 …",
+                    "… 11… Qh5 12. Nbxd2 …",
+                    "… 14… Re1 15. Re8 Nf6 …",
+                    "… 10. Kh1 fxg6 11. Re1 …"
+                ]},
+            {tag: "room 32, 4 lines from ply 20", room: 32, lines: [
+                    [20, "Nf6 Nf6 c3 Nc6 Nc6 Bc2 Nf3 Re1 Nbd7 Ng5 Be7 e4 Re1 h3 e5"],
+                    [20, "Nf6 Nf6 c3 Nc6 Nc6 Bc2 Nf3 c3 Nf3 Rxe8+"],
+                    [20, "c3 Nf6 Nf6 Nc6 Nc6 Bc2 Nf3 Re1 Nbd7 Ng5 Be7 e4 Re1 h3 e5"],
+                    [20, "Nf6 Nc6 c3 Nf6 Nc6 Bc2 Nf3 Re1 Nbd7 Ng5 Be7 e4 Re1 h3 e5"]
+                ], titles: [
+                    "11. Nf6 Nf6 12. c3 … 14… Re1 …",
+                    "… 14. Nf3 c3 15. Nf3 Rxe8+",
+                    "11. c3 Nf6 12. Nf6 Nc6 13. Nc6 …",
+                    "11. Nf6 Nc6 … 17. Re1 h3 18. e5"
+                ]},
+            {tag: "room 32, 4 lines from ply 23 and 30", room: 32, lines: [
+                    [23, "Nf3 d4 Nc6 e4 Nf3 e5 d5 Nc6 d4 Nc6 e5 d5 d5 Nf3 e4"],
+                    [30, "d5 d4 Nc6 d5 Nf3 d4 d4 e4 Nc6 d4 Nf3 Nf3 Nc6 d5 d4"],
+                    [30, "d5 d4 Nc6 d5 Nf3 d4 d4 e5 Nf3 d5"],
+                    [30, "Nc6 d4 d5 d5 Nf3 d4 d4 e4 Nc6 d4 Nf3 Nf3 Nc6 d5 d4"]
+                ], titles: [
+                    "12… Nf3 13. d4 Nc6 14. e4 Nf3 …",
+                    "16. d5 d4 17. Nc6 d5 … 19… e4 …",
+                    "… 18… d4 19. d4 e5 20. Nf3 d5",
+                    "16. Nc6 d4 17. d5 d5 18. Nf3 …"
+                ]}
+        ]
+    }
+
+    function test_fittedLinesShowWhatTheyHaveRoomFor(data) {
+        var rows = data.lines.map(function(line, i) {
+            var ply = line[0]
+            var fen = ply === 0 ? startFen
+                : "4k3/8/8/8/8/8/8/4K3 " + (ply % 2 ? "b" : "w") + " - - 0 " + (Math.floor(ply / 2) + 1)
+            var moves = line[1].split(" ")
+            return {ply: ply, fen: fen, moves: moves, nodeIndex: i, label: VariationTree.numberedLine(fen, moves)}
+        })
+        var fits = function(text) { return text.length <= data.room }
+        compare(rows.map(function(row) { return VariationTree.fittedLine(row, rows, fits) }), data.titles)
+    }
+
+    // Each title holds, for every other row, a move that row does not play at
+    // that ply, so any two rows read apart by their titles alone. A line wholly
+    // inside another (a saved line at a later move) is excused from that one,
+    // which reads apart from it instead. Trees as in the fuzz above, other
+    // seeds, one in three from six moves only; rooms from 10 to 48 characters.
+    function test_eachTitleHoldsAMoveNoOtherRowPlaysThere() {
+        var pool = ["e4", "e5", "Nf3", "Nc6", "Bb5", "a6", "Ba4", "Nf6", "O-O", "Be7", "Re1", "b5", "Bb3",
+                    "d6", "c3", "h3", "Nb8", "d4", "Nbd7", "Bb7", "Re8", "Na5", "Bc2", "c5", "Qxd8+", "Kxd8",
+                    "exd8=Q+", "O-O-O#", "Nbxd2", "Rxe8+", "Bxf7+", "Kh1", "g4", "Qh5", "fxg6", "Ng5"]
+        var few = ["e4", "e5", "Nf3", "Nc6", "d4", "d5"]
+        var sans = pool, seed = 0
+        function rand(n) {
+            seed = (seed + 0x6D2B79F5) | 0
+            var t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+            t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+            return Math.floor(((t ^ (t >>> 14)) >>> 0) / 4294967296 * n)
+        }
+        function fenAt(ply) {
+            return ply === 0 ? startFen
+                : "4k3/8/8/8/8/8/8/4K3 " + (ply % 2 ? "b" : "w") + " - - 0 " + (Math.floor(ply / 2) + 1)
+        }
+        function randomLine(length) {
+            var line = []
+            for (var i = 0; i < length; ++i) line.push(sans[rand(sans.length)])
+            return line
+        }
+        function addLine(nodes, line) {
+            var parent = null
+            line.forEach(function(san) {
+                var at = nodes.findIndex(function(each) { return each.parent === parent && each.san === san })
+                if (at < 0) {
+                    nodes.push(node(parent, san))
+                    at = nodes.length - 1
+                }
+                parent = at
+            })
+        }
+        function tree(ply, goesOn) {
+            var nodes = []
+            var trunk = randomLine(rand(20))
+            for (var b = 1 + rand(4); b > 0; --b)
+                addLine(nodes, trunk.slice(0, rand(trunk.length + 1)).concat(randomLine(1 + rand(10))))
+            var made = VariationTree.tipRows({ply: ply, fen: fenAt(ply), nodes: nodes})
+            for (var s = rand(3); s > 0; --s) {
+                var swapped = made[rand(made.length)].moves.slice()
+                if (swapped.length < 4) continue
+                var k = rand(2)
+                var first = swapped[k]
+                swapped[k] = swapped[k + 2]
+                swapped[k + 2] = first
+                addLine(nodes, swapped)
+                if (rand(2)) addLine(nodes, swapped.slice(0, -1).concat(randomLine(1)))
+            }
+            if (goesOn && goesOn.length > 1) addLine(nodes, goesOn)
+            return {ply: ply, fen: fenAt(ply), nodes: nodes}
+        }
+        // The plies and moves a title shows, read from its move numbers.
+        function shown(title) {
+            var pairs = [], ply = -1
+            for (var word of title.split(" ")) {
+                var number = /^(\d+)(\.|…)$/.exec(word)
+                if (word === "…") continue
+                if (number) ply = (Number(number[1]) - 1) * 2 + (number[2] === "…" ? 1 : 0)
+                else pairs.push({ply: ply++, san: word})
+            }
+            return pairs
+        }
+        function plays(other, ply, san) {
+            var j = ply - other.ply
+            return j >= 0 && j < other.moves.length && other.moves[j] === san
+        }
+        var titlesSeen = 0, excused = 0
+        for (var round = 1; round <= 6; ++round) {
+            seed = round * 7919
+            sans = round % 3 === 0 ? few : pool
+            for (var t = 0; t < 40; ++t) {
+                var linesPly = rand(3) ? 0 : rand(30)
+                var lines = VariationTree.tipRows(tree(linesPly)).map(function(row) {
+                    return Object.assign({ply: linesPly}, row)
+                })
+                var positions = []
+                for (var e = rand(4); e > 0; --e) {
+                    var ply = linesPly + 1 + rand(12)
+                    if (positions.some(function(each) { return each.ply === ply })) continue
+                    var source = lines[rand(lines.length)]
+                    positions.push(tree(ply, source.moves.slice(ply - linesPly)))
+                }
+                var rows = lines.concat(VariationTree.savedRows({positions: positions}))
+                for (var room of [10, 12, 16, 20, 24, 32, 40, 48]) {
+                    var fits = function(text) { return text.length <= room }
+                    rows.forEach(function(row) {
+                        var title = VariationTree.fittedLine(row, rows, fits)
+                        var pairs = shown(title)
+                        rows.forEach(function(other) {
+                            if (other === row) return
+                            var inside = row.moves.every(function(san, m) { return plays(other, row.ply + m, san) })
+                            if (inside) {
+                                excused++
+                                return
+                            }
+                            verify(pairs.some(function(pair) { return !plays(other, pair.ply, pair.san) }),
+                                   "seed " + round + " tree " + t + " room " + room + ": " + title + " for "
+                                   + row.label + " reads like " + other.label)
+                        })
+                        titlesSeen++
+                    })
+                }
+            }
+        }
+        verify(titlesSeen > 15000, titlesSeen + " titles")
+        verify(excused > 0, "no row lay wholly inside another")
+    }
 }
