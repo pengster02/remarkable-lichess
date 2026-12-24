@@ -2640,6 +2640,20 @@ findings, and each self-test saw all 13 checks fire:
 - A look at the landscape captures (game over, Home, Review, New game) found
   nothing the checks miss.
 
+Round 248 timed compiling each screen at a9d4f1c against 3857da4, the commit
+that added the warm-up after round 156. It used a scratch test per screen:
+`Qt.createComponent` with Qt's disk cache off, median of 5 runs. On Qt 6.4.2
+(6.12.1 in brackets):
+- BoardScreen 245 to 266 ms (173 to 183).
+- GameReviewScreen 130 to 144 (97 to 103).
+- HomeScreen 60 to 67 (45 to 50).
+- SettingsScreen 51 to 61 (38 to 45).
+- SeekScreen, GameHistoryScreen and LoginScreen grew by 1 to 3 ms.
+Each grew about in step with its code. Settings grew most: rounds 209–216
+added 28% more lines to it (holds, the reader's place, the moved-row guard).
+The board, New game, Review and Home still compile ahead on Qt's loader
+thread, so a tap waits on this only for Settings, History and sign-in.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
