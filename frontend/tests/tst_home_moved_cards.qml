@@ -447,4 +447,73 @@ TestCase {
         fingerTap(centre(accept))
         compare(responses, ["accept ann00001"])
     }
+
+    // A press can reach a card after the layout that moved it and before
+    // Home's queued look at what that layout moved: Qt's own event loop
+    // hands on input first. Each press on a card runs the look itself
+    // (round 215). Here the section is laid out and a finger's tap made
+    // before any queued call runs (round 255).
+    function laidOutNow(sectionName) { findChild(home, sectionName).forceLayout() }
+    function tapBeforeTheQueuedLook(at) {
+        var touch = touchEvent(home)
+        touch.press(0, home, at.x, at.y).commit()
+        touch.release(0, home, at.x, at.y).commit()
+    }
+    function test_aPressBeforeTheQueuedLookOnAMovedInvitationIsVoid() {
+        challenges([invitation("ann00001", "Ann"), invitation("bob00002", "Bob")])
+        settle()
+        // The first fill reaches into where Refresh all stood.
+        wait(theme.liveDecisionArmDelay + 100)
+        var aimed = centre(findChild(invitationCard("ann00001"), "homeDeclineChallenge"))
+        challenges([invitation("bob00002", "Bob")])
+        laidOutNow("homeChallengesSection")
+        var bob = invitationCard("bob00002")
+        var decline = findChild(bob, "homeDeclineChallenge")
+        verify(decline.contains(decline.mapFromItem(home, aimed.x, aimed.y)), "Bob's Decline came under the finger")
+        verify(!bob.moveGuarded, "no look has run yet")
+        tapBeforeTheQueuedLook(aimed)
+        compare(responses, [], "a finger aimed at Ann's Decline declined Bob's challenge")
+        verify(bob.moveGuarded)
+        guardEnds(bob)
+        fingerTap(aimed)
+        compare(responses, ["decline bob00002"])
+    }
+    function test_aPressBeforeTheQueuedLookOnAReorderedGameOpensNothing() {
+        home.ongoingGames = [game("first001", "First Owl"), game("second02", "Second Owl")]
+        settle()
+        // The first fill reaches into where Refresh all stood.
+        wait(theme.liveDecisionArmDelay + 100)
+        var aimed = centre(findChild(gameCard("first001"), "homeResumeButton"))
+        home.ongoingGames = [game("second02", "Second Owl"), game("first001", "First Owl")]
+        laidOutNow("homeGamesSection")
+        var second = gameCard("second02")
+        var resume = findChild(second, "homeResumeButton")
+        verify(resume.contains(resume.mapFromItem(home, aimed.x, aimed.y)), "Second Owl's game came under the finger")
+        verify(!second.moveGuarded, "no look has run yet")
+        tapBeforeTheQueuedLook(aimed)
+        compare(opened, [], "a finger aimed at First Owl's game opened Second Owl's")
+        guardEnds(second)
+        fingerTap(aimed)
+        compare(opened, ["second02"])
+    }
+
+    // A game whose row an invitation above moves mid-press keeps its place
+    // in the games list, and the release lands on it where it now is: not
+    // the game the press was on (round 255). A mouse's, so the moved-card
+    // guard leaves it alone.
+    function test_aGameMovedAwayMidPressOpensNothing() {
+        home.ongoingGames = [game("first001", "First Owl")]
+        settle()
+        var resume = findChild(gameCard("first001"), "homeResumeButton")
+        var at = centre(resume)
+        mousePress(home, at.x, at.y)
+        challenges([invitation("ann00001", "Ann")])
+        settle()
+        var now = centre(resume)
+        verify(now.y - at.y > resume.height / 2, "the game moved away from the press")
+        mouseRelease(home, now.x, now.y)
+        compare(opened, [], "the press on one place opened the game moved under the release")
+        mouseClick(home, now.x, now.y)
+        compare(opened, ["first001"])
+    }
 }

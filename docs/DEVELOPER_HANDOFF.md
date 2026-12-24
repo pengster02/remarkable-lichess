@@ -2888,6 +2888,32 @@ They fail all four gaps. The file passes 20 of 20 on Qt 6.4.2, 6.8.3 and
 253 head passes 4558 of 4558 on Qt 6.4.2, with no binding loop or script
 error.
 
+Round 255 swept the press side of Home's guard: `CardAction.qml` (Accept,
+Decline, Withdraw), `FingerPressWatch.qml` and the game row's press in
+`HomeGameRow.qml` (lines 215 to 260). They ran against the Home guard
+files, `tst_home_screen` and `tst_small_controls`. Of 35 mutants, 25 failed
+and 10 passed.
+- Four were real gaps:
+  - Either press stopped running Home's look first, on a card button or on
+    a game row. In the suite the queued look always ran before a press
+    arrived. On the tablet, Qt's own event loop can hand a press on first,
+    which round 215 met.
+  - A game row no longer checked that the press was made on it: with the
+    row moved mid-press, a release on it opened its game. Two mutants.
+- The other six only change a starting value that a binding or each press
+  sets: a card button's index and guard, the press watch's answer, the
+  game row's void flag. Or they read every grab of the press's point, which
+  is from the same device.
+`tst_home_moved_cards.qml` (a judge file) gains three tests, additive
+only:
+- `test_aPressBeforeTheQueuedLookOnAMovedInvitationIsVoid` and
+  `test_aPressBeforeTheQueuedLookOnAReorderedGameOpensNothing` lay the
+  section out with `forceLayout` and tap before any queued call runs.
+- `test_aGameMovedAwayMidPressOpensNothing`: an invitation above moves the
+  game mid-press.
+They fail all four. The file passes 23 of 23 on Qt 6.4.2, 6.8.3 and 6.12.1,
+with no binding loop or script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
