@@ -2605,6 +2605,16 @@ b05178c, captured with `scripts/ui-screenshots.sh` and scaled as in round
 - `home.png` is kept: a few pixels of the clock differ, the
   capture's time again.
 
+Round 245 ran the backend battery at 697701f (Rust 1.97), unchanged since
+its last merge:
+- With `transport,test-endpoint`: 658 library tests pass (6 ignored) and
+  all 128 AppLoad router scenarios pass.
+- Plain `cargo test`: 532 pass (5 ignored).
+- clippy with `-D warnings` is clean with and without the features, and the
+  `production` build checks.
+- Docs: `docs/ui-audit.md`'s critique and backlog now say they were written
+  before wave 2. The orphaned `ChessGlyphs.ttf` it says to delete is gone.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
