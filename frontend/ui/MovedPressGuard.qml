@@ -12,8 +12,6 @@ Item {
     id: guard
     property bool guarded: false
     property var rects: []
-    property bool voiding: false
-    property int voidedCount: 0
     // At each press, before it is judged: the screen looks first at what its
     // last layout moved, as its own look waits its turn behind the press.
     signal pressStarting()
@@ -92,13 +90,9 @@ Item {
             ++guard.heldPoints
             guard.pressStarting()
             var at = guard.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
-            var voids = guard.guarded && !!point.device &&
-                point.device.type !== PointerDevice.Mouse && guard.guards(at.x, at.y)
-            guard.voiding = voids
-            if (voids) {
-                ++guard.voidedCount
+            if (guard.guarded && !!point.device &&
+                    point.device.type !== PointerDevice.Mouse && guard.guards(at.x, at.y))
                 guard.swallowAt(at)
-            }
             if (guard.tracksOwnTaps) {
                 guard.pressHeld = true
                 guard.ownTapPending = false

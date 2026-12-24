@@ -468,4 +468,76 @@ TestCase {
         fingerTap(centre(item("rowB")))
         compare(tappedB, 1, "B answers the next tap")
     }
+
+    // The mark of the reader's own tap lasts to the end of the next frame,
+    // or a second where no frame comes, and nothing sets it again: an answer
+    // from Lichess landing well after a tap that changed nothing still holds
+    // back what it moved (round 251).
+    function test_anAnswerLongAfterATapIsNotTheReaders() {
+        var guard = findChild(dialog, "dialogMovedPressGuard")
+        fingerTap(centre(item("rowB")))
+        compare(tappedB, 1)
+        wait(1300)
+        verify(!guard.ownTap, "the tap's mark came back after a second")
+        var aimedAtA = centre(item("rowA"))
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded, "an answer after the tap moved nothing under the reader")
+        fingerTap(aimedAtA)
+        compare(tappedNew, 0, "a finger aimed at A took New")
+        compare(tappedA, 0)
+    }
+
+    // Three fingers come down one after another, each where an answer has
+    // just moved something (New where A stood, A where the pair stood, Right
+    // where B stood), and stay down: each press is swallowed by a swallower
+    // of its own, and none of them taps (round 251).
+    function test_threeFingersHeldOnWhatMovedTakeNothing() {
+        var aimedAtA = centre(item("rowA"))
+        var right = item("right")
+        var aimedAtPair = right.mapToItem(host, right.width / 2, right.height / 2)
+        var rowB = item("rowB")
+        var aimedAtB = rowB.mapToItem(host, rowB.width * 0.75, rowB.height / 2)
+        showNew = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        var newRow = item("newRow")
+        var rowA = item("rowA")
+        verify(newRow.contains(newRow.mapFromItem(host, aimedAtA.x, aimedAtA.y)), "New came to where A stood")
+        verify(rowA.contains(rowA.mapFromItem(host, aimedAtPair.x, aimedAtPair.y)), "A came to where the pair stood")
+        verify(right.contains(right.mapFromItem(host, aimedAtB.x, aimedAtB.y)), "Right came to where B stood")
+        var touch = touchEvent(host)
+        touch.press(0, host, aimedAtA.x, aimedAtA.y).commit()
+        wait(30)
+        touch.stationary(0).press(1, host, aimedAtPair.x, aimedAtPair.y).commit()
+        wait(30)
+        touch.stationary(0).stationary(1).press(2, host, aimedAtB.x, aimedAtB.y).commit()
+        wait(30)
+        touch.release(0, host, aimedAtA.x, aimedAtA.y).stationary(1).stationary(2).commit()
+        wait(30)
+        touch.release(1, host, aimedAtPair.x, aimedAtPair.y).stationary(2).commit()
+        wait(30)
+        touch.release(2, host, aimedAtB.x, aimedAtB.y).commit()
+        wait(50)
+        compare(tappedNew, 0, "the first finger took New")
+        compare(tappedA, 0, "the second finger took A")
+        compare(tappedRight, 0, "the third finger took Right")
+        guardEnds()
+        wait(100)
+        fingerTap(centre(item("rowB")))
+        compare(tappedB, 1, "B answers once the moment is over")
+    }
+
+    // A finger beside what moved, while the moment lasts, is judged without
+    // a script error, and its tap goes through (round 251).
+    function test_aTapBesideWhatMovedIsJudgedCleanly() {
+        failOnWarning(/TypeError|ReferenceError/)
+        showMid = true
+        wait(50)
+        verify(dialog.moveGuarded)
+        fingerTap(centre(item("rowA")))
+        compare(tappedA, 1, "A, which nothing moved, did not answer")
+        fingerTap(centre(item("rowB")))
+        compare(tappedB, 1, "B, which nothing moved, did not answer")
+    }
 }

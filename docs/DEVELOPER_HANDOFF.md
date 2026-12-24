@@ -2723,6 +2723,50 @@ ran against `tst_design_system`, `tst_live_layout` and `tst_text_bounds`.
 They fail 11 of the 29 survivors. The file takes about 20 s instead of 14,
 passing 54 of 54 on Qt 6.4.2, 6.8.3 and 6.12.1, with no binding loop.
 
+Round 251 swept `MovedPressGuard.qml`, the guard from rounds 214 to 221 that
+voids a finger's press on a control that has just moved under it. 103
+mutants ran against `tst_dialog_moved_controls`, `tst_settings_moved_rows`
+and `tst_dialog_moved_rows`: 51 failed a test and 52 passed.
+- Nine of those passed where the guard does go wrong:
+  - its one-second timer set the mark of the reader's own tap again, so an
+    answer from Lichess long after a tap counted as the reader's;
+  - every guarded press beside what moved raised a `TypeError`, which no
+    test reads;
+  - a second or third finger held on a moved control found no swallower,
+    or one already holding a press, or the search for one never ended;
+  - a swallower holding its press let go of it, or let go as it took it.
+- The rest are left as they are:
+  - On Qt 6.4.2, 6.8.3 and 6.12.1 Qt hands the watches only a passive grab
+    and its end, so the branches for a cancelled or overridden grab never
+    run (3). Nor does the check for an end without a grab, which the
+    per-watch counts serve (9).
+  - `pressHeld` only gates a return that no release reaches (3).
+  - Starting values that the owners set or the first frame clears (5), and
+    changes that only add looks (3).
+  - A press on the exact edge of a rect, or a swallower a pixel off (8).
+  - The disarm timer and its loop (7). Logged, it never found an armed
+    swallower without its press on those three Qt versions; it stays for a
+    press its swallower does not take.
+  - The own-tap timer's restart, which matters only where no frame comes.
+  - Four changed only `voiding` and `voidedCount` (one by leaving `guards`
+    returning `undefined`), which nothing reads. Both are now gone.
+`tst_dialog_moved_controls.qml` (a judge file) gains three tests, additive
+only:
+- `test_anAnswerLongAfterATapIsNotTheReaders`: a tap that changes nothing,
+  1.3 s, then an answer brings New where A stood. The mark is gone, the
+  guard is on, and a finger aimed at A takes nothing.
+- `test_threeFingersHeldOnWhatMovedTakeNothing`: three fingers land one
+  after another as New, A and Right come where A, the pair and B stood,
+  and stay down. None taps, and B answers once the moment is over.
+- `test_aTapBesideWhatMovedIsJudgedCleanly`: with `failOnWarning`, taps on A
+  and B while Accept comes into the pair's row go through with no script
+  error.
+They fail all nine. The file passes 21 of 21 on Qt 6.4.2, 6.8.3 and 6.12.1,
+and the other two guard files pass there too, with no binding loop or
+script error.
+The full suite with these changes passes 4548 of 4548 on Qt 6.4.2, with no
+binding loop or script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
