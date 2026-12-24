@@ -6976,7 +6976,9 @@ were checked here; neither is applied:
   still fails a canvas that drops a span or leaves an edge unpainted.
   Run alone on Qt 6.12.1 in round 219, the current helper failed 1 of 10
   runs at 7529109 and 4 of 20 at aa91ab6 (the QR files are the same in
-  both); with the patch applied at 7529109, 30 of 30 passed.
+  both); with the patch applied at 7529109, 30 of 30 passed. Under Qt's
+  aggressive collector on 6.8.3 (round 239), the current helper failed
+  its one run and the patched one passed three of three.
 - `monkey-hidden-and-deleted-targets.patch`, for the stock monkey: a
   target that hid as the tap landed (the board's Home button, when its
   wait ends mid-tap; round 236 met it twice more in the touch monkey) is
