@@ -1613,4 +1613,61 @@ TestCase {
         screen.handleMessage({type: "AppInfo"})
         verify(findChild(screen, "aboutRow-version") === null)
     }
+
+    // An armed Sign out is held in view whatever the reader changes beside
+    // it: a switch toggled and saved on its page does not take the page
+    // through a turn (round 256).
+    function test_anArmedSignOutOutlastsASwitchChangedBesideIt() {
+        var o = openSettingsApp(1620, 2160)
+        pageTo(o, o.primary)
+        o.primary.clicked()
+        wait(200)
+        verify(o.screen.logOutArmed)
+        var premoves = findChild(o.screen, "premovesSetting")
+        verify(fullyVisible(o.screen, premoves))
+        premoves.toggled()
+        acceptLastSave(o)
+        verify(o.screen.logOutArmed, "changing a switch beside it disarmed Sign out")
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, o.primary) && fullyVisible(o.screen, o.cancel),
+               "the turn moved the reader to " + o.pager.contentY)
+    }
+
+    // A switch refused beside an armed Sign out is the latest reveal: its
+    // notice splits the two onto separate pages, and the page shown, then
+    // and through a turn, is the switch's, not Sign out's (round 256).
+    function test_aSwitchRefusedBesideAnArmedSignOutIsTheOneShown() {
+        var o = openSettingsApp(1620, 2160)
+        pageTo(o, o.primary)
+        o.primary.clicked()
+        wait(200)
+        var premoves = findChild(o.screen, "premovesSetting")
+        verify(fullyVisible(o.screen, premoves))
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        verify(findChild(o.screen, "settingsSaveErrorCard").visible)
+        verify(o.screen.logOutArmed)
+        verify(fullyVisible(o.screen, premoves), "the notice's plan moved the reader to " + o.pager.contentY)
+        verify(!fullyVisible(o.screen, o.primary), "the notice left Sign out beside Premoves")
+        turnCanvas(o)
+        verify(fullyVisible(o.screen, premoves), "the turn moved the reader to " + o.pager.contentY)
+    }
+
+    // A notice still standing from an earlier visit comes back with Settings
+    // opened again, before any change there: it has no switch to show and
+    // leaves the reader on the first page (round 256).
+    function test_aNoticeFromAnEarlierVisitShowsNoSwitch() {
+        failOnWarning(/TypeError|ReferenceError/)
+        var o = openSettingsApp(954, 1696)
+        pageTo(o, findChild(o.screen, "premovesSetting"))
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        var app = o.canvas.children[0]
+        app.navigateTo("HomeScreen.qml")
+        wait(100)
+        app.navigateTo("SettingsScreen.qml")
+        wait(300)
+        var screen = findChild(app, "screenLoader").item
+        verify(screen !== o.screen)
+        verify(findChild(screen, "settingsSaveErrorCard").visible)
+        compare(findChild(screen, "settingsFlickable").contentY, 0)
+    }
 }

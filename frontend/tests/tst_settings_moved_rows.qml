@@ -438,4 +438,41 @@ TestCase {
         }
         if (data.moves) verify(held > 0, "a refusal or Dismiss moved a control")
     }
+
+    // A refusal answered after the reader paged on from its switch turns the
+    // page back to it. That turn is the app's, not the reader's: the rows it
+    // brings take no finger tap for a moment (round 256).
+    function test_aRefusalThatTurnsBackToItsSwitchHoldsThatPage() {
+        open(954, 1696)
+        pager.pageDown()
+        settle()
+        var captured = control("capturedPiecesSetting")
+        var viewport = findChild(pager, "pagedViewport")
+        function shown() {
+            var y = captured.mapToItem(viewport, 0, 0).y
+            return y >= -0.5 && y + captured.height <= viewport.height + 0.5
+        }
+        verify(shown())
+        var before = saves().length
+        mouseClick(captured)
+        compare(saves().length, before + 1)
+        var save = saves()[saves().length - 1]
+        pager.pageDown()
+        settle()
+        verify(!shown())
+        guardEnds()
+        var reply = Object.assign({}, save, {type: "SettingsSaveFailed",
+            message: "failed to save settings: Read-only file system (os error 30)"})
+        reply.show_captured_pieces = !save.show_captured_pieces
+        endpoint.reply(reply)
+        settle()
+        verify(control("settingsSaveErrorCard").visible)
+        verify(shown(), "the refusal left the reader at " + pager.contentY)
+        verify(screen.moveGuarded, "the page the refusal turned to is not held back")
+        fingerTap(centre(captured))
+        compare(saves().length, before + 1, "a finger toggled the switch the refusal turned to")
+        guardEnds()
+        fingerTap(centre(captured))
+        compare(saves().length, before + 2, "once shown, the switch answers a finger")
+    }
 }

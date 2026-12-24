@@ -2914,6 +2914,49 @@ only:
 They fail all four. The file passes 23 of 23 on Qt 6.4.2, 6.8.3 and 6.12.1,
 with no binding loop or script error.
 
+Round 256 swept the Settings reader's place and its reveals in
+`SettingsScreen.qml` (rounds 209 to 213). Lines 212 to 400 hold `anchorAt`,
+`anchoredTop`, the notice's handler, `showControl`, `revealLastChange`,
+`stopShowing` and `revealAccount`; lines 446 to 520 hold `settingsPageStops`
+and `replanAnchor`. They ran against `tst_settings_screen` and
+`tst_settings_moved_rows`. Of 184 mutants, 100 failed and 84 passed. A
+second run of the 84 found three that raise a script error yet pass.
+- Nine were real gaps:
+  - An armed Sign out no longer stayed in view through a screen turn once
+    a switch beside it had changed. Three mutants: the hold left unset,
+    its guard turned round, the plan's Sign out step removed.
+  - A switch refused beside an armed Sign out lost to Sign out at the next
+    turn, though it was the latest reveal. Two mutants.
+  - A refusal's turn back to its switch counted as the reader's own turn,
+    so the rows it brought took a finger tap at once.
+  - Settings opened again while an earlier visit's notice still stood
+    raised a script error, with no switch yet changed there. Two mutants.
+    A third ran past the last page group when the plan's place lay below
+    every row.
+- The other 75 change nothing a reader can reach:
+  - 30 in the anchor: 1-pixel changes, loop ends no layout reaches, and
+    the section fallback. On all six canvases and in five states, every
+    page starts at a named row that stays in the next layout.
+  - 21 in the page planner and the plan: tolerance and boundary changes;
+    a group's first row skipped, which always fits once its group opens a
+    page; a step skipped at page 0, which the next step answers the same.
+  - 9 in `stopShowing`: its not-found value and its loop ends.
+  - 15 others: x offsets, loop starts past the end, hold flags set or
+    cleared where only a standing notice or a speaking Sign out reads
+    them, the reveal's own move (the plan after each reveal makes it),
+    and two guards for a screen already let go. A test that leaves
+    Settings with a reveal queued does not reach those guards.
+Two judge files gain tests, additive only. `tst_settings_screen.qml` gains
+three:
+- `test_anArmedSignOutOutlastsASwitchChangedBesideIt`;
+- `test_aSwitchRefusedBesideAnArmedSignOutIsTheOneShown`, through a turn;
+- `test_aNoticeFromAnEarlierVisitShowsNoSwitch`, which fails on any script
+  error.
+`tst_settings_moved_rows.qml` gains
+`test_aRefusalThatTurnsBackToItsSwitchHoldsThatPage`. Together they fail
+all nine. On Qt 6.4.2, 6.8.3 and 6.12.1 the two files pass 92 of 92 and
+20 of 20, with no binding loop or script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
