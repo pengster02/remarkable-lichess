@@ -3206,6 +3206,20 @@ smoke test and deploy commands and AppLoad's reload. The README's status
 line and documentation table point to it. Both patches in
 `docs/proposed-test-changes/` still apply at d57a023 (`git apply --check`).
 
+Round 266 ran the backend's checks at 6f20dd0 (the backend has not changed
+since round 246's run).
+- `cargo test`: 532 passed. With `transport,test-endpoint`: 658 passed and
+  the router harness's 128 scenarios passed in 224 s. Clippy with
+  `-D warnings` is clean both ways.
+- `cargo audit` against the RustSec database as of 2026-12-24 (1,691
+  advisories): nothing found in the 194 crates of `Cargo.lock`.
+- The scenario backtest played 50,000 random games from game 250,001 in
+  376 s with no failure.
+- Protocol fuzz seeds 203 and 204 (20,000 messages each) were answered
+  with no failure; Lichess was asked 2,881 and 2,986 times at 30 routes.
+- `scripts/arm-smoke.py --build` passed all seven checks on the aarch64
+  build under qemu-user.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
