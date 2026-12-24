@@ -29,7 +29,6 @@ QtObject {
     readonly property int controlRadius: 18
     readonly property int compactControlRadius: 16
     readonly property int dialogRadius: 28
-    readonly property int pillRadius: 48
     readonly property int sectionRailWidth: 9
 
     // --- Design system: outlines, rules, and overlays -------------------
@@ -41,8 +40,6 @@ QtObject {
     readonly property int controlBorderWidth: 2
     readonly property int focusBorderWidth: 4
     readonly property int dialogBorderWidth: 3
-    // Gap between a card's accent rail and its content.
-    readonly property int sectionRailGap: 18
     // Opaque modal backdrop. Translucency renders as a flat gray on e-ink
     // anyway, so the scrim is an explicit solid tone that hides the busy
     // screen beneath (board squares, buttons) and reads as "inactive".

@@ -2579,6 +2579,21 @@ rounds 200 to 238 changed since. At d55631a (`scripts/ui-audit.sh`, Qt
 13 checks fire on planted defects. All 69 files in `frontend/ui` pass
 qmllint with the suite's settings.
 
+Round 243 looked for dead code in `frontend/ui`: every function, property
+and signal declared there, counted against every code file in the repo.
+Two Theme tokens were used nowhere, `pillRadius` and `sectionRailGap` (the
+cards' rails sit at their padding plus `sectionRailWidth`), and are gone.
+- Nothing else is unused. 21 names the app itself never reads are read
+  by tests or the design capture: test views such as `logOutArmed` and
+  `resultActionsArmed`, the cooldowns' `*RetryAt` aliases, and tokens
+  `tst_theme_tokens` pins. They stay.
+- qmllint finds no unused import, and every function in the `.js` files
+  is called.
+- The theme, contrast, design-system, component and small-control tests
+  pass on Qt 6.4.2 and 6.12.1 with no binding loop or script error.
+- The full suite passes 4,528 of 4,528 on Qt 6.4.2 without them, with
+  no binding loop or script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
