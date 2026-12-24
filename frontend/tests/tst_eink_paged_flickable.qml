@@ -1325,4 +1325,105 @@ TestCase {
         verify(back.mapToItem(wide, back.width, 0).x < first.mapToItem(wide, 0, 0).x)
         verify(back.width >= theme.touchTarget * 2 && back.width >= back.naturalWidth)
     }
+
+    // The counter is as wide as its count written in the font's widest digit
+    // ("4" in Inter), so no page's count is cut, and no wider where the bar
+    // is tight: a dialog-width bar, or one across the Paper Pro Move's
+    // 954 px canvas inside the side margins (round 258).
+    Component {
+        id: countedPager
+        EinkPagedFlickable { height: 400; z: 10 }
+    }
+
+    TextMetrics { id: countMetrics }
+
+    function test_theCounterIsAsWideAsItsWidestDigitCount_data() {
+        return [
+            {tag: "dialog width, 6 pages", width: 600, pages: 6},
+            {tag: "Move canvas, 17 pages", width: 954 - 2 * theme.pageSideMargin, pages: 17}
+        ]
+    }
+
+    function test_theCounterIsAsWideAsItsWidestDigitCount(data) {
+        var pager = createTemporaryObject(countedPager, testCase, {width: data.width})
+        verify(pager)
+        // The bar takes its room once the list pages, which shortens each
+        // page: size the list again on the paged page height.
+        for (var pass = 0; pass < 3 && pager.pageCount !== data.pages; ++pass)
+            pager.contentHeight = pager.pageHeight + pager.pageStep * (data.pages - 1)
+        compare(pager.pageCount, data.pages)
+        verify(findChild(pager, "pageFirstButton").visible)
+        var number = findChild(pager, "pageNumber")
+        countMetrics.font = number.font
+        var shown = 0
+        for (var page = 1; page <= data.pages; ++page) {
+            countMetrics.text = page + " / " + data.pages
+            shown = Math.max(shown, countMetrics.advanceWidth)
+        }
+        var digits = String(data.pages).length
+        var widestDigitCount = 0
+        for (var digit = 0; digit < 10; ++digit) {
+            var count = String(digit).repeat(digits)
+            countMetrics.text = count + " / " + count
+            widestDigitCount = Math.max(widestDigitCount, countMetrics.advanceWidth)
+        }
+        verify(number.width >= shown, "a count is cut at " + number.width)
+        fuzzyCompare(number.width, Math.ceil(widestDigitCount), 1)
+        var previous = findChild(pager, "pageUpButton")
+        verify(previous.width >= theme.touchTarget)
+        fuzzyCompare(previous.width, findChild(pager, "pageDownButton").width, 0.5)
+    }
+
+    // The rule above the page bar sits in the middle of the gap between the
+    // last shown row and the bar, clear of both: on e-ink a rule that
+    // touches an outlined button reads as part of its outline (round 258).
+    Component {
+        id: ruledFooterPager
+        EinkPagedFlickable {
+            width: 600
+            height: 400
+            footerActionText: "Back"
+            contentHeight: 1600
+        }
+    }
+
+    function test_thePageBarRuleSitsMidwayInTheGapAboveTheBar_data() {
+        return [
+            {tag: "paging", component: countedPager},
+            {tag: "beside a footer action", component: ruledFooterPager}
+        ]
+    }
+
+    function test_thePageBarRuleSitsMidwayInTheGapAboveTheBar(data) {
+        var pager = createTemporaryObject(data.component, testCase, {width: 600})
+        verify(pager)
+        pager.contentHeight = 1600
+        verify(pager.pagingNeeded)
+        var rule = findChild(pager, "pageBarRule")
+        var bar = findChild(pager, "pageBar")
+        verify(rule.visible && rule.height > 0)
+        var ruleTop = rule.mapToItem(pager, 0, 0).y
+        var barTop = bar.mapToItem(pager, 0, 0).y
+        var rowsBottom = pager.visiblePageHeight
+        verify(rowsBottom < barTop, "no gap above the bar")
+        var above = ruleTop - rowsBottom
+        var below = barTop - (ruleTop + rule.height)
+        verify(above >= 1 && below >= 1, "the rule touches a row or the bar: " + above + ", " + below)
+        verify(Math.abs(above - below) <= 1, "the rule is off centre: " + above + " above, " + below + " below")
+    }
+
+    // The footer action is one of the bar's buttons: the same label size and
+    // corners as Previous and Next, not a full-size button squeezed in.
+    function test_theFooterActionMatchesTheBarsOtherButtons() {
+        var pager = createTemporaryObject(ruledFooterPager, testCase)
+        verify(pager)
+        verify(pager.pagingNeeded)
+        var back = findChild(pager, "pageFooterAction")
+        var previous = findChild(pager, "pageUpButton")
+        verify(back.visible && previous.visible)
+        compare(back.font.pixelSize, previous.font.pixelSize)
+        compare(back.cornerRadius, previous.cornerRadius)
+        compare(back.height, previous.height)
+        verify(!back.contentItem.truncated)
+    }
 }

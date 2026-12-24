@@ -2976,6 +2976,37 @@ passed:
   guards exist, as a change their handler sees.
 No test changed.
 
+Round 258 re-swept the page view's lines changed since round 128
+(`EinkPagedFlickable.qml`): the replan hooks, the clamp on a shrinking
+list, the rule above the page bar and the counter sized by the font's
+widest digit. Of 39 mutants against `tst_eink_paged_flickable`,
+`tst_settings_moved_rows`, `tst_components` and `tst_settings_screen`, 20
+failed and 19 passed. Four tests were added to `tst_eink_paged_flickable`
+(a judge file; additive only, no line changed or removed):
+- The counter is as wide as its count written in the widest digit, no
+  wider, in a dialog-width bar and across the Paper Pro Move's 954 px
+  canvas inside the side margins. A counter that also measured "10" as a
+  digit took 111 px for 6 pages instead of 80.
+- The rule above the bar sits midway in the gap between the last row and
+  the bar, touching neither (paging, and beside a footer action).
+- The footer action has the label size, corners and height of Previous
+  and Next.
+They fail 7 of the 19: five moves of the rule and the two above. The 12
+left behave the same as the original:
+- Seven in the widest-digit loop: Inter's "4" is the one widest digit, so
+  starting from 0, 1 or 2, comparing with >=, or keeping "0" ends at "4".
+  With `return` deleted, the binding still ends on the last assignment.
+- One sets the rule margin's floor to 1; the margin is 5.
+- Two start the replan origin at 1 or the replanning flag on: the first
+  page plan, made as the page loads, resets both.
+- Two change the clamp on a shrinking list: >= where contentY equals the
+  end moves nowhere, and a kept-rows pager turning to its target there
+  meets the same page from the page-stops handler. They also passed
+  `tst_game_history_screen`, `tst_home_layout`, `tst_game_review_layout`
+  and `tst_home_moved_cards`.
+The file passes 69 of 69 on Qt 6.4.2, 6.8.3 and 6.12.1, with no binding
+loop or script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
