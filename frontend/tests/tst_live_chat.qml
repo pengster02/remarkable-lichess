@@ -976,4 +976,34 @@ TestCase {
             compare(button.height, theme.touchTarget, text)
         }
     }
+
+    // The label is as wide as its widest word so the presets stay put
+    // (round 223), and each word it reads shows within that room rather
+    // than running under Good game.
+    function test_theEndPresetsLabelShowsEachWordInItsRoom() {
+        open()
+        endpoint.finishGame("chat", "white", "Checkmate")
+        var row = findChild(board, "resultChatPresets")
+        var guard = findChild(row, "resultChatTapGuard")
+        tryVerify(function() { return guard.armed }, 3000)
+        var label = findChild(board, "resultChatLabel")
+        var first = rectIn(preset("Good game", "resultChatPresets"), row)
+        function inItsRoom(word) {
+            compare(label.text, word)
+            verify(label.contentWidth <= label.width + 0.5, word + " is " + label.contentWidth + " px in " + label.width)
+            verify(label.x + label.contentWidth <= first.x, word + " runs under Good game")
+        }
+        inItsRoom("Say")
+        endpoint.reply({type: "ChatFailed", game_id: "other", text: "Hello",
+                        message: "Lichess is limiting chat. Wait before trying again.", retry_after_ms: 2000})
+        inItsRoom("Paused")
+        var cooldown = findChild(app, "chatCooldown")
+        cooldown.retryAt = Date.now() + 50
+        tryCompare(cooldown, "running", false)
+        var goodGame = preset("Good game", "resultChatPresets")
+        mouseClick(goodGame, goodGame.width / 2, goodGame.height / 2)
+        endpoint.reply({type: "ChatFailed", game_id: "chat", text: "Good game",
+                        message: "Lichess is limiting requests. Wait before trying again."})
+        inItsRoom("Not sent")
+    }
 }

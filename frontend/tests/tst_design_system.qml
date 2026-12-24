@@ -319,4 +319,36 @@ TestCase {
         verify(label.visible && !account.visible && !title.visible)
         verify(!label.truncated)
     }
+
+    // A header lays its title out on a hidden copy to choose the size
+    // (round 232). Only the shown title is drawn, and a title too wide for
+    // one line at fontHeading steps down to fontTitle rather than wrap at
+    // fontHeading. Titles a character apart cross that step beside the piece
+    // plate and on a bare header.
+    function test_aHeaderTitleIsDrawnOnceAndWrapsOnlyAtTitleSize() {
+        var column = createTemporaryObject(headerComponent, testCase)
+        var full = "Sign in with a personal access token"
+        var drawn = function(item, text) {
+            if (!item.visible) return 0
+            var count = item.text === text ? 1 : 0
+            for (var i = 0; i < item.children.length; ++i) count += drawn(item.children[i], text)
+            return count
+        }
+        for (var name of ["shortHeader", "longHeader"]) {
+            var header = findChild(column, name)
+            var shown = findChild(header, "pageHeaderTitle")
+            var steps = 0
+            var previous = theme.fontHeading
+            for (var n = 1; n <= full.length; ++n) {
+                header.title = full.slice(0, n)
+                var label = name + " \"" + header.title + "\""
+                compare(drawn(header, header.title), 1, label)
+                verify(shown.font.pixelSize === theme.fontTitle || shown.lineCount === 1,
+                       label + " wrapped at " + shown.font.pixelSize + " px")
+                if (previous !== shown.font.pixelSize) steps++
+                previous = shown.font.pixelSize
+            }
+            compare(steps, 1, name)
+        }
+    }
 }

@@ -3116,6 +3116,62 @@ The three files pass all their rows (63, 91 and 25) on Qt 6.4.2, 6.8.3
 and 6.12.1, with no binding loop or script error. The new tests pass
 under the aggressive collector on 6.4.2 and 6.8.3.
 
+Round 262 swept the lines changed since round 201 in the last four files:
+the page header's title (`AppPageHeader.qml`), a Home game row's name
+(`HomeGameRow.qml`), the live board's status slot, result card and
+Actions description (`BoardScreen.qml`), and `main.qml`'s settings
+refusals, per-account waits and creation routes. Of 137 mutants, 72
+failed and 65 passed; three of the 65 fail a `tst_text_bounds` test the
+sweep did not run. Ten tests were added to judge files (additive only,
+no line changed or removed):
+- `tst_design_system`: a header's title is drawn once, and only a title
+  too wide for one line at the heading size steps down to the title
+  size, the one size at which it may wrap.
+- `tst_text_bounds`: a 20-character name that fits a game row only below
+  the label size steps down to fit rather than lose its end.
+- `tst_live_layout`: the status notice's minimum width is the narrowest
+  at which it shows whole in its lines; the final-position notice is
+  drawn once; and the Actions description lays out on every canvas
+  without an error (three tests).
+- `tst_live_chat`: the end presets' label shows each word it reads
+  ("Say", "Paused", "Not sent") within its room.
+- `tst_settings_screen`: a refusal in the same words after the page
+  turned shows its switch, from a current and from an older backend (two
+  tests).
+- `tst_app_message_routing`: the same account verified again keeps its
+  chat and action waits counting, even right after the clock went back,
+  and an answered open challenge or computer game forgets its routes
+  (two tests).
+They fail 23 of the 65. The 39 left behave the same as the original:
+- The header's step compares a laid width with a whole-pixel column; `<`
+  differs from `<=` only at exact equality.
+- Two move a game row's name floors by a pixel at widths no row reaches.
+- In the notice's minimum width, a wrap before the first word and a
+  search floor of 1 px cannot happen (every width tried holds the widest
+  word), a word past the last measures 0, and three change the result
+  by a pixel inside its 2 px spare.
+- Five test a notice's or a chat failure's length against 1, which none
+  has.
+- Three give the status slot a 1 or 2 px minimum while no notice shows,
+  which anything in the slot passes, and two read the slot's parent,
+  which it always has.
+- Four change the notice's line height within its 1.5 px margin, and
+  two set the line count of the chat line, which never wraps.
+- Four change a result-card button's padding or the chat label's margin
+  by a pixel or a spacing step, inside the room each has.
+- The description's measuring copy has no parent item, so shown or not
+  it draws nothing; measuring again on every line gives the same widths;
+  and a 1 px slack moves only a part within a pixel of the edge.
+- A refusal count that starts at 1 or steps by 2 changes nothing
+  Settings reads (three), and Settings, the one screen with a save
+  error, always has the count to bind.
+- The resolved-invitation filter over an empty list changes nothing.
+- The backend reads every message but its two system ones whatever its
+  type number (two).
+The six files pass all their rows (12, 549, 243, 94, 74 and 938) on Qt
+6.4.2, 6.8.3 and 6.12.1, with no binding loop or script error. The new
+tests pass under the aggressive collector on 6.4.2 and 6.8.3.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

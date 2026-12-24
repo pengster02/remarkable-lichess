@@ -17202,4 +17202,53 @@ TestCase {
         verify(finalProfile.text.indexOf("Playing") === -1)
         verify(finalProfile.text.indexOf("Patron") !== -1)
     }
+
+    // The backend can verify the same account again (a fresh check after a
+    // reconnect). Its chat and action waits are the ones counting, not a
+    // copy to save and restore: right after the clock went back, before the
+    // waits' watch looked, a restored copy knew no time left and ended them.
+    function test_theSameAccountVerifiedAgainKeepsItsWaitsCounting() {
+        var chatWait = findChild(app, "chatCooldown")
+        var actionWait = findChild(app, "gameActionCooldown")
+        endpoint.reply({type: "ChatFailed", game_id: "active", text: "Hello", message: "Wait.",
+                        retry_after_ms: 60000})
+        endpoint.reply({type: "GameActionCooldown", retry_after_ms: 90000, wait_reason: "unavailable"})
+        verify(chatWait.running && actionWait.running && actionWait.unavailable)
+        var chatAt = chatWait.retryAt
+        var actionAt = actionWait.retryAt
+        var waits = [chatWait, actionWait]
+        try {
+            waits.forEach(function(wait) { wait.wallClock = function() { return Date.now() - 600000 } })
+            endpoint.reply({type: "TokenVerified", username: "player"})
+            compare(app.username, "player")
+            compare(chatWait.retryAt, chatAt)
+            compare(actionWait.retryAt, actionAt)
+            verify(actionWait.unavailable)
+        } finally {
+            waits.forEach(function(wait) { wait.wallClock = function() { return Date.now() } })
+        }
+        verify(chatWait.running && actionWait.running)
+    }
+
+    // An open challenge or a computer game asked for keeps the routes it
+    // holds, for an answer that names a wait without its group. Its answer,
+    // a game or a refusal, ends the request and its routes go; another
+    // request's stay until its own answer.
+    function test_anAnsweredCreationForgetsItsRoutes_data() {
+        return [{tag: "computer game made", send: "ChallengeAi", answer: "ComputerGameCreated"},
+                {tag: "open challenge made", send: "CreateOpenChallenge", answer: "OpenChallengeCreated"},
+                {tag: "refused", send: "ChallengeAi", answer: "MatchCreationFailed"}]
+    }
+
+    function test_anAnsweredCreationForgetsItsRoutes(data) {
+        var waiting = app.nextRequestId()
+        app.sendToBackend({type: "CreateOpenChallenge", request_id: waiting})
+        var request = app.nextRequestId()
+        app.sendToBackend({type: data.send, request_id: request})
+        compare(Object.keys(app.creationRoutesByRequest).sort(), [String(waiting), String(request)].sort())
+        var url = "https://lichess.org/ovdODEHx"
+        endpoint.reply({type: data.answer, request_id: request, game_id: "ovdODEHx", message: "No bots now",
+                        url: url, qr_codes: {}, url_white: url + "?color=white", url_black: url + "?color=black"})
+        compare(Object.keys(app.creationRoutesByRequest), [String(waiting)])
+    }
 }

@@ -1021,4 +1021,43 @@ TestCase {
         compare(title.text, "Rated Classical • From Position • 180 min + 180 sec/move")
         compare(overflowingTexts(), [])
     }
+
+    // A game row's name steps down as far as the caption size before it
+    // elides, not only to the label size (round 226). A 20-character name of
+    // M's and a lower-case letter is chosen by its laid width to need a size
+    // between the two beside a four-digit rating on the 954 px canvas.
+    function test_aNameThatFitsOnlyBelowTheLabelSizeStepsDownOnAGameRow() {
+        host.width = 954
+        host.height = 1696
+        signIn()
+        var home = screen.item
+        var fen = "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"
+        var reply = function(name) {
+            endpoint.reply({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+                {game_id: "wide", opponent_name: name, opponent_rating: 3012, is_my_turn: true,
+                 fen: fen, color: "white", speed: "correspondence"}]})
+            settle()
+            return findChild(home, "homeGameOpponent")
+        }
+        var name = reply("Owl")
+        var rating = findChild(name.parent, "homeGameRating")
+        var room = name.parent.width - rating.implicitWidth - captionTheme.spacingXs
+        var chosen = ""
+        for (var filler of ["e", "n", "m"]) {
+            for (var k = 0; k <= 20 && !chosen; ++k) {
+                var candidate = "M".repeat(k) + filler.repeat(20 - k)
+                if (nameWidth(candidate, true, captionTheme.fontCaption) <= room - 2
+                        && nameWidth(candidate, true, captionTheme.fontLabel) > room + 2)
+                    chosen = candidate
+            }
+        }
+        verify(chosen.length === 20, "no name needs a size between the caption and label in "
+               + Math.round(room) + " px")
+        home.refresh()
+        name = reply(chosen)
+        compare(name.text, chosen)
+        verify(name.font.bold)
+        verify(checkNameFits(name, room, "your move"))
+        verify(name.fontInfo.pixelSize < captionTheme.fontLabel)
+    }
 }

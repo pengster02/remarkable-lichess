@@ -1670,4 +1670,60 @@ TestCase {
         verify(findChild(screen, "settingsSaveErrorCard").visible)
         compare(findChild(screen, "settingsFlickable").contentY, 0)
     }
+
+    // A refusal in the same words as the notice already shown changes no
+    // text, and its count still brings the switch back into view where the
+    // reader turned away from it while the save was on its way (round 210).
+    function test_aSameWordsRefusalAfterThePageTurnedShowsItsSwitch() {
+        var o = openSettingsApp(1620, 2160)
+        var premoves = findChild(o.screen, "premovesSetting")
+        var liveClock = findChild(o.screen, "liveClockSetting")
+        pageTo(o, premoves)
+        refuseSwitch(o, "premovesSetting", "premoves_enabled")
+        verify(o.screen.saveError.length > 0)
+        pageTo(o, liveClock)
+        liveClock.toggled()
+        var save = o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        o.pager.firstPage()
+        verify(!fullyVisible(o.screen, liveClock))
+        var reply = Object.assign({}, save, {type: "SettingsSaveFailed",
+            message: "failed to save settings: Read-only file system (os error 30)"})
+        reply.live_clock_enabled = !save.live_clock_enabled
+        o.endpoint.reply(reply)
+        wait(200)
+        verify(fullyVisible(o.screen, liveClock), "the refusal left Live clock off the page at " + o.pager.contentY)
+    }
+
+    // The same on an older backend, whose refusal is an untagged error and
+    // whose readback then puts the switch back.
+    function test_aSameWordsLegacyRefusalAfterThePageTurnedShowsItsSwitch() {
+        var o = openSettingsApp(1620, 2160)
+        o.endpoint.reply({type: "SettingsState"})
+        var premoves = findChild(o.screen, "premovesSetting")
+        var liveClock = findChild(o.screen, "liveClockSetting")
+        var refusal = "failed to save settings: Read-only file system (os error 30)"
+        function refuseLegacy(save, key) {
+            o.endpoint.reply({type: "ErrorMsg", message: refusal})
+            compare(o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1].type, "RequestSettings")
+            var readback = Object.assign({}, save, {type: "SettingsState"})
+            delete readback.request_id
+            readback[key] = !save[key]
+            o.endpoint.reply(readback)
+            wait(200)
+        }
+        pageTo(o, premoves)
+        premoves.toggled()
+        refuseLegacy(o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1], "premoves_enabled")
+        compare(o.screen.saveError, refusal)
+        pageTo(o, liveClock)
+        liveClock.toggled()
+        var save = o.endpoint.sentMessages[o.endpoint.sentMessages.length - 1]
+        compare(save.type, "SaveSettings")
+        o.pager.firstPage()
+        verify(!fullyVisible(o.screen, liveClock))
+        refuseLegacy(save, "live_clock_enabled")
+        compare(o.screen.saveError, refusal)
+        verify(fullyVisible(o.screen, liveClock), "the refusal left Live clock off the page at " + o.pager.contentY)
+    }
 }

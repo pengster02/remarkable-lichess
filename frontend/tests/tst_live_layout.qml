@@ -2388,4 +2388,86 @@ TestCase {
         }
         verify(seen.whole > 0 && seen.shrunk > 0 && seen.aside > 0, JSON.stringify(seen))
     }
+
+    // The notice's minimum width (statusAccessoryMinimumWidth) is the
+    // narrowest at which a text lays out whole in so many lines, with a pixel
+    // or two to spare: whole there and not 4 px narrower, whether its lines
+    // or its longest word decide it, and with one-letter words counted with
+    // their spaces (round 224).
+    function test_theNoticesMinimumIsTheNarrowestWidthItShowsWhole_data() {
+        var loaded = "Final position unavailable · showing last loaded position"
+        return [
+            {tag: "loaded position in three lines", text: loaded, lines: 3},
+            {tag: "loaded position in two lines", text: loaded, lines: 2},
+            {tag: "unavailable", text: "Final position unavailable", lines: 3},
+            {tag: "longest word first", text: "Unavailable for now", lines: 3},
+            {tag: "one-letter words", text: "a b c d e f g h i j k l m n o", lines: 3},
+            {tag: "a one-letter word before a long one", text: "unavailable a unavailable", lines: 2},
+            {tag: "unavailable in two lines", text: "Final position unavailable", lines: 2}
+        ]
+    }
+
+    function test_theNoticesMinimumIsTheNarrowestWidthItShowsWhole(data) {
+        var probe = Qt.createQmlObject(
+            "import QtQuick 2.5; Text { wrapMode: Text.WordWrap; textFormat: Text.PlainText }", testCase)
+        try {
+            probe.font.family = theme.fontFamily
+            probe.font.pixelSize = theme.fontSmall
+            probe.text = data.text
+            var whole = function(width) {
+                probe.width = width
+                return probe.lineCount <= data.lines && probe.contentWidth <= width + 0.5
+            }
+            var width = board.captionWidthForLines(data.text, data.lines)
+            verify(whole(width), data.text + " is not whole in " + data.lines + " lines at " + width + " px")
+            verify(!whole(width - 4), data.text + " is whole in " + data.lines + " lines at " + (width - 4) + " px")
+        } finally {
+            probe.destroy()
+        }
+    }
+
+    // The notice is laid out on a hidden copy to count its lines (round 224);
+    // only the shown notice is drawn in the status's slot.
+    function test_theUnavailableFinishNoticeIsDrawnOnce_data() {
+        return [{tag: "portrait", width: 954, height: 1696}, {tag: "landscape", width: 1696, height: 954}]
+    }
+
+    function test_theUnavailableFinishNoticeIsDrawnOnce(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        try {
+            open()
+            endpoint.reply({type: "FinalPositionUnavailable", game_id: "layout", your_color: "white",
+                            outcome: {result: "white", reason: "Resignation"}})
+            var result = findChild(board, "gameOverLoader")
+            verify(result.item !== null && waitForRendering(result.item))
+            findChild(result.item, "viewFinalBoardButton").clicked()
+            verify(waitForRendering(board))
+            var detail = findChild(board, "statusDetail")
+            verify(detail.visible)
+            var drawn = []
+            var collect = function(item) {
+                if (!item.visible) return
+                if (item.text !== undefined && String(item.text).length > 0) drawn.push(String(item.text))
+                for (var i = 0; i < item.children.length; ++i) collect(item.children[i])
+            }
+            collect(detail)
+            compare(drawn, ["Final position unavailable · showing last loaded position"])
+        } finally {
+            testCase.width = 954
+            testCase.height = 1696
+        }
+    }
+
+    // Each line of the description takes its part's width only where one
+    // was measured; the lines after those keep the description's width, and
+    // laying it out on any canvas logs no error (round 234).
+    function test_theMenuDescriptionLaysOutWithoutAnError_data() {
+        return test_theMenuDescriptionWrapsBetweenItsParts_data()
+    }
+
+    function test_theMenuDescriptionLaysOutWithoutAnError(data) {
+        failOnWarning(/Error:/)
+        test_theMenuDescriptionWrapsBetweenItsParts(data)
+    }
 }
