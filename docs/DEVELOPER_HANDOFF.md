@@ -3172,6 +3172,17 @@ The six files pass all their rows (12, 549, 243, 94, 74 and 938) on Qt
 6.4.2, 6.8.3 and 6.12.1, with no binding loop or script error. The new
 tests pass under the aggressive collector on 6.4.2 and 6.8.3.
 
+Round 263 ran the whole suite at 3953902 through `scripts/qml-tests.sh`
+on Qt 6.4.2 and 6.12.1: 4641 of 4641 passed on each, with no script
+error or binding loop. qmllint, with the settings under "Run locally",
+reports nothing in `frontend/ui`, `frontend/tests` or `frontend/stress`.
+One note on round 262: the sweep counts a mutant as passing when its
+run prints a script error but fails no test. The Actions description
+mutant that reads one width past the list logs "Cannot assign
+[undefined] to double", which `scripts/qml-tests.sh` already fails: the
+gate caught it without the new `tst_live_layout` test, which makes
+qmltestrunner fail it as well.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
