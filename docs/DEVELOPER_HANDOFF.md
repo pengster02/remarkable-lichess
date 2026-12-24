@@ -3080,6 +3080,42 @@ The three files pass all their rows (345, 229 and 73) on Qt 6.4.2, 6.8.3
 and 6.12.1, with no binding loop or script error. The new tests pass under
 the aggressive collector on 6.4.2.
 
+Round 261 swept the lines changed since round 201 in four more files: the
+chat presets (`ChatPresetGrid.qml`), the per-line widths for two-line
+titles (`ChessDisplay.partLineWidths`), Review's judged-move row and
+opening name with the hidden copies that measure them
+(`GameReviewScreen.qml`), and the invitation card's press guard and
+actions (`HomeChallengeRow.qml`). Of 87 mutants, 66 failed and 21 passed.
+Five tests were added to judge files (additive only, no line changed or
+removed):
+- `tst_chess_display`: a part wider than the line ends the list of widths
+  even where parts follow it, and a part exactly as wide fits.
+- `tst_game_review_layout`: the judged-move row and the opening name are
+  each drawn once, so their measuring copies stay hidden.
+- `tst_home_moved_cards`: a press before Home's queued look on an Accept
+  or a Withdraw moved under the finger is void, as on Decline (two tests).
+They fail 6 of the 21. The 15 left behave the same as the original:
+- Both preset grids set the dark mode, so the grid's default is unused.
+- Two give a preset button that is no longer compact one more or one less
+  line. A preset stops being compact only while the board closes.
+- Two change the presets' spacing and padding, one the card's spacing,
+  and one moves the Withdraw button down a pixel.
+- Review's judgment copy set from the second position numbers moves
+  differently, but the copy decides only where a row's last glyph
+  reaches past its advance. Rows with a suggested line end in a move,
+  which lays out at its advance; rows without one number nothing.
+- One reads the opening of a missing game; the screen always has its
+  game when it is made, and no run logs an error.
+- Two test a text's length against 1, which no text has.
+- Two set the judged row's line count, which a row that never wraps
+  ignores.
+- Withdraw's floor of two touch targets is never reached ("Withdrawing…"
+  is wider), and on a card without a board the actions' floor of 0 px
+  becomes 1 px, which the text above them always passes.
+The three files pass all their rows (63, 91 and 25) on Qt 6.4.2, 6.8.3
+and 6.12.1, with no binding loop or script error. The new tests pass
+under the aggressive collector on 6.4.2 and 6.8.3.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

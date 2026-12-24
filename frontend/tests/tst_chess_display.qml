@@ -579,4 +579,17 @@ TestCase {
             return candidate.length === 4 ? 4 : 50
         }), [20])
     }
+
+    // A part wider than the line ends the list even where parts follow it:
+    // word wrap breaks inside that part, so later widths would fall on the
+    // wrong lines. A part exactly as wide as the line fits it, and the list
+    // goes on (round 261).
+    function test_partLineWidthsEndAtAPartWiderThanTheLine() {
+        var count = function(candidate) { return candidate.length }
+        var text = "Rated Classical • From Position • 180 min + 180 sec/move • Casual"
+        compare(display.partLineWidths(text, " • ", 20, count), [(17 + 22) / 2, (15 + 19) / 2])
+        compare(display.partLineWidths("Blitz • Casual • Rated", " • ", 3, count), [])
+        // "Blitz •" (7) / "Casual •" (8 of 8) / "Rated".
+        compare(display.partLineWidths("Blitz • Casual • Rated", " • ", 8, count), [8, 8])
+    }
 }

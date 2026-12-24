@@ -516,4 +516,44 @@ TestCase {
         mouseClick(home, now.x, now.y)
         compare(opened, ["first001"])
     }
+
+    // Accept and Withdraw, like Decline, have Home look at what moved before
+    // the press is judged: a press that comes before the queued look on a
+    // card moved under the finger is void (round 261).
+    function test_aPressBeforeTheQueuedLookOnAMovedAcceptIsVoid() {
+        challenges([invitation("ann00001", "Ann"), invitation("bob00002", "Bob")])
+        settle()
+        wait(theme.liveDecisionArmDelay + 100)
+        var aimed = centre(findChild(invitationCard("ann00001"), "homeAcceptChallenge"))
+        challenges([invitation("bob00002", "Bob")])
+        laidOutNow("homeChallengesSection")
+        var bob = invitationCard("bob00002")
+        var accept = findChild(bob, "homeAcceptChallenge")
+        verify(accept.contains(accept.mapFromItem(home, aimed.x, aimed.y)), "Bob's Accept came under the finger")
+        verify(!bob.moveGuarded, "no look has run yet")
+        tapBeforeTheQueuedLook(aimed)
+        compare(responses, [], "a finger aimed at Ann's Accept accepted Bob's challenge")
+        verify(bob.moveGuarded)
+        guardEnds(bob)
+        fingerTap(aimed)
+        compare(responses, ["accept bob00002"])
+    }
+    function test_aPressBeforeTheQueuedLookOnAMovedWithdrawIsVoid() {
+        challenges([], [sent("dee00001", "Dee"), sent("eve00002", "Eve")])
+        settle()
+        wait(theme.liveDecisionArmDelay + 100)
+        var aimed = centre(findChild(card("homeSentChallengesSection", "dee00001"), "homeWithdrawChallenge"))
+        challenges([], [sent("eve00002", "Eve")])
+        laidOutNow("homeSentChallengesSection")
+        var eve = card("homeSentChallengesSection", "eve00002")
+        var withdraw = findChild(eve, "homeWithdrawChallenge")
+        verify(withdraw.contains(withdraw.mapFromItem(home, aimed.x, aimed.y)), "Eve's Withdraw came under the finger")
+        verify(!eve.moveGuarded, "no look has run yet")
+        tapBeforeTheQueuedLook(aimed)
+        compare(responses, [], "a finger aimed at Dee's Withdraw withdrew Eve's challenge")
+        verify(eve.moveGuarded)
+        guardEnds(eve)
+        fingerTap(aimed)
+        compare(responses, ["withdraw eve00002"])
+    }
 }

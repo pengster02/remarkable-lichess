@@ -1610,4 +1610,34 @@ TestCase {
                    " px past its advance")
         }
     }
+
+    // The judged-move row and the opening name are each drawn once: the
+    // copies that give the width Text lays them out in stay hidden
+    // (round 261).
+    function drawnTexts(item, text) {
+        var found = []
+        if (!item || !item.visible) return found
+        if (item.text === text && item.width > 0 && item.height > 0) found.push(item)
+        for (var i = 0; i < item.children.length; i++)
+            found = found.concat(drawnTexts(item.children[i], text))
+        return found
+    }
+
+    function test_theJudgmentAndTheOpeningAreDrawnOnce() {
+        var analysis = [{eval_cp: 20},
+                        {eval_cp: 90, judgment: "Mistake", judgment_comment: "Mistake. Nc6 was best."},
+                        {eval_cp: 300, judgment: "Blunder", judgment_comment: "Blunder. Nc6 was best."}]
+        var review = openReview({game_id: "drawn", opponent_name: "Owl", your_color: "white", result: "win",
+                                 opening_name: "King's Knight Opening", rated: true, speed: "blitz",
+                                 your_analysis: {accuracy: 90, mistakes: 1, blunders: 0}},
+                                longGame(30, {analysis: analysis}))
+        verify(waitForRendering(review))
+        verify(findChild(review, "reviewOpeningName").visible)
+        compare(drawnTexts(app, "King's Knight Opening").length, 1)
+        review.currentIndex = 3
+        verify(waitForRendering(review))
+        compare(findChild(review, "reviewMoveJudgment").text, "Blunder. Nc6 was best.")
+        compare(drawnTexts(app, "Blunder. Nc6 was best.").length, 1)
+        compare(drawnTexts(app, "King's Knight Opening").length, 0)
+    }
 }
