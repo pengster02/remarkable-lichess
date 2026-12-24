@@ -351,7 +351,8 @@ baseline above (`BASELINE=… ./scripts/ui-audit.sh`):
 
 ## 3. Screen-by-screen critique
 
-References like P3 are patterns from section 5.
+Written against the baseline above, before wave 2; section 2a says what
+wave 2 changed. References like P3 are patterns from section 5.
 
 ### Startup
 
@@ -535,6 +536,9 @@ References like P3 are patterns from section 5.
 
 ## 4. Cross-cutting recommendations
 
+Written against the baseline, before wave 2 (see section 2a), so several of
+these are done: the top bar, Inter, the icon font and the board marks.
+
 **Navigation chrome.**
 
 - The always-on 96 px "● Online" bar plus a bottom "Back to …" button take ~230
@@ -603,6 +607,7 @@ loses contrast.
 - `frontend/assets/ChessGlyphs.ttf` (a DejaVu subset with only U+2654–265F) is
   orphaned: it is no longer in `application.qrc`, and pieces are PNGs. Delete
   it, or replace it with a small icon font.
+  (Done: the font is gone, and the icons are `fonts/AppIconGlyphs.ttf`.)
 - Add an e-ink-crisp glyph set (~15 glyphs: ‹ › « » |◀ ▶|, ≡ menu, ⇅ flip, ✓,
   ✕, ↶ takeback, ½ draw, ⚑ resign, ⟳ refresh, ● status). Build it as a font
   subset from a permissive set (Lucide ISC or Material Symbols Apache-2.0),
