@@ -2845,6 +2845,49 @@ notice only covers the page's last rows, so the check there is that
 nothing moves unguarded. It fails all four gaps. The file passes 19 of 19
 on Qt 6.4.2, 6.8.3 and 6.12.1, with no binding loop or script error.
 
+Round 254 swept Home's half (`HomeScreen.qml` lines 537 to 633:
+`controlBlocks` and `noteCardMoves`, rounds 214 to 222) against
+`tst_home_moved_cards` and `tst_home_moved_controls`. Of 82 mutants, 50
+failed and 32 passed. `tst_home_screen`, `tst_home_layout` and
+`tst_home_return` failed none of the 32.
+- Four were real gaps:
+  - Places cards left were dropped when a look came before a new card was
+    placed, so the card on one went unguarded.
+  - A card seen before it was placed counted as placed at its section's
+    top, so it was guarded as having moved once placed.
+  - Either half of the height check was dropped, so a card that grew where
+    it stood went unguarded.
+  - None of this shows on Qt 6.4.2, 6.8.3 or 6.12.1 without a look made
+    before the layout. That is what newer Qt can do, and what a press
+    does.
+- The other 28 are left as they are:
+  - Eleven change how a control of Home's own counts as moved. One
+    always counts it, some compare a top with a height, and some drop the
+    height check. A control that stays put still covers its place, so no
+    new card can stand there. One that only grows or shrinks moves the
+    cards or the control below it, which are judged on their own.
+  - Ten shift a threshold or an offset by a pixel or less, or count
+    touching edges as overlapping.
+  - Four change the filter on a section's children: one starts after its
+    heading, one has an equal top count as unplaced. Every child is a
+    heading, a Repeater or a listed card, and no listed card is hidden.
+  - Two count a control of no height, or not one 1 px tall; no control
+    has such a height.
+  - One drops the early return on a discarded screen.
+`tst_home_moved_cards.qml` (a judge file) gains three tests, additive
+only:
+- `test_aReplacementLookedAtBeforeItIsPlacedTakesNoTap`: Home looks before
+  Cat's card is placed on Ann's place.
+- `test_aCardAddedBelowAndSeenBeforeItIsPlacedAnswersAtOnce`.
+- `test_anInvitationWhoseTermsGrowTakesNoTap`: a later read adds the side,
+  "Rated" and five rules. Ann's card grows where it stands, and Accept
+  moves down but is still under the finger. Accepting would agree to terms
+  the panel has yet to show.
+They fail all four gaps. The file passes 20 of 20 on Qt 6.4.2, 6.8.3 and
+6.12.1, with no binding loop or script error. The full suite at the round
+253 head passes 4558 of 4558 on Qt 6.4.2, with no binding loop or script
+error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

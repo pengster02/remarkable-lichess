@@ -374,4 +374,77 @@ TestCase {
     function cleanup() {
         home.actionError = ""
     }
+
+    // Newer Qt can report a layout before it places a card just made, and
+    // a press runs Home's look at once: a card at its section's top is not
+    // yet placed, and the places cards left wait for it (round 215). Here
+    // Home looks as Cat's invitation replaces Ann's, before Cat's card is
+    // placed: once placed on Ann's place, it takes no tap for a moment
+    // (round 254).
+    function test_aReplacementLookedAtBeforeItIsPlacedTakesNoTap() {
+        challenges([invitation("ann00001", "Ann")])
+        settle()
+        var aimed = centre(findChild(invitationCard("ann00001"), "homeAcceptChallenge"))
+        challenges([invitation("cat00003", "Cat")])
+        var cat = invitationCard("cat00003")
+        verify(cat.y < 0.5, "Cat's card is not yet placed")
+        home.noteCardMoves()
+        settle()
+        verify(cat.y >= 0.5)
+        verify(cat.moveGuarded, "Cat's card on Ann's place was not guarded")
+        fingerTap(aimed)
+        compare(responses, [], "a finger aimed at Ann's Accept accepted Cat's challenge")
+        guardEnds(cat)
+        fingerTap(aimed)
+        compare(responses, ["accept cat00003"])
+    }
+
+    // A card added below the others, seen before it is placed, did not move
+    // when it is: it answers at once (round 254).
+    function test_aCardAddedBelowAndSeenBeforeItIsPlacedAnswersAtOnce() {
+        challenges([invitation("ann00001", "Ann")])
+        settle()
+        challenges([invitation("ann00001", "Ann"), invitation("dee00004", "Dee")])
+        var dee = invitationCard("dee00004")
+        verify(dee.y < 0.5, "Dee's card is not yet placed")
+        home.noteCardMoves()
+        settle()
+        verify(dee.y >= 0.5)
+        verify(!invitationCard("ann00001").moveGuarded)
+        verify(!dee.moveGuarded, "Dee's card, added below, was guarded as it was placed")
+        fingerTap(centre(findChild(dee, "homeAcceptChallenge")))
+        compare(responses, ["accept dee00004"])
+    }
+
+    // A later read fills in an invitation's terms: its card grows where it
+    // stands, and Accept, at its foot, moves down while still under the
+    // finger. Accepting would agree to terms the panel has yet to show, so
+    // it takes no tap for a moment (round 254).
+    function test_anInvitationWhoseTermsGrowTakesNoTap() {
+        challenges([invitation("ann00001", "Ann")])
+        settle()
+        var ann = invitationCard("ann00001")
+        var top = ann.mapToItem(home, 0, 0).y
+        var height = ann.height
+        var accept = findChild(ann, "homeAcceptChallenge")
+        var aimed = centre(accept)
+        var full = invitation("ann00001", "Ann")
+        full.your_color = "white"
+        full.rated = true
+        full.variant = "standard"
+        full.rules = ["noAbort", "noRematch", "noGiveTime", "noClaimWin", "noEarlyDraw"]
+        challenges([full])
+        settle()
+        verify(invitationCard("ann00001") === ann, "the same card")
+        compare(ann.mapToItem(home, 0, 0).y, top, "the card stays where it stood")
+        verify(ann.height > height + 0.5, "its terms take another line")
+        verify(accept.mapToItem(home, 0, 0).y > aimed.y - accept.height / 2 + 0.5, "Accept moved down")
+        verify(accept.contains(accept.mapFromItem(home, aimed.x, aimed.y)), "Accept is still under the finger")
+        verify(ann.moveGuarded)
+        fingerTap(aimed)
+        compare(responses, [], "a finger accepted terms not yet shown")
+        guardEnds(ann)
+        fingerTap(centre(accept))
+        compare(responses, ["accept ann00001"])
+    }
 }
