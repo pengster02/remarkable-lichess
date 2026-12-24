@@ -182,6 +182,15 @@ TestCase {
         }
     }
 
+    // A real-time clock stands still until the account's first move, so
+    // the turn order ages only a running one.
+    function test_onlyARunningClockAgesInTheTurnOrder() {
+        var clocks = {stopped: {remainingMs: 60000, receivedAtMs: 1000, running: false, realtime: true},
+                      running: {remainingMs: 60000, receivedAtMs: 1000, running: true, realtime: true}}
+        compare(home.readState.turnTime({game_id: "stopped"}, clocks, 21000).leftMs, 60000)
+        compare(home.readState.turnTime({game_id: "running"}, clocks, 21000).leftMs, 40000)
+    }
+
     // A board's snapshot settles a listed game's turn in the list saved for
     // a wait. The row's time and whether you had moved describe the turn
     // before, so they go with it: back on your turn after moving, the game

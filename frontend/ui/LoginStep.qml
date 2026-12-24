@@ -12,8 +12,6 @@ Item {
     property int number: 1
     property string title: ""
     property string detail: ""
-    // A detail that must be typed elsewhere (a URL) reads at full contrast.
-    property bool detailIsLiteral: false
     default property alias extra: extraColumn.data
     readonly property int badgeSize: 60
 
@@ -66,15 +64,12 @@ Item {
             objectName: "loginStepDetail"
             visible: text.length > 0
             width: parent.width
-            text: step.detailIsLiteral ? step.detail : LoginText.keepHyphenated(step.detail)
-            // A literal breaks between its words where it can and inside a
-            // word only where it must (a long URL).
-            wrapMode: step.detailIsLiteral ? Text.WrapAtWordBoundaryOrAnywhere : Text.WordWrap
+            text: LoginText.keepHyphenated(step.detail)
+            wrapMode: Text.WordWrap
             textFormat: Text.PlainText
             font.family: theme.fontFamily
-            font.pixelSize: step.detailIsLiteral ? theme.fontLabel : theme.fontSmall
-            font.bold: step.detailIsLiteral
-            color: step.detailIsLiteral ? theme.text : theme.textMuted
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
         }
 
         Item {

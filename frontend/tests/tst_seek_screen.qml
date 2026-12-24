@@ -2935,6 +2935,18 @@ TestCase {
         SeekMemory.reset()
     }
 
+    // A post sent "later than now" stops holding for good, so after the
+    // clock went back only a newer post's own lifetime holds New game.
+    function test_aPostFromBeforeTheClockWentBackAddsNoHold() {
+        SeekMemory.reset()
+        SeekMemory.rememberPostingSeek(1, 3, 100000)
+        compare(SeekMemory.postingHoldRemainingMs(50000), 0)
+        SeekMemory.rememberPostingSeek(2, 3, 50000)
+        compare(SeekMemory.postingHoldRemainingMs(60000), 35000)
+        compare(SeekMemory.takePostingSeek(1), {requestId: 1, days: 3})
+        SeekMemory.reset()
+    }
+
     // A stopped real-time seek's start is taken up to the end of its window.
     function test_aClosedSeeksWindowIncludesItsLastMoment() {
         SeekMemory.reset()

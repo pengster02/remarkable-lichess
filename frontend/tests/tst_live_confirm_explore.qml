@@ -938,6 +938,37 @@ TestCase {
         compare(sent("MakeAnalysisMove").length, 1)
     }
 
+    // With more lines than the strip holds, it shows the line of the step
+    // Explore shows, numbered from where Explore began.
+    function test_recentMovesFollowTheStepExploreShows() {
+        app.setConfirmMoves("never")
+        open(correspondence({fen: afterE4, turn: "black", position_history: [start, afterE4], move_history: ["e4"],
+                             last_move: ["e2", "e4"], legal_moves: []}))
+        startExploring([{from: "e7", to: "e5", promotion: null, san: "e5"}])
+        board.onSquareTapped("e7")
+        board.onSquareTapped("e5")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterE5, "e5",
+                                    {legal_moves: [{from: "g1", to: "f3", promotion: null, san: "Nf3"}]}))
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterNf3, "Nf3",
+                                    {legal_moves: [{from: "b8", to: "c6", promotion: null, san: "Nc6"}]}))
+        board.onSquareTapped("b8")
+        board.onSquareTapped("c6")
+        endpoint.reply(analysisMove(last("MakeAnalysisMove"), afterNc6, "Nc6"))
+        compare(board.exploreIndex, 3)
+        function numbers(count) { return board.recentMoveRows(count).map(function(row) { return row.number }) }
+        compare(numbers(1), [2])
+        compare(board.recentMoveRows(1)[0].black.san, "Nc6")
+        board.showExploreStep(2)
+        compare(numbers(1), [2])
+        compare(board.recentMoveRows(1)[0].white.san, "Nf3")
+        board.showExploreStep(1)
+        compare(numbers(1), [1])
+        compare(board.recentMoveRows(1)[0].black.san, "e5")
+        compare(numbers(4), [1, 2])
+    }
+
     // Answering the game's takeback offer from Explore keeps Explore's own
     // piece choice: only the game's picker goes, as lila's takebackYes's.
     function test_answeringATakebackKeepsExploresPicker() {

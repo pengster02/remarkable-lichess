@@ -1135,6 +1135,22 @@ TestCase {
         else verify(!resultButton("rematchRefusalNotice").visible)
     }
 
+    // A wait for Lichess's maintenance says replies are unavailable, not
+    // that Lichess is limiting them.
+    function test_aMaintenanceWaitSaysResponsesAreUnavailable() {
+        openApp()
+        endpoint.reply(finished(friendTerms))
+        endpoint.reply({type: "PendingChallenges", challenges: [rematchOffer()]})
+        tryVerify(function() { return board.resultActionsArmed }, 3000)
+        var button = resultButton("rematchButton")
+        endpoint.reply({type: "ChallengeActionCooldown", retry_after_ms: 700, wait_reason: "unavailable"})
+        mouseClick(button, button.width / 2, button.height / 2)
+        compare(sentOfType("AcceptChallenge").length, 0)
+        verify(resultButton("rematchRefusalNotice").visible)
+        compare(resultButton("rematchRefusalNotice").text,
+                "Lichess challenge responses are temporarily unavailable. Try again shortly.")
+    }
+
     // A refusal that names no wait stays when a wait it did not name ends.
     function test_aRefusalOutlastsAWaitItDidNotName_data() {
         return [{tag: "on the card", menu: false}, {tag: "in the status line", menu: true}]

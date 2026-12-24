@@ -2015,6 +2015,21 @@ TestCase {
         compare(notice.text, reason)
     }
 
+    // Beside an action in the bar, the offline status takes its short form.
+    function test_theBarShortensTheOfflineStatusBesideAnAction() {
+        app.navigateTo("HomeScreen.qml")
+        var bar = findChild(app, "connectivityBar")
+        endpoint.reply({type: "HomeLoadFailed", request_id: latestHomeRequest(), wifi_connected: false,
+                        message: "Wi-Fi is disconnected"})
+        compare(bar.connectivityText, "Offline — Wi-Fi disconnected")
+        app.reviewVariationDrafts = {"a:1": {gameId: "a", revision: 1, requestId: null, error: "",
+            variations: {positions: [{fen: startFen, nodes: []}]}, game: null}}
+        verify(findChild(app, "variationRecoveryButton").visible)
+        compare(bar.connectivityText, "Wi-Fi disconnected")
+        app.reviewVariationDrafts = {}
+        compare(bar.connectivityText, "Offline — Wi-Fi disconnected")
+    }
+
     function test_freshSelectedBoardFrameRecoversTheConnectionBadge() {
         app.navigateTo("HomeScreen.qml")
         var home = screen.item
@@ -5641,6 +5656,24 @@ TestCase {
         compare(review.currentFen(), d4)
     }
 
+    // Saved lines Review cannot read leave new lines in the app's drafts,
+    // and the note says how long they are kept.
+    function test_unreadableSavedLinesSayNewLinesAreKeptUntilSignOut() {
+        var reviewId = choose("kept-drafts")
+        endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen],
+                        variation_storage: true})
+        var review = screen.item
+        verify(typeof review.rememberVariationDraft === "function")
+        endpoint.reply({type: "ReviewVariationsLoadFailed", review_id: reviewId,
+                        message: "Could not load saved variations."})
+        compare(review.variationStorageError,
+                "Could not load saved variations. New lines are kept until you close the app or sign out.")
+        review.beginExploration()
+        var status = findChild(review, "reviewVariationStorageStatus")
+        verify(status.visible)
+        compare(status.text, review.variationStorageError)
+    }
+
     function test_exploreRecoversSavedLinesWithoutLosingLocalMoves() {
         var reviewId = choose("recover-branches")
         endpoint.reply({type: "GameMoves", request_id: reviewId, moves: [], fens: [startFen],
@@ -8265,6 +8298,30 @@ TestCase {
         verify(board.moveHistoryIncomplete)
         compare(board.positionHistory, [data.fen])
         compare(board.initialInCheck, data.inCheck)
+    }
+
+    // After a gap, Moves says the earlier moves are missing rather than
+    // that there are none.
+    function test_movesSaysEarlierMovesAreUnavailableAfterAGap() {
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        app.openGame("gapped02")
+        var snapshot = Object.assign(boardState("gapped02"), {
+            position_id: 10, fen: afterE4, turn: "black", position_history: [startFen, afterE4],
+            move_history: ["e4"], capture_history: []
+        })
+        endpoint.reply(snapshot)
+        var board = screen.item
+        board.showMoves = true
+        var empty = findChild(findChild(board, "moveHistoryLoader").item, "boardMoveHistoryEmpty")
+        verify(!empty.visible)
+        endpoint.reply(Object.assign({}, snapshot, {
+            position_id: 12, previous_position_id: 11, fen: afterE5, turn: "white",
+            position_history: null, move_history: null, capture_history: null
+        }))
+        verify(board.moveHistoryIncomplete)
+        verify(empty.visible)
+        compare(empty.text, "Earlier moves unavailable")
     }
 
     // A live board dates each capture by its ply for Review, from the

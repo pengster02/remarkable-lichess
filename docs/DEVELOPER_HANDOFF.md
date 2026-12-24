@@ -3348,6 +3348,38 @@ reached all but nine; the coverage script itself is still unchanged.
   4,679 tests each, no failure, binding loop or script error. qmllint,
   with the settings under "Run locally", reports nothing.
 
+Round 270 marked both arms of every `?:` in `frontend/ui`: 1,443
+ternaries, 2,886 arms. The suite took all but 110 of them.
+- Most of the 110 are defensive and stay: a missing parent, item or game;
+  bindings a screen sets over wherever it uses the component; titles of
+  loaders that load only while their dialog is pending; reasons the
+  backend always sends; and `ReviewNavIcon`'s bar and right-pointing
+  kinds, which its one user, the top bar's back button, never asks for
+  (its header says `Icon.qml` supersedes it).
+- One was dead code: `LoginStep`'s `detailIsLiteral` option lost its last
+  user in e89f5c2 and is removed. Every step's detail stays plain text.
+- Seven new tests reach the real ones, and each fails when its arm is
+  broken (8 of 8 mutants caught):
+  - after a gap in the history, Moves says "Earlier moves unavailable",
+    not "No moves yet" (`tst_app_message_routing`);
+  - beside the unsaved-variations chip, the top bar's offline status takes
+    its short form, and the long one again once the chip goes
+    (`tst_app_message_routing`);
+  - saved lines Review cannot read say new lines are kept until the app
+    closes or the account signs out (`tst_app_message_routing`);
+  - Home's turn order ages only a running real-time clock
+    (`tst_home_screen`);
+  - a maintenance wait on rematch replies says they are unavailable, not
+    limited (`tst_rematch`);
+  - with more lines than it holds, the board's move strip in Explore shows
+    the line of the step shown, numbered from where Explore began
+    (`tst_live_confirm_explore`);
+  - after the clock went back, a post that stopped holding New game adds
+    nothing to a newer post's hold (`tst_seek_screen`).
+- The suite passed with these changes on Qt 6.4.2, 6.12.1 and 6.8.3:
+  4,686 tests each, no failure, binding loop or script error. qmllint,
+  with the settings under "Run locally", reports nothing.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
