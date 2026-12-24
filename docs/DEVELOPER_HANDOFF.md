@@ -2615,6 +2615,20 @@ its last merge:
 - Docs: `docs/ui-audit.md`'s critique and backlog now say they were written
   before wave 2. The orphaned `ChessGlyphs.ttf` it says to delete is gone.
 
+Round 246 ran the randomized backtests with seeds no round had used.
+- Backend at 697701f: protocol fuzz seeds 201 and 202 (20,000 messages
+  each) were answered with no failure; Lichess was asked about 3,000 times
+  at 32–34 routes. The scenario backtest played 50,000 random games from
+  game 200,001 in 276 s with the session and client in step throughout.
+- Touch monkey (round 220's scratch copy, round 235's harvest) at
+  5588329: seeds 24501–24502 on Qt 6.12.1 and 24503–24504 on 6.4.2 all
+  passed, 4,261–4,371 steps each. It is the first touch run since rounds
+  237 and 238 changed the chooser's cache and the chat presets.
+- The guard swallowed every quick re-tap it had to (108 of 108 on
+  6.12.1, 120 of 120 on 6.4.2) and none of the 221 slow ones.
+- The only warnings were the app's logs of the backend errors the
+  monkey injects. No binding loop, no script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
