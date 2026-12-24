@@ -2556,6 +2556,23 @@ script error or a crash, and nothing in the app changed.
   With rounds 238 and 239, the same suite now passes at the current app
   on 6.4.2, 6.5.3, 6.7.3, 6.8.3, 6.9.3 and 6.12.1.
 
+Round 241 had the two app changes since round 234b's review reviewed
+afresh: 732dcde (the start form 3 takes) and b273583 (the chooser's fit
+cache and the two copies in `main.qml`). The review found nothing wrong.
+- A brute-force search over every start agreed with form 2's search in
+  all of 242,014 calls on random trees with shared tails, with widths
+  both fixed and proportional.
+- 12,000 fits across the cache's replacement matched fresh measurements,
+  and the cache never held more than 4,000 entries. Its key holds every
+  input of the measure: weight, width, font and text.
+- The copies in `main.qml` keep the old results. The routes object now
+  signals a change on each write, which nothing listens to. Every other
+  `delete` in the app also works on a copy.
+- The double-tap guard pushes and shifts its carried answers in place.
+  That is an array, not an object losing keys, and the guard's file ran
+  under the collector in round 239 with no crash. A small probe of both
+  shapes crashed neither, so it settles nothing either way.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
