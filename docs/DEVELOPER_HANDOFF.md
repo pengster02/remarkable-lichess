@@ -2573,6 +2573,12 @@ cache and the two copies in `main.qml`). The review found nothing wrong.
   under the collector in round 239 with no crash. A small probe of both
   shapes crashed neither, so it settles nothing either way.
 
+Round 242 ran the UI audit again, its first run since round 199, with
+rounds 200 to 238 changed since. At d55631a (`scripts/ui-audit.sh`, Qt
+6.4.2) it visits 51 states with 0 findings, and its self-test sees all
+13 checks fire on planted defects. All 69 files in `frontend/ui` pass
+qmllint with the suite's settings.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
