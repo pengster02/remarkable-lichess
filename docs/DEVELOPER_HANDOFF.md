@@ -3040,6 +3040,46 @@ The file passes 23 of 23 on Qt 6.4.2, 6.8.3 and 6.12.1, with no binding
 loop or script error, and the new tests pass under the aggressive
 collector on 6.4.2 and 6.8.3.
 
+Round 260 ran the whole suite at a2fc244 on Qt 6.4.2: 4578 of 4578 passed
+in 1156 s, with no binding loop or script error. It then swept the lines
+changed since round 201 in three files: the explorer's move column and
+results caption (`OpeningExplorerDialog.qml`), the time-control tiles'
+outline and caption (`TimeControlGrid.qml`), and the slot where the status
+yields room to a detail (`PlayerBar.qml`, round 224). Of 70 mutants, 24
+failed and 46 passed, one of them with a script error. Four tests were
+added to judge files (additive only, no line changed or removed):
+- `tst_seek_screen`: the Custom tile set to UltraBullet is bold where the
+  caption fits bold (four columns in portrait, landscape) and regular in
+  portrait's five columns, inside the selected outline. Every clock is
+  bold, the chosen tile alone has the thick outline, and the others keep
+  a thinner one and a regular caption.
+- `tst_live_layout`: on the six canvases, after each of five endings, the
+  final-position notice gets its room and shows whole. A status too long
+  to leave that room on one line wraps to two.
+- `tst_live_layout`: a detail keeps its width while it fits after the
+  status, shrinks with the room down to two touch targets, then steps
+  aside. This holds on one line and in the two-line band, and the status
+  shows once all the way down.
+- `tst_opening_explorer`: the column header draws each caption once.
+They fail 19 of the 46: eight in the tiles (the rest outline, the
+clock's weight, the caption's width, its bold rule and the bold copy it
+measures with), ten in the slot (the minimum, the room beside it, the
+yield rule's conditions, the shrunk width, two touch targets, the hidden
+measuring text) and the explorer's hidden caption copy shown. The 27
+left behave the same as the original or differ by a few pixels at most:
+- Two show measuring texts held as properties, which have no parent and
+  are never drawn.
+- Two pick a preset for the Custom and day tiles, which don't use one.
+- Eleven change a gap or margin by a few pixels; no test measures those.
+- Ten move an edge by 1 px or less (`>` for `>=`, a 0.5 px allowance, a
+  1 px floor), which no width in the suite lands on.
+- One draws the rest outline 2 px wide, the open design question: tiles
+  rest at 1 px, buttons at 2.
+- One sizes the slot while the decision buttons hide it.
+The three files pass all their rows (345, 229 and 73) on Qt 6.4.2, 6.8.3
+and 6.12.1, with no binding loop or script error. The new tests pass under
+the aggressive collector on 6.4.2.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

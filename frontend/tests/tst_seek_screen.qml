@@ -3938,4 +3938,62 @@ TestCase {
         compare(findChild(seek, "daysField").parent.parent.width, half)
         compare(findChild(seek, "seekColorNote").width, colorWidth)
     }
+
+    // A tile shows its selection by border and weight alone: the selected
+    // tile's border is thick, and its caption bold where the bold caption
+    // fits inside that border, regular otherwise; every other tile keeps a
+    // thin outline, a bold clock and a regular caption. On the Paper Pro
+    // Move a challenge's five tiles leave "UltraBullet" 154 px inside the
+    // border, where bold needs 154.3: it shows regular there, and bold where
+    // four tiles leave more room (round 260).
+    function test_aTileShowsItsSelectionByBorderAndWeightAlone_data() {
+        return [
+            {tag: "954x1696 challenge", w: 954, h: 1696, mode: "challenge", bold: false},
+            {tag: "954x1696 seek", w: 954, h: 1696, mode: "seek", bold: true},
+            {tag: "1696x954 challenge", w: 1696, h: 954, mode: "challenge", bold: true}
+        ]
+    }
+
+    function test_aTileShowsItsSelectionByBorderAndWeightAlone(data) {
+        try {
+            screenArea.width = data.w
+            screenArea.height = data.h
+            var screen = openAgain()
+            screen.mode = data.mode
+            findChild(screen, "timeControlCustom").clicked()
+            findChild(screen, "minutesField").text = "0.25"
+            findChild(screen, "incrementField").text = "0"
+            var custom = findChild(screen, "timeControlCustom")
+            verify(custom.selected)
+            var caption = custom.contentItem.children[0].children[1]
+            compare(caption.text, "UltraBullet")
+            compare(caption.font.bold, data.bold)
+            compare(caption.font.pixelSize, theme.fontSmall)
+            verify(caption.contentWidth <= caption.width + 0.5, caption.contentWidth + " > " + caption.width)
+            var left = caption.mapToItem(custom, 0, 0).x + (caption.width - caption.contentWidth) / 2
+            verify(left >= custom.selectedBorder + 0.5, "the caption reaches the border at " + left)
+            verify(left + caption.contentWidth <= custom.width - custom.selectedBorder - 0.5,
+                   "the caption reaches the border at " + (left + caption.contentWidth))
+            var tiles = 0
+            var flow = custom.parent
+            for (var i = 0; i < flow.children.length; ++i) {
+                var tile = flow.children[i]
+                if (tile.selected === undefined || !tile.visible) continue
+                tiles++
+                var column = tile.contentItem.children[0]
+                verify(column.children[0].font.bold, tile.objectName + " clock is bold")
+                if (tile.selected) {
+                    compare(tile.background.border.width, tile.selectedBorder)
+                } else {
+                    verify(tile.background.border.width >= 1, tile.objectName + " keeps its outline")
+                    verify(tile.background.border.width < tile.selectedBorder, tile.objectName)
+                    verify(!column.children[1].font.bold, tile.objectName + " caption is regular")
+                }
+            }
+            verify(tiles >= 5, tiles + " tiles")
+        } finally {
+            screenArea.width = 960
+            screenArea.height = 1600
+        }
+    }
 }

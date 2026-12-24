@@ -315,4 +315,21 @@ TestCase {
         compare(caption.text, "Results")
         verify(!caption.truncated)
     }
+
+    // The column header draws its three captions once each: the copy that
+    // measures the results caption stays hidden (round 260).
+    function test_theColumnHeaderDrawsEachCaptionOnce() {
+        var dialog = openDialog()
+        dialog.lookup = ready([move("e2e4", "e4", 52000, 31000, 40000)])
+        verify(waitForRendering(dialog))
+        var header = findChild(dialog, "openingMovesHeader")
+        verify(header && header.visible)
+        var shown = []
+        for (var i = 0; i < header.children.length; i++) {
+            var caption = header.children[i]
+            if (caption.visible && caption.text !== undefined && caption.text.length > 0)
+                shown.push(caption.text)
+        }
+        compare(shown.join(" | "), "Move | Games | White · Draw · Black")
+    }
 }

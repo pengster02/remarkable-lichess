@@ -2305,4 +2305,87 @@ TestCase {
             testCase.height = 1696
         }
     }
+
+    // On the six canvases the notice always has its room: beside every
+    // ending's status it shows whole, and where the status is too long to
+    // leave its three-line room on one line ("You won · Opponent left the
+    // game" in portrait, three endings in landscape) the status wraps to two
+    // lines and leaves it (round 260).
+    function test_theUnavailableFinishNoticeAlwaysHasItsRoom_data() {
+        return test_theUnavailableFinishNoticeIsNeverCut_data()
+    }
+
+    function test_theUnavailableFinishNoticeAlwaysHasItsRoom(data) {
+        testCase.width = data.width
+        testCase.height = data.height
+        try {
+            open()
+            endpoint.reply({type: "FinalPositionUnavailable", game_id: "layout", your_color: "white",
+                            outcome: data.outcome})
+            var result = findChild(board, "gameOverLoader")
+            verify(result.item !== null && waitForRendering(result.item))
+            findChild(result.item, "viewFinalBoardButton").clicked()
+            verify(waitForRendering(board))
+            var notice = findChild(board, "finalPositionNoticeText")
+            var detail = findChild(board, "statusDetail")
+            verify(detail.visible)
+            verify(detail.width >= theme.touchTarget * 2, "the notice has " + detail.width + " px")
+            compare(notice.text, "Final position unavailable · showing last loaded position")
+            verify(!notice.truncated, notice.text + " is cut short in " + notice.width + " px")
+            verify(notice.lineCount <= 3, notice.text)
+            var status = findChild(board, "playerStatusText")
+            verify(!status.truncated, status.text + " is cut beside the notice")
+            verify(status.lineCount <= 2, status.text)
+            verify(status.contentHeight <= status.height + 0.5, status.text)
+            verify(status.mapToItem(board, status.width, 0).x <= detail.mapToItem(board, 0, 0).x + 0.5)
+        } finally {
+            testCase.width = 954
+            testCase.height = 1696
+        }
+    }
+
+    // A detail keeps its whole width where it fits after the whole status,
+    // shrinks with the room down to two touch targets, and below that steps
+    // aside rather than show a stub, on one line and in the two-line band
+    // alike: the status wraps to make room only for a minimum the bar was
+    // given. The status shows once all the way down (round 260).
+    function test_aDetailShrinksToTwoTouchTargetsThenStepsAside_data() {
+        return [
+            {tag: "one line", height: theme.liveStatusLineHeight},
+            {tag: "two-line band", height: theme.liveStatusBandHeight}
+        ]
+    }
+
+    function test_aDetailShrinksToTwoTouchTargetsThenStepsAside(data) {
+        var bar = createTemporaryObject(playerBarComponent, testCase, {
+            width: 862, showStatusLine: true, statusLineHeight: data.height,
+            statusText: "Your move"
+        })
+        var detail = createTemporaryObject(textComponent, testCase)
+        bar.statusAccessory = detail
+        detail.text = "Rated Classical 30+20"
+        var status = findChild(bar, "playerStatusText")
+        tryVerify(function() { return status.width > 0 })
+        var slot = detail.parent
+        var wanted = Math.ceil(detail.implicitWidth)
+        verify(wanted > theme.touchTarget * 2, wanted)
+        var seen = {whole: 0, shrunk: 0, aside: 0}
+        for (var w = 862; w >= 300; w -= 3) {
+            bar.width = w
+            var room = slot.room
+            var at = w + " px wide, room " + room
+            if (room >= wanted) {
+                compare(detail.width, wanted, at)
+                seen.whole++
+            } else if (room >= theme.touchTarget * 2) {
+                compare(detail.width, room, at)
+                seen.shrunk++
+            } else {
+                compare(detail.width, 0, at)
+                if (room >= theme.touchTarget) seen.aside++
+            }
+            compare(visibleTexts(bar, "Your move").length, 1, at)
+        }
+        verify(seen.whole > 0 && seen.shrunk > 0 && seen.aside > 0, JSON.stringify(seen))
+    }
 }
