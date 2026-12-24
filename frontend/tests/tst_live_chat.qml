@@ -899,6 +899,18 @@ TestCase {
         verify(!findChild(board, "resultChatPresets").visible)
     }
 
+    // An abort told only by the final-position notice, the board's own
+    // snapshot never coming, is still an abort: no end presets.
+    function test_anAbortToldByTheFinalPositionNoticeOffersNoEndPresets() {
+        open({fen: start, turn: "white", position_history: [start], move_history: [], last_move: null})
+        endpoint.reply({type: "FinalPositionUnavailable", game_id: "chat", your_color: "white",
+                        outcome: {result: "aborted", reason: "Aborted"}})
+        verify(board.gameOver)
+        compare(board.abortedGameId, "chat")
+        compare(board.chatPresetGroup, "")
+        verify(!findChild(board, "resultChatPresets").visible)
+    }
+
     // The final-position notice outranks chat in the shared slot.
     function test_finalPositionNoticeOutranksTheLine() {
         open()

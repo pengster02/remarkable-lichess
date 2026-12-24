@@ -109,6 +109,26 @@ TestCase {
         compare(review.pendingAnalysisRequestId, 0)
     }
 
+    // While a tried move waits for its answer, Explore takes no other tap
+    // or drag: what is chosen stays chosen and nothing more is sent.
+    function test_exploreTakesNoMoveWhileOneIsAnswered() {
+        openReview("in-flight", ["e4"], [startFen, e4])
+        review.beginExploration()
+        position(startFen, [{from: "e2", to: "e4"}, {from: "d2", to: "d4"}, {from: "g1", to: "f3"}])
+        review.onExplorationGesture("e2", "e2")
+        review.onExplorationGesture("e4", "e4")
+        var pending = review.pendingAnalysisRequestId
+        verify(pending !== 0)
+        compare(sentOfType("MakeAnalysisMove").length, 1)
+        var chosen = review.selectedSquare
+        review.onExplorationGesture("d2", "d2")
+        compare(review.selectedSquare, chosen)
+        review.onExplorationGesture("g1", "f3")
+        compare(review.selectedSquare, chosen)
+        compare(review.pendingAnalysisRequestId, pending)
+        compare(sentOfType("MakeAnalysisMove").length, 1)
+    }
+
     // The promotion choices are every piece Lichess allows, whatever order
     // its legal moves list them in.
     function test_thePromotionChoiceOffersEveryAllowedPiece() {

@@ -1037,6 +1037,15 @@ TestCase {
         verify(seek.formError.length > 0)
     }
 
+    function test_anInvalidIncrementNeverLeavesTheDevice() {
+        findChild(seek, "minutesField").text = "10"
+        findChild(seek, "incrementField").text = "five"
+        seek.submitSeek()
+        compare(sentMessages.length, 0)
+        compare(seek.pendingAction, "")
+        compare(seek.formError, "Increment must be a whole number.")
+    }
+
     // Lichess's seek, challenge and computer forms all take increments up
     // to 180 s (lila SetupForm.api.clockMapping), so a rematch of a 10+120
     // game, say, is not turned down here.

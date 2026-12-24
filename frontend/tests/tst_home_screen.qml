@@ -472,6 +472,44 @@ TestCase {
         home.readState.gamesWait = null
     }
 
+    // A reply to a read that a newer read replaced is dropped: an older
+    // list, ratings or failure does not stand in for the newer read's.
+    function test_aReplyToAReplacedReadIsDropped() {
+        home.refresh()
+        var older = home.homeRequestId
+        var olderRatings = home.ratingsRequestId
+        verify(older > 0 && olderRatings > 0)
+        home.ratingsLoadPending = false
+        home.refresh()
+        verify(home.homeRequestId > older)
+        verify(home.ratingsRequestId > olderRatings)
+        home.handleMessage({type: "HomeState", request_id: older, ongoing_games: [
+            {game_id: "stale001", is_my_turn: true, speed: "blitz"}
+        ]})
+        compare(home.ongoingGames.length, 0)
+        verify(home.gamesLoadPending)
+        home.handleMessage({type: "HomeRatings", request_id: olderRatings,
+                            ratings: [{perf: "blitz", rating: 1500}]})
+        compare(home.ratings.length, 0)
+        home.handleMessage({type: "HomeLoadFailed", request_id: older, message: "Couldn't load."})
+        compare(home.loadError, "")
+        verify(home.gamesLoadPending)
+        home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: [
+            {game_id: "fresh001", is_my_turn: true, speed: "blitz"}
+        ]})
+        compare(home.ongoingGames.length, 1)
+        compare(home.ongoingGames[0].game_id, "fresh001")
+    }
+
+    // A seek told twice as posted is named once.
+    function test_aSeekToldTwiceIsNamedOnce() {
+        SeekMemory.forgetPostedSeeks()
+        SeekMemory.rememberPostedSeek({id: "twice001", days: 3})
+        SeekMemory.rememberPostedSeek({id: "twice001", days: 3})
+        compare(SeekMemory.postedSeeks(), [{id: "twice001", days: 3}])
+        SeekMemory.forgetPostedSeeks()
+    }
+
     // Asked for while a read runs, a games read waits for that one's answer
     // rather than starting another over it.
     function test_aReadQueuedDuringAReadWaitsForItsAnswer() {

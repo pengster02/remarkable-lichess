@@ -18,6 +18,45 @@ TestCase {
         compare(display.terminationLabel("insufficientMaterialClaim"), "Draw claimed: insufficient material")
     }
 
+    // Every status in lila's GameStatus, worded as the backend's
+    // termination_label (backend/src/game/outcome.rs) words it, for a
+    // summary that carries the raw status.
+    function test_everyLichessStatusReadsAsTheBackendWordsIt_data() {
+        return [
+            {tag: "created", status: "created", label: "Game created"},
+            {tag: "started", status: "started", label: "In progress"},
+            {tag: "aborted", status: "aborted", label: "Aborted"},
+            {tag: "mate", status: "mate", label: "Checkmate"},
+            {tag: "resign", status: "resign", label: "Resignation"},
+            {tag: "stalemate", status: "stalemate", label: "Stalemate"},
+            {tag: "timeout", status: "timeout", label: "Disconnection"},
+            {tag: "draw", status: "draw", label: "Draw"},
+            {tag: "outoftime", status: "outoftime", label: "Time forfeit"},
+            {tag: "cheat", status: "cheat", label: "Cheat detected"},
+            {tag: "noStart", status: "noStart", label: "First move deadline missed"},
+            {tag: "unknownFinish", status: "unknownFinish", label: "Finished"},
+            {tag: "insufficientMaterialClaim", status: "insufficientMaterialClaim",
+             label: "Draw claimed: insufficient material"},
+            {tag: "variantEnd", status: "variantEnd", label: "Variant ending"}
+        ]
+    }
+
+    function test_everyLichessStatusReadsAsTheBackendWordsIt(data) {
+        compare(display.terminationLabel(data.status), data.label)
+    }
+
+    // Variants as Lichess names them; standard chess needs no name.
+    function test_variantsReadAsLichessNamesThem() {
+        compare(display.variantLabel("standard"), "")
+        compare(display.variantLabel("chess960"), "Chess960")
+        compare(display.variantLabel("kingOfTheHill"), "King of the Hill")
+        compare(display.variantLabel("racingKings"), "Racing Kings")
+        compare(display.variantLabel("threeCheck"), "Three-check")
+        compare(display.variantLabel("fromPosition"), "From Position")
+        compare(display.variantLabel("antichess"), "Antichess")
+        compare(display.variantLabel("crazyhouse"), "Crazyhouse")
+    }
+
     function test_mateJudgmentCommentsAreShortenedAndOthersKept() {
         compare(display.judgmentComment("Checkmate is now unavoidable. Nf6 was best."), "Allows mate. Nf6 was best.")
         compare(display.judgmentComment("Lost forced checkmate sequence. Qxf7+ was best."), "Misses mate. Qxf7+ was best.")

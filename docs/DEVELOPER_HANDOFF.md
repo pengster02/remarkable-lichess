@@ -3266,6 +3266,58 @@ never ran.
   with the settings under "Run locally", reports nothing in `frontend/ui`,
   `frontend/tests` or `frontend/stress`.
 
+Round 268 took the Round 267 coverage further with a scratch copy of
+`scripts/qml-block-coverage.py`; the script itself is unchanged.
+- The nine `.js` modules in `frontend/ui` hold 233 code regions. One never
+  ran: `EinkFlash.js`'s warning when `EinkRefreshArea.qml` fails to load,
+  which only a broken install reaches.
+- Block marks skip the body of a one-line `if (test) statement`. The copy
+  marked 1,048 of the 1,157 such bodies in `frontend/ui`; 101 never ran.
+- Ten new tests (23 runs) reach 19 of them. Each fails when its line is
+  broken; 18 of 20 mutants were caught, and the other two change nothing
+  (`variantLabel`'s Racing Kings line gives what its fallback gives, and
+  sign-in's manual entry is never in the "starting" phase):
+  - every status in lila's `GameStatus` reads as the backend's
+    `termination_label` words it, and variants read as Lichess names them
+    (`tst_chess_display`);
+  - an abort told only by the final-position notice offers no end presets
+    (`tst_live_chat`);
+  - a move parked for Confirm takes no other tap on the board, and Explore
+    takes no tap while a tried move waits for its answer
+    (`tst_live_confirm_explore`), nor does Review's Explore
+    (`tst_review_explore`);
+  - Home drops a games list, ratings or failure answering a read that a
+    newer read replaced, and names a seek told twice only once
+    (`tst_home_screen`);
+  - New game refuses an increment that is not a number
+    (`tst_seek_screen`);
+  - sign-in steps only go forward: a notice that the code was scanned
+    before any code shows, an approval before that notice, a code sent
+    again once scanned and a code for a typed token's sign-in change
+    nothing (`tst_login_screen`).
+- The other 82 cannot be reached or seen:
+  - empty or missing values (no game, an empty list, an absent field) in
+    `AppDialog`, `BoardArrows`, `BoardScreen`, `GameChat`,
+    `GameReviewScreen`, `HistoryFormat` and `main.qml`;
+  - checks a caller makes first: the board's `PlayerStatuses` and
+    final-position notices for another game (`main.qml` passes on only the
+    shown game's), `SwipeGesture.js`'s blocked swipe (its one caller checks
+    `blocksSwipes`), `ClockStepper`'s step past a limit (its buttons are
+    disabled there), a board tap while history shows, and three in
+    `PlayerBar`;
+  - `LoginScreen.statusText()`'s "Preparing a sign-in code…": the code's
+    slot calls it only while Lichess asks to wait or after a failure. Like
+    `HomeScreen.connectivityLabel()`, which the top bar does not use, it is
+    kept because tests call it;
+  - the tablet-only branches of `EinkFlash`, `EinkPagedFlickable` and
+    `EinkRefreshArea`, `DoubleTapGuard`'s and `RequestCooldown`'s defensive
+    returns, and the Swiss first-move timer's restart.
+- The suite passed with these changes on Qt 6.4.2, 6.12.1 and 6.8.3:
+  4,675 tests each, no failure, binding loop or script error;
+  `tst_login_screen` also passed on 6.9.3. qmllint, with the settings
+  under "Run locally", reports nothing in `frontend/ui`, `frontend/tests`
+  or `frontend/stress`.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

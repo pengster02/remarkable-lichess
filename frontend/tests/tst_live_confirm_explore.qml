@@ -162,6 +162,26 @@ TestCase {
         compare(gate().pending, null)
     }
 
+    // While a move waits for Confirm, a tap on the board chooses nothing:
+    // Confirm or Cancel is the only way on.
+    function test_aParkedMoveTakesNoOtherTap() {
+        app.setConfirmMoves("always")
+        open(realtime())
+        board.onSquareTapped("e1")
+        board.onSquareTapped("e4")
+        var request = last("MakeAnalysisMove")
+        endpoint.reply(analysisMove(request, rookTook, "Rxe4", {captured_piece: "bN"}))
+        var parked = board.pendingMoveConfirmation
+        verify(parked !== null)
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "")
+        board.onSquareTapped("h1")
+        compare(board.selectedSquare, "")
+        compare(board.pendingMoveConfirmation, parked)
+        compare(sent("MakeAnalysisMove").length, 1)
+        compare(sent("MakeMove").length, 0)
+    }
+
     function test_confirmSendsTheMoveWithoutRepaintingIt() {
         app.setConfirmMoves("always")
         open(realtime())
@@ -769,6 +789,30 @@ TestCase {
         endpoint.reply(analysisMove(request, afterNf3, "Nf3"))
         compare(board.fen, afterNf3)
         compare(board.topStatusText(), "Exploring · moves are not sent")
+    }
+
+    // While an explored move waits for its answer, a tap chooses nothing
+    // and sends nothing: the move tried stays chosen until it is answered.
+    function test_exploreTakesNoTapWhileAMoveIsAnswered() {
+        var afterNc3 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR b KQkq - 1 2"
+        open(correspondence())
+        startExploring([{from: "g1", to: "f3", promotion: null, san: "Nf3"},
+                        {from: "b1", to: "c3", promotion: null, san: "Nc3"}])
+        board.onSquareTapped("b1")
+        board.onSquareTapped("c3")
+        var request = last("MakeAnalysisMove")
+        compare(board.selectedSquare, "b1")
+        board.onSquareTapped("b1")
+        compare(board.selectedSquare, "b1")
+        board.onSquareTapped("g1")
+        compare(board.selectedSquare, "b1")
+        board.onSquareTapped("f3")
+        board.onBoardGesture("g1", "g1")
+        compare(board.selectedSquare, "b1")
+        compare(sent("MakeAnalysisMove").length, 1)
+        endpoint.reply(analysisMove(request, afterNc3, "Nc3"))
+        compare(board.fen, afterNc3)
+        compare(board.selectedSquare, "")
     }
 
     // Only Explore's own failure gives way to its next answer: a notice

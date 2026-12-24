@@ -434,6 +434,35 @@ TestCase {
         verify(!login.showingRetry)
     }
 
+    // Sign-in steps only go forward, in the order the backend sends them:
+    // a notice that the code was scanned before any code shows, or
+    // Lichess's approval before that notice, starts nothing; a code sent
+    // again once scanned does not put the code back up; and a code for a
+    // typed token's sign-in is no code to show.
+    function test_signInStepsOnlyGoForward() {
+        login.handleMessage({type: "LoginVerifying", request_id: login.signInRequestId})
+        compare(login.phase, "starting")
+        login.handleMessage(challenge(21))
+        var request = login.signInRequestId
+        login.handleMessage({type: "SignInReady", request_id: request})
+        compare(login.phase, "ready")
+        compare(sent.filter(function(message) { return message.type === "CompleteSignIn" }).length, 0)
+        login.handleMessage({type: "LoginVerifying", request_id: request})
+        compare(login.phase, "verifying")
+        login.handleMessage(challenge(25))
+        compare(login.phase, "verifying")
+        compare(login.qrModules, 21)
+
+        login.showManualEntry()
+        findChild(login, "tokenField").text = "fixture"
+        login.saveToken()
+        compare(login.phase, "verifying")
+        login.handleMessage(challenge(25))
+        compare(login.phase, "verifying")
+        verify(!login.showingQr)
+        compare(login.qrModules, 21)
+    }
+
     // A new code asked for while Lichess asks to wait leaves a shown code up;
     // one still being prepared turns into the wait.
     function test_aNewCodeDuringAWaitKeepsWhatIsShown() {
