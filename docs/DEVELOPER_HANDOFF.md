@@ -2629,6 +2629,17 @@ Round 246 ran the randomized backtests with seeds no round had used.
 - The only warnings were the app's logs of the backend errors the
   monkey injects. No binding loop, no script error.
 
+Round 247 ran the UI audit on the five other canvases, in scratch copies of
+`tst_audit.qml` with only its size changed, at a4a4d1e. Every canvas had 0
+findings, and each self-test saw all 13 checks fire:
+- Portrait: 1404×1872 (48 states) and 1620×2160 (44).
+- Landscape: 1696×954 (64), 1872×1404 (43) and 2160×1620 (47).
+- The counts differ only in pages: paged content splits differently on each
+  canvas.
+- No state was skipped. There was no warning, binding loop or script error.
+- A look at the landscape captures (game over, Home, Review, New game) found
+  nothing the checks miss.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
