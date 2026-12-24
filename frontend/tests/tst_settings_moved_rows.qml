@@ -348,4 +348,94 @@ TestCase {
         fingerTap(centre(premoves))
         compare(saves().length, sent + 1, "once shown, Premoves answers a finger")
     }
+
+    // Every control a refusal or Dismiss moves on the shown page, or brings
+    // onto it, is held back from a finger for the moment, whichever row it
+    // is: a card's first row, the page's top row, the first that moved
+    // (round 253). Switches save, Auto-queen and Confirm moves open their
+    // choices, the tiles pick a board or a piece set. On each canvas, each of the first three pages has its
+    // lowest switch refused, then the notice dismissed.
+    readonly property var switchKeys: ({
+        darkModeSetting: "dark_mode", minimalHighlightsSetting: "minimal_highlights",
+        coordinatesSetting: "show_coordinates", capturedPiecesSetting: "show_captured_pieces",
+        lastMoveSetting: "highlight_last_move", premovesSetting: "premoves_enabled",
+        liveClockSetting: "live_clock_enabled", confirmResignSetting: "confirm_resign"})
+    readonly property var heldControls: Object.keys(switchKeys).concat(
+        ["autoQueenSetting", "confirmMovesSetting", "boardThemeControl", "pieceSetControl"])
+    // Each control wholly on the shown page and clear of the notice, by its
+    // top in the host.
+    function shownControls() {
+        var viewport = findChild(pager, "pagedViewport")
+        var top = viewport.mapToItem(host, 0, 0).y
+        var bottom = viewport.mapToItem(host, 0, viewport.height).y
+        var card = findChild(screen, "settingsSaveErrorCard")
+        var cardTop = card && card.visible ? card.mapToItem(host, 0, 0).y : Infinity
+        var places = {}
+        for (var i = 0; i < heldControls.length; ++i) {
+            var name = heldControls[i]
+            var item = findChild(screen, name)
+            if (!item || !item.visible) continue
+            var at = item.mapToItem(host, 0, 0).y
+            if (at < top - 0.5 || at + item.height > Math.min(bottom, cardTop) + 0.5) continue
+            places[name] = at
+        }
+        return places
+    }
+    function tapsOnMovedControlsTakeNothing(before, what) {
+        var after = shownControls()
+        var moved = []
+        for (var name in after)
+            if (before[name] === undefined || Math.abs(before[name] - after[name]) > 0.5) moved.push(name)
+        if (moved.length === 0) return 0
+        verify(screen.moveGuarded, what + " moved " + moved.join(", ") + " unguarded")
+        var sent = saves().length
+        for (var i = 0; i < moved.length; ++i) {
+            fingerTap(centre(control(moved[i])))
+            compare(saves().length, sent, what + ": a finger took " + moved[i] + " as it moved")
+            verify(!control("autoQueenChoiceLoader").active && !control("confirmMovesChoiceLoader").active,
+                   what + ": a finger opened the choices of " + moved[i] + " as it moved")
+        }
+        verify(screen.moveGuarded, "the moment lasted through the taps")
+        return moved.length
+    }
+
+    function test_everyControlARefusalOrDismissMovesIsHeldBack_data() {
+        // On four canvases the notice only covers the page's last rows, and
+        // no control moves: there the check is that none moves unguarded.
+        return [{tag: "954x1696", w: 954, h: 1696, moves: true},
+                {tag: "1404x1872", w: 1404, h: 1872, moves: false},
+                {tag: "1620x2160", w: 1620, h: 2160, moves: false},
+                {tag: "1696x954", w: 1696, h: 954, moves: false},
+                {tag: "1872x1404", w: 1872, h: 1404, moves: false},
+                {tag: "2160x1620", w: 2160, h: 1620, moves: true}]
+    }
+    function test_everyControlARefusalOrDismissMovesIsHeldBack(data) {
+        open(data.w, data.h)
+        var held = 0
+        var pages = Math.min(pager.pageCount, 3)
+        for (var page = 0; page < pages; ++page) {
+            // The first page is shown as Settings opens.
+            if (page > 0) {
+                pager.firstPage()
+                for (var turn = 0; turn < page; ++turn) pager.pageDown()
+                settle()
+            }
+            var before = shownControls()
+            var lowest = null
+            for (var name in before)
+                if (switchKeys[name] !== undefined && (lowest === null || before[name] > before[lowest]))
+                    lowest = name
+            if (lowest === null) continue
+            refuse(lowest, switchKeys[lowest])
+            held += tapsOnMovedControlsTakeNothing(before, "page " + (page + 1) + ", refusing " + lowest)
+            guardEnds()
+            before = shownControls()
+            control("dismissSettingsSaveErrorButton").clicked()
+            settle()
+            verify(!control("settingsSaveErrorCard").visible)
+            held += tapsOnMovedControlsTakeNothing(before, "page " + (page + 1) + ", Dismiss")
+            guardEnds()
+        }
+        if (data.moves) verify(held > 0, "a refusal or Dismiss moved a control")
+    }
 }

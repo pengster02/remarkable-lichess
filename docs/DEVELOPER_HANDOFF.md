@@ -2812,6 +2812,39 @@ Two judge files gain tests, additive only:
 They fail all nine. Both files pass, 24 of 24 each, on Qt 6.4.2, 6.8.3 and
 6.12.1, with no binding loop or script error.
 
+Round 253 swept the Settings half (`SettingsScreen.qml` lines 120 to 215:
+`readerMoved` and `noteRowMoves`, rounds 214 to 216) against
+`tst_settings_moved_rows` and `tst_settings_screen`. Of 76 mutants, 51
+failed. One of those, without the check for rows stacked mid-layout, grew
+past 6 GB and was stopped. 25 passed.
+- Four were real gaps, all in rows no test aimed at:
+  - a card's first row left out;
+  - the page's top row left out, by the page top read a pixel low or by the
+    comparison starting at the second row;
+  - the first row that moved given no rect: Auto-queen at the top of the
+    page the refusal turns to.
+- The other 21 are left as they are:
+  - Ten shift a threshold or a rect by a pixel or less, or turn a strict
+    comparison into one that includes exact ties.
+  - Three change only the x of a point whose y alone is read.
+  - Three loosen the stacking check, which no look sees after a press's
+    layout.
+  - Two always list the notice or the page bar, hidden or not. Each
+    changes place as it is shown, so it still counts as moved.
+  - Two only leave the moment's flag set with no rects after a page turn,
+    or skip a first look that returns anyway.
+  - One drops the early return on a discarded screen.
+`tst_settings_moved_rows.qml` (a judge file) gains one test, additive
+only: `test_everyControlARefusalOrDismissMovesIsHeldBack`. It runs on all
+six canvases, over the first three pages of each. On each page it refuses
+the lowest switch, then dismisses the notice. Each time a finger taps
+every control that moved on the shown page or came onto it, and nothing
+answers: no save, and no choices for Auto-queen or Confirm moves. Controls
+move on the 954 x 1696 and 2160 x 1620 canvases. On the other four the
+notice only covers the page's last rows, so the check there is that
+nothing moves unguarded. It fails all four gaps. The file passes 19 of 19
+on Qt 6.4.2, 6.8.3 and 6.12.1, with no binding loop or script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
