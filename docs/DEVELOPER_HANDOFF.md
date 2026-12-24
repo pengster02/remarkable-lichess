@@ -1,6 +1,6 @@
 # Developer handoff
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 This is the fastest path to understanding, running, and safely extending
 `remarkable-lichess`.
@@ -3182,6 +3182,22 @@ mutant that reads one width past the list logs "Cannot assign
 [undefined] to double", which `scripts/qml-tests.sh` already fails: the
 gate caught it without the new `tst_live_layout` test, which makes
 qmltestrunner fail it as well.
+
+Round 264 finished the backtest at 3953902.
+- Whole suite through `scripts/qml-tests.sh` on Qt 6.8.3 and 6.9.3: 4641
+  of 4641 on each, as on 6.4.2 and 6.12.1 in round 263.
+- A fresh harvest (90 types, 1,589 replies) ran the suite once more in
+  one process on 6.12.1: 4641 of 4641.
+- Stock monkey: seeds 26401–26402 on 6.12.1 and 26403–26404 on 6.4.2
+  passed, 2,954–2,975 steps each.
+- Touch monkey (round 220's scratch copy) with that harvest: seeds
+  26411–26412 on 6.12.1 and 26413–26414 on 6.4.2 passed, 3,580–3,618
+  steps each. It is the first touch run since round 251 changed
+  `MovedPressGuard`. No target hid under a tap.
+- The guard swallowed every quick re-tap it had to (86 of 86 on each Qt)
+  and none of the 174 slow ones.
+- The only warnings were the app's logs of the backend errors the monkeys
+  inject. No binding loop, no script error.
 
 ## Run locally
 
