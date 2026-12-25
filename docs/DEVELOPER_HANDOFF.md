@@ -3746,6 +3746,30 @@ the screen shows. Applied to d3e7b95 in a scratch copy, the full suite
 passed 4704 of 4704 on Qt 6.12.1 (1290 s) and on Qt 6.4.2 (1451 s) with
 no warnings, and qmllint reported nothing. It is not applied here.
 
+Round 290 swept `frontend/ui` again for functions, properties and
+signals the app names only where it defines them (round 243's sweep came
+45 rounds earlier). One more holds logic only tests run: History's
+`filterSummary()`, the old full summary ("All games · All speeds · Both
+sides"); the screen shows `activeFilterSummary()`, which names only the
+filters that narrow the list. It joins the owner-ready patch, whose
+History checks now read `activeFilterSummary()`: with all three filters
+set the two read the same, and the shown form still tells every filter
+setting apart. Applied to 61ce730, the patch removes 63 lines and adds 14;
+`tst_game_history_screen` (122) and `tst_app_message_routing` (945)
+passed on Qt 6.4.2 and 6.12.1, then the full suite passed 4704 of 4704
+on Qt 6.12.1 (1296 s) and 6.4.2 (1351 s), and qmllint reported nothing.
+The other names only tests read hold no behaviour of their own: they show
+state the app keeps, for the tests to read (the board's
+`resultActionsArmed`, Settings' `logOutArmed`, six of `main.qml`'s
+`*RetryAt` aliases, the pager's `pageBoundaries`, `scrollProgress` and
+`continuousScrollingEnabled`, `AppDialog.flashesOnToggle`,
+`BoardScreen.hasGameDescription`, `SeekMemory.hasQueuedGame`), or are
+steps on the theme's scale that `tst_theme_tokens` checks (`spacingLarge`,
+`boardPageSideMargin`, `textFieldWidthNarrow`, `iconSizeSmall`). Theme's
+`boardLightSquare` and `boardDarkSquare` looked unused but colour the
+design capture's board (`frontend/screenshots/tst_capture_design.qml`).
+All of these stay.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -8180,10 +8204,12 @@ All were checked here; none is applied:
   throwing on a deleted or missing control. The current `label()` throws
   on both on every Qt tried (6.4.2, 6.7.3, 6.8.3, 6.9.3, 6.12.1): `String()`
   of a deleted control throws, and a missing one has no name to read.
-- `test-only-app-code.patch`, for the app code only tests reach (round
-  289): Home's own connection state, which `main.qml` never feeds, and
-  the arms of `LoginScreen.statusText()` its one caller never asks for.
-  The tests lose only lines that set or read them.
+- `test-only-app-code.patch`, for the app code only tests reach (rounds
+  289 and 290): Home's own connection state, which `main.qml` never
+  feeds, the arms of `LoginScreen.statusText()` its one caller never asks
+  for, and History's `filterSummary()`, which the screen no longer shows.
+  The tests lose only lines that set or read Home's state, and read what
+  the screen shows in place of the other two.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.

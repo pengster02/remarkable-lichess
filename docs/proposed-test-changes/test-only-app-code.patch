@@ -1,3 +1,106 @@
+diff --git a/frontend/tests/tst_app_message_routing.qml b/frontend/tests/tst_app_message_routing.qml
+index 0b666d7..7e26d64 100644
+--- a/frontend/tests/tst_app_message_routing.qml
++++ b/frontend/tests/tst_app_message_routing.qml
+@@ -4394,7 +4394,7 @@ TestCase {
+         compare(findChild(history, "historyHeader").detail, "")
+         verify(waitForRendering(retry))
+         mouseClick(retry, retry.width / 2, retry.height / 2)
+-        compare(history.filterSummary(), "Rated · Blitz · Played Black")
++        compare(history.activeFilterSummary(), "Rated · Blitz · Played Black")
+         compare(history.loadError, message)
+         verify(!history.loading && !retry.enabled)
+         compare(historyRequests().length, requestCount)
+@@ -4619,7 +4619,7 @@ TestCase {
+         compare(historyRequests().length, requestCount)
+         compare(returned.games.length, 21)
+         compare(returned.nextHistoryCursor, nextCursor)
+-        compare(returned.filterSummary(), "Rated · Rapid · Played Black")
++        compare(returned.activeFilterSummary(), "Rated · Rapid · Played Black")
+         var restoredCards = archiveRows(returned)
+         compare(restoredCards.length, 21)
+         compare(findChild(restoredCards[20], "historyAnalysis").text,
+@@ -4837,7 +4837,7 @@ TestCase {
+         findChild(app, "topBarBackButton").clicked()
+ 
+         var returned = screen.item
+-        compare(returned.filterSummary(), "Rated · Rapid · Played Black")
++        compare(returned.activeFilterSummary(), "Rated · Rapid · Played Black")
+         compare(returned.games.length, 30)
+         compare(returned.games[anchorIndex].game_id, "archive-" + anchorIndex)
+         verify(!returned.loading)
+@@ -5062,7 +5062,7 @@ TestCase {
+         var requestsBefore = historyRequests().length
+         findChild(app, "topBarBackButton").clicked()
+         var returned = screen.item
+-        compare(returned.filterSummary(), "Rated · Rapid · Played Black")
++        compare(returned.activeFilterSummary(), "Rated · Rapid · Played Black")
+         compare(returned.nextHistoryCursor, cursor)
+         compare(historyRequests().length, requestsBefore)
+         compare(returned.games[0].opponent_name, opponent)
+@@ -5134,7 +5134,7 @@ TestCase {
+         findChild(app, "topBarBackButton").clicked()
+         var returned = screen.item
+         compare(returned.nextHistoryCursor, cursor)
+-        compare(returned.filterSummary(), "Rated · Rapid · Played Black")
++        compare(returned.activeFilterSummary(), "Rated · Rapid · Played Black")
+         compare(historyRequests().length, requestsBefore)
+         if (data.speed === "rapid") {
+             compare(returned.games, [Object.assign({}, expected, {pgn_fallback: false}), peer])
+@@ -5320,7 +5320,7 @@ TestCase {
+         var count = historyRequests().length
+         findChild(app, "topBarBackButton").clicked()
+         compare(historyRequests().length, count + 1)
+-        compare(screen.item.filterSummary(), "All games · All speeds · Both sides")
++        compare(screen.item.activeFilterSummary(), "All games")
+         compare(screen.item.games.length, 0)
+         verify(screen.item.loading)
+         compare(findChild(screen.item, "historyList").contentY, 0)
+diff --git a/frontend/tests/tst_game_history_screen.qml b/frontend/tests/tst_game_history_screen.qml
+index 59fa843..34d9387 100644
+--- a/frontend/tests/tst_game_history_screen.qml
++++ b/frontend/tests/tst_game_history_screen.qml
+@@ -77,11 +77,11 @@ TestCase {
+         compare(history.showFilters, false)
+     }
+ 
+-    function test_filterSummaryUsesReadableLabels() {
++    function test_activeFilterSummaryUsesReadableLabels() {
+         history.filterRated = "casual"
+         history.filterSpeed = "blitz"
+         history.filterColor = "black"
+-        compare(history.filterSummary(), "Casual · Blitz · Played Black")
++        compare(history.activeFilterSummary(), "Casual · Blitz · Played Black")
+     }
+ 
+     function test_ultraBulletIsSelectableAtCompactWidth() {
+@@ -95,7 +95,7 @@ TestCase {
+         compare(sentMessages.length, 0)
+         history.applyFilters()
+         compare(sentMessages[0].speed, "ultraBullet")
+-        compare(history.filterSummary(), "All games · UltraBullet · Both sides")
++        compare(history.activeFilterSummary(), "UltraBullet")
+     }
+ 
+     function test_loadErrorStopsProgressAndRemainsVisible() {
+@@ -697,8 +697,6 @@ TestCase {
+         compare(summary.text, "Rated · Blitz · Played White")
+         verify(summary.font.bold)
+         compare(bar.border.width, 3)
+-        // The full summary keeps its established wording for restored visits.
+-        compare(history.filterSummary(), "Rated · Blitz · Played White")
+ 
+         history.filterRated = "all"
+         history.filterColor = "all"
+@@ -773,7 +771,7 @@ TestCase {
+         compare(sentMessages.length, 3)
+         compare(sentMessages[2], {type: "RequestGameHistory", request_id: sentMessages[2].request_id,
+                                   rated: null, speed: null, color: null})
+-        compare(history.filterSummary(), "All games · All speeds · Both sides")
++        compare(history.activeFilterSummary(), "All games")
+ 
+         history.handleMessage({type: "GameHistory", request_id: sentMessages[2].request_id, games: [],
+                                next_cursor: {until_ms: 1765526400001}})
 diff --git a/frontend/tests/tst_home_moved_cards.qml b/frontend/tests/tst_home_moved_cards.qml
 index 7cbd0c4..652e64a 100644
 --- a/frontend/tests/tst_home_moved_cards.qml
@@ -135,6 +238,24 @@ index 377e244..ef2ada8 100644
      }
  
      function test_manualVerificationBlocksDuplicatesAndKeepsMethodSwitchAvailable() {
+diff --git a/frontend/ui/GameHistoryScreen.qml b/frontend/ui/GameHistoryScreen.qml
+index 1238348..808a474 100644
+--- a/frontend/ui/GameHistoryScreen.qml
++++ b/frontend/ui/GameHistoryScreen.qml
+@@ -293,13 +293,6 @@ Rectangle {
+         return value.charAt(0).toUpperCase() + value.slice(1)
+     }
+ 
+-    function filterSummary() {
+-        var gameType = filterRated === "all" ? "All games" : capitalized(filterRated)
+-        var speed = filterSpeed === "all" ? "All speeds" : chessDisplay.speedLabel(filterSpeed)
+-        var side = filterColor === "all" ? "Both sides" : "Played " + capitalized(filterColor)
+-        return gameType + " · " + speed + " · " + side
+-    }
+-
+     function openFilters() {
+         // The draft takes focus immediately. Waiting for Apply leaves a
+         // window for Review to replace the dialog, and disabling Filters traps the user in the wait.
 diff --git a/frontend/ui/HomeScreen.qml b/frontend/ui/HomeScreen.qml
 index 6ee117e..9f35ab9 100644
 --- a/frontend/ui/HomeScreen.qml

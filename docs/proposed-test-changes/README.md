@@ -37,17 +37,22 @@ git apply docs/proposed-test-changes/test-only-app-code.patch
   counts within two of the current run's.
 
 - `test-only-app-code.patch` (`frontend/ui/HomeScreen.qml`,
-  `frontend/ui/LoginScreen.qml` and four test files): takes out app code
-  only tests reach. Home kept its own connection state (`online`,
-  `wifiConnected`, `connectivityKnown`, `connectionMessage`, its
-  `ConnectivityState` branch and `connectivityLabel()`), but `main.qml`
-  never passes Home a `ConnectivityState`, and the top bar shows the
-  connection from `main.qml`'s own state. `LoginScreen.statusText()` had
-  arms for a code being prepared, a sign-in on its way and a code shown,
-  but its one caller, the code's slot, asks it only while Lichess asks to
-  wait or after a failure. The tests lose only lines that set or read that
-  state; the one that read `statusText()` mid sign-in reads the slot's
-  heading instead, which is what shows. The full suite passes with it on
-  Qt 6.12.1 and 6.4.2, and qmllint reports nothing.
+  `frontend/ui/LoginScreen.qml`, `frontend/ui/GameHistoryScreen.qml` and six
+  test files): takes out app code only tests reach. Home kept its own
+  connection state (`online`, `wifiConnected`, `connectivityKnown`,
+  `connectionMessage`, its `ConnectivityState` branch and
+  `connectivityLabel()`), but `main.qml` never passes Home a
+  `ConnectivityState`, and the top bar shows the connection from
+  `main.qml`'s own state. `LoginScreen.statusText()` had arms for a code
+  being prepared, a sign-in on its way and a code shown, but its one caller,
+  the code's slot, asks it only while Lichess asks to wait or after a
+  failure. History's `filterSummary()` spelled out every filter ("All games
+  · All speeds · Both sides"), but the screen shows `activeFilterSummary()`,
+  which names only the filters that narrow the list. The tests lose only
+  lines that set or read Home's state; the one that read `statusText()` mid
+  sign-in reads the slot's heading instead, and the History checks read
+  `activeFilterSummary()`, which is what shows and still tells every filter
+  setting apart. The full suite passes with it on Qt 6.12.1 and 6.4.2, and
+  qmllint reports nothing.
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.
