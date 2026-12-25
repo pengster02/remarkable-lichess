@@ -360,6 +360,13 @@ Notable properties:
   clocks rather than a frame from before the sleep; pooled connections are
   dropped after a sleep, so the first move at the wake does not go out on one
   Lichess closed meanwhile.
+- Closing the app with a tap on AppLoad's X unloads only the screens: the
+  backend keeps following the games, so a board opened again shows the moves
+  and offers made meanwhile. A real-time seek or challenge still waiting is
+  withdrawn as the screen goes; a correspondence challenge stays open and is
+  listed on Home. A chat line said while the app is closed is not shown yet.
+  A press and hold on X ends the backend too; the sign-in and settings are
+  kept. This was checked in an AppLoad emulator, not yet on a tablet.
 
 ---
 
