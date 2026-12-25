@@ -121,6 +121,14 @@ because only a tablet shows whether its scene graph reports frames.
     opening line, the first texts to be cut by a pixel or two there; round
     234 lists the widths and says how to measure them.
 
+    If `fc-list` names a family Inter, the firmware has its own copy beside
+    the app's subset of it, under the same name. On a Qt 6.7.3 host with
+    Debian's full Inter, AppLoad's own text in that family lost two letters
+    and Qt logged "distance-field glyph is not available with index ..."
+    (round 300); the app's text drew right. Look for missing or wrong
+    letters in the app, and for that line in `journalctl -u xochitl` while
+    the app opens.
+
 ## Offers and the chat line (rounds 275–285)
 
 21. In a live game, have the second account send "Shall we?" and offer a

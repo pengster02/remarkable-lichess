@@ -3911,6 +3911,48 @@ splits the same way on 6.7.3, and no run warned. The stock monkey then
 passed eight longer seeds on 6.7.3, 32105 to 32112 at 12,000 steps
 (94,718 steps taken, about 290 s each), with no warning.
 
+Round 300 ran the packaged app in AppLoad's emulator on a host built
+against Qt 6.7.3, the oldest Qt the tablet can have; rounds 274 and 275
+used the image's 6.4. aqtinstall fetched the 6.7.3 SDK (qtbase,
+qtdeclarative, qtsvg, icu) from download.qt.io, the host was built with
+its qmake and links only its libraries, and the xcb plugin's
+libxcb-cursor came from Ubuntu's package unpacked in scratch. The
+emulator's `resources.rcc` matches a rebuild at head byte for byte but
+for rcc's file times. Round 274's flow passed: the Home row opened the
+board, e4 and d4 reached the stand-in, Resign asked again and sent one
+resign, "You lost · White resigned"; Review game read the export and
+stepped to 2. d4; History, then Home with "No games in progress";
+Settings drew Dark mode and saved it true, then false; Sign out asked
+again, sent one `DELETE /api/token`, removed the sign-in file and showed
+"Scan to sign in", whose code then expired with its card saying so. A
+computer game against Stockfish level 3 offered Take back move and
+Resign, no draw or chat; one takeback took the board to the start, where
+Abort asked again and sent one abort, "Aborted". The stand-in's
+one-game refusal showed whole above New game's button. New game in
+computer mode differs from round 274's 6.4 capture in 86 of 218,700
+pixels. Its strength row draws two of the five dividers it should; a
+full-size scratch render of the control draws all five, and the 6.4
+capture lacks the same three, so the emulator's quarter-size view drops
+them.
+
+The 6.7.3 log, unlike every 6.4 one, had two warnings at start:
+"distance-field glyph is not available with index 1531" and "1519".
+They come from AppLoad's own window title, "<AppLoad Window>", not drawn
+here, in the default font, which on this host is Debian's full Inter
+(2,926 glyphs): 1531 is its `less.case`, which Inter's `calt` puts
+before a capital, and 1519 its `greater`. The bundled faces are a
+1,040-glyph subset of the same build, with the same names. Text shaped
+with one face was drawn from the other's glyph cache. Hiding the system
+Inter with a fontconfig `rejectfont` rule, or renaming the bundled
+family in a scratch package, removed both warnings, and a plain restart
+brought them back. Standalone 6.7.3 probes never warned, with the fonts
+loaded from a file or from a registered rcc and the default-font text
+drawn before or after them, so it takes AppLoad's own setup. The app's
+own text drew right on every screen. A renamed family would rule it out
+on firmware that has an Inter, but `tst_theme_tokens.qml` pins the name
+"Inter" and the subset recipe rebuilds the files byte for byte, so it is
+a tablet check instead (step 20 of `TABLET_CHECKLIST.md`).
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
