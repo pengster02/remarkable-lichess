@@ -3616,6 +3616,30 @@ move.
   the stream is down, which the stand-in's one timed cut
   (DROP_STREAM_AFTER) does not arrange; the suite's test covers it.
 
+Round 282 swept the chat-line code of rounds 275-280 in BoardScreen.qml
+with 23 hand-made mutants against tst_live_chat.qml (Qt 6.4.2). Twelve
+failed tests at once. Of the eleven that passed:
+- Dropping `!tookBack` passed: every takeback test answered an offer,
+  whose Accept and Decline hid the line as the board landed, so the band
+  alone kept it. A takeback whose proposal the board never showed
+  (answered on another device, or lost in a reconnect) found the line in
+  view and would have taken it. New test, additive, in tst_live_chat.qml:
+  test_lineOutlastsATakebackNoOfferShowedFor, which passes at head and
+  fails with `!tookBack` dropped.
+- The record's two guards stand for each other: its position check and
+  its reset on a new position each passed alone, and dropping both fails
+  three tests.
+- Equivalent for what the app is sent: chatLineInView's text and
+  visibility checks (the slot is 0 wide whenever the text is empty or
+  an offer's buttons show, except under the final-position notice,
+  which only a finished game has), the takeback check's `>= 0` and its
+  `<` made `<=` (only a FEN without a move number has no ply, and a
+  same-ply position change falls on your turn), and a premove whose
+  sending fails (only once their move ended the game).
+- The three waits' readings pass, as round 280 said.
+- tst_live_chat.qml: 87/87 on Qt 6.4.2 and 6.12.1 through qml-tests.sh,
+  no binding loop or script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

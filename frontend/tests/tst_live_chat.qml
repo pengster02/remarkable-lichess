@@ -237,6 +237,29 @@ TestCase {
         compare(line.text, "")
     }
 
+    // A takeback whose proposal the board never showed, answered on
+    // another device or lost in a reconnect, is no move of yours either:
+    // the line in view as it lands stays (round 282).
+    function test_lineOutlastsATakebackNoOfferShowedFor() {
+        open()
+        var line = findChild(board, "chatLineText")
+        chatLine("Oops")
+        compare(line.text, "Rival: Oops")
+        verify(line.visible)
+        verify(line.width > 0)
+        // Accepted elsewhere: Lichess goes back over the opponent's e5.
+        endpoint.reply(snapshot({fen: afterE4, turn: "black", legal_moves: [], last_move: ["e2", "e4"],
+                                 position_history: [start, afterE4], move_history: ["e4"]}))
+        compare(board.liveFen, afterE4)
+        compare(line.text, "Rival: Oops")
+        verify(line.visible)
+        // The opponent plays again, and the line goes when your move lands.
+        open()
+        compare(line.text, "Rival: Oops")
+        advance(afterNf3, "black", "Nf3", "g1", "f3")
+        compare(line.text, "")
+    }
+
     // A line the opponent sends with an offer sits behind its Accept and
     // Decline. Your move made without answering ends the offer, not the
     // line, which then shows until your next move lands (round 276).
