@@ -120,3 +120,14 @@ because only a tablet shows whether its scene graph reports frames.
     If the hinting is `hintfull`, look at Review's judged-move row and
     opening line, the first texts to be cut by a pixel or two there; round
     234 lists the widths and says how to measure them.
+
+## Offers and the chat line (rounds 275–276)
+
+21. In a live game, have the second account send "Shall we?" and offer a
+    draw before its next move. The top status band should show "Draw
+    offered" with Accept and Decline, and no chat line. Make a move
+    without answering: the buttons go, and "Shall we?" should take their
+    place cleanly, with no trace of the buttons left on the panel. It
+    stays through the reply and goes when your next move lands.
+22. Have it propose a takeback with a line, and accept. The line should
+    show once the buttons go, after the position steps back.
