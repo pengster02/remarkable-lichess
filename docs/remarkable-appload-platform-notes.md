@@ -191,6 +191,20 @@ Sources: [Writing Qt Quick Applications — developer.remarkable.com](https://de
   live token during this session) — Lichess's account-verification response doesn't expose granted
   scopes, so this class of bug (verified-but-underscoped token) needs its own explicit handling in any
   Lichess Board API client, not just here.
+- When an app's backend dies, rm-appload (at df974a6) unloads the app from
+  two threads at once: its detached socket thread calls
+  `management::terminate()` when the socket read ends, and for a crash the
+  GUI thread does too, from `QProcess::errorOccurred`. Both erase from an
+  unguarded `std::map` and tear the app's QML down, the first off the thread
+  that owns it. In the emulator, killing a remarkable-lichess backend took
+  AppLoad itself down (heap aborts, general protection faults) in 5 of 30
+  runs; on a tablet AppLoad lives inside xochitl. A backend that stays up
+  while its frontend is open never starts this. This app's backend leaves
+  its run loop only when AppLoad ends the socket, which a normal close does
+  after unloading the frontend on the GUI thread, so only a crash, an OOM
+  kill or a SIGKILL reaches the race.
+  `docs/upstream/rm-appload-terminate-on-gui-thread.patch` runs the socket
+  thread's call on the GUI thread instead (0 of 40 runs crashed with it).
 
 See `docs/DEVELOPER_HANDOFF.md` for this specific app's architecture and the
 rules that changes are expected to respect.

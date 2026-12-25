@@ -65,11 +65,16 @@ Runtime flow:
 Add or rename messages in `protocol.rs` first, then update both routing sides.
 
 The two halves live and die together, so the frontend needs no "backend
-gone" state. When the backend's socket closes (a crash, or it exits), AppLoad
-ends its read loop and force-closes the app's frontend (rm-appload
+gone" state. When the backend's socket closes (a crash, or it exits),
+AppLoad ends its read loop and force-closes the app's frontend (rm-appload
 `src/management.cpp`: `terminate`, then `closeUIInstance(id, true)`), and
-the backend exits when its frontend closes, so opening the app again starts
-both afresh.
+the backend exits when its frontend closes, so opening the app again
+starts both afresh. That force-close is itself unsafe in rm-appload
+df974a6: it runs on AppLoad's socket thread, while the GUI thread runs
+`terminate` too after a crash, and in the emulator it took AppLoad down in
+5 of 30 backend kills (round 307). Keep the backend alive while the
+frontend is open; `docs/upstream/rm-appload-terminate-on-gui-thread.patch`
+is the AppLoad fix.
 
 Screens compile when first opened. AppLoad loads `resources.rcc` into
 xochitl's own QML engine under `qrc:/<prefix>/ui/`, where the prefix is ten
@@ -4052,6 +4057,34 @@ the app, opened again, showed e4 b6 on Home ("9:41 left") and on the
 board, with the clock running. Rate-limit waits are held in the backend's
 memory, so a crash forgets them as any close does; a restart inside a
 429's wait was covered in an earlier round. No app change.
+
+Round 307 looked into a black screen after a backend kill: AppLoad itself
+had died ("malloc(): unaligned fastbin chunk detected") right after
+"Unloading frontends of remarkable-lichess". On stock rm-appload df974a6
+(Qt 6.7.3), the backend was killed 25 s after New game's friend challenge
+went out (stand-in holding it, `PAIR_AFTER=300`) or a game board opened.
+AppLoad died in 5 of 30 runs: 4 of 20 with the challenge held, 1 of 10 on
+the board, twice with a glibc heap abort (that one and "double free or
+corruption (fasttop)") and three times with a general protection fault in
+libstdc++. The cause is in AppLoad: its socket thread (`_listeningThread`)
+calls `management::terminate()` when the socket's read ends, and for a
+crash the GUI thread does too, from `QProcess::errorOccurred`; the logs
+show both, interleaved. Both erase from the same unguarded `std::map`, and
+the socket thread's call unloads the app's QML off the GUI thread: under
+gdb, `AppLoadCoordinator::unload()` and
+`LoadedApplication::unloadFrontend()` ran on the socket thread while the
+GUI thread ran. Run on the GUI thread instead
+(`docs/upstream/rm-appload-terminate-on-gui-thread.patch`), AppLoad
+survived all 40 runs, 30 with the challenge held and 10 on the board, and
+after one of them the app opened again from the launcher on Home. The app
+cannot steer clear of this from its side, as AppLoad unloads it whatever
+QML it runs; its backend exits only once AppLoad ends the socket, which a
+normal close does after unloading the frontend on the GUI thread, so only
+a crash, an OOM kill or a SIGKILL reaches the race. The patch is for
+rm-appload, and the item under "Highest-value remaining work" says so,
+with a backend gap found while reading the same path: a real-time
+challenge held when the backend dies leaves no `lost-challenges.json`
+record. No app change.
 
 ## Run locally
 
@@ -8499,6 +8532,25 @@ All were checked here; none is applied:
   OpenGL's threaded loop, 17 of 27 whole-file runs on Qt 6.7.3, 6.8.3,
   6.9.3 and 6.12.1 failed without it (round 304); with it, all 30 runs
   passed, and so did the full suite on 6.7.3, 6.8.3 and 6.9.3.
+
+Two fixes found here belong outside this app's frontend (round 307).
+AppLoad's: when a backend dies, rm-appload df974a6 unloads the app's QML
+from its socket thread while the GUI thread may run the same `terminate`,
+which took AppLoad down in 5 of 30 backend kills in the emulator, and on a
+tablet would take xochitl with it.
+`docs/upstream/rm-appload-terminate-on-gui-thread.patch` (0 of 40 with it)
+is ready to offer to asivery/rm-appload; AppLoad is installed apart from
+this app, so only an AppLoad release fixes it on a tablet.
+
+The backend's: `lost-challenges.json` is written only once a real-time
+challenge's connection has dropped while the backend runs (or a withdrawal
+meets a refused token). A backend killed while one is held (power lost, an
+OOM kill) leaves no record, and Lichess keeps such a challenge Offline,
+unlisted and acceptable for three hours, so a friend can still start a
+game the next sign-in neither lists nor withdraws; it then shows on Home
+only as a game in progress. Writing the row when the challenge is sent,
+and removing it once it is answered, withdrawn or started, would let the
+next sign-in withdraw it as a lost one is now.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.

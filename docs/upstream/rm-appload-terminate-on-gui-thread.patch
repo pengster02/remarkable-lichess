@@ -1,0 +1,52 @@
+rm-appload: unload a crashed backend's app on the GUI thread
+(tested against asivery/rm-appload df974a6; applies with `git apply` or
+`patch -p1` from the rm-appload checkout, which ignore this header)
+
+When an app's backend dies, rm-appload calls management::terminate(appID)
+twice at once: from the detached socket thread (_listeningThread, when its
+read ends) and, for a crash, from the GUI thread (QProcess::errorOccurred
+in library.cpp). Both erase from the unguarded `sockets` map, and both run
+closeUIInstance(), which emits the coordinator's unloading and
+loadedChanged signals and unregisters the app's resources. From the socket
+thread, that tears the app's QML down off the GUI thread, which owns it.
+
+In the AppLoad emulator (Qt 6.7.3) with remarkable-lichess, a SIGKILL of
+the backend 25 s after a screen opened killed AppLoad itself in 5 of 30
+runs: two glibc heap aborts ("malloc(): unaligned fastbin chunk
+detected", "double free or corruption (fasttop)") and three general
+protection faults in libstdc++ on the GUI thread. With this change, 0 of
+40. On the tablet AppLoad runs inside xochitl, so the same abort takes
+xochitl down. Under gdb, AppLoadCoordinator::unload() and
+LoadedApplication::unloadFrontend() were hit on the socket thread
+(_listeningThread) while the GUI thread ran.
+
+The change runs the socket thread's terminate() on the GUI thread and
+waits for it there, so both calls run one after the other on the thread
+that owns the objects, and the pipe's read end is still open when
+terminate() writes to it. The GUI thread never waits on the socket thread,
+so the blocking call cannot deadlock while the event loop runs.
+
+--- a/src/management.cpp
++++ b/src/management.cpp
+@@ -4,6 +4,8 @@
+ #include <iostream>
+ 
+ #include <QAbstractEventDispatcher>
++#include <QCoreApplication>
++#include <QMetaObject>
+ 
+ #include <sys/types.h>
+ #include <sys/socket.h>
+@@ -202,7 +204,11 @@
+     }
+ 
+     delete[] inboundBuffer;
+-    appload::management::terminate(appID);
++    // Unload on the GUI thread, which owns the QML objects; wait for it so
++    // the pipe's read end is still open when terminate() writes to it.
++    QMetaObject::invokeMethod(QCoreApplication::instance(), [appID]() {
++        appload::management::terminate(appID);
++    }, Qt::BlockingQueuedConnection);
+     close(pipeFD[0]);
+     CERR << "Application " << appID.toStdString() << " terminated." << std::endl;
+ }
