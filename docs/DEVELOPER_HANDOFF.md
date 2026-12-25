@@ -3901,6 +3901,16 @@ item, an `Item` or `Timer` property holding a richer object, a button's
 which at run time is the item that holds the Repeater. The suite runs all
 of those paths without a warning.
 
+Round 299 ran the UI audit at head on Qt 6.7.3, where text may lay out
+otherwise than on Ubuntu's 6.4.2. At the Paper Pro Move's 954×1696 it
+finds 0 in 51 states, as 6.4.2 does at head; in scratch copies of
+`tst_audit.qml` with only the size changed, as in round 247, it finds 0
+at 1404×1872 (48 states), 1620×2160 (44), 1696×954 (64), 1872×1404 (43)
+and 2160×1620 (47). The state counts are round 247's, so paged content
+splits the same way on 6.7.3, and no run warned. The stock monkey then
+passed eight longer seeds on 6.7.3, 32105 to 32112 at 12,000 steps
+(94,718 steps taken, about 290 s each), with no warning.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
