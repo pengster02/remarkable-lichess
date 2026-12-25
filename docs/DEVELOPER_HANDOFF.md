@@ -3827,6 +3827,20 @@ the first board did not time the lines again. The second game said both
 lines on its own schedule, and the first game's late line went to neither
 room. Nothing changed.
 
+Round 295 ran the takeback races at head (a8f5359). They had last run at
+round 146, and the board has changed many times since (rounds 147 to 285,
+the takeback audit of round 276 among them). Every batch passed with no
+warnings. Seeds 1 to 60 at the default settings passed on Qt 6.12.1 and
+6.4.2, about 11 minutes each, with 450 moves sent and 208 takeback offers
+and identical per-seed counts on both. Seeds 61 to 120 with `OFFER=0.55
+BOOST=4` also passed on both, 703 s and 702 s. Two seeds' counts differed
+between the two versions. The race tool is unchanged since round 146, so
+seeds 1 to 60 were run again on that round's tree (31ae007) under 6.12.1.
+59 seeds gave the same counts as head. Seed 54 gave fewer offers there,
+but run alone three times on each tree it gave the same counts on both
+(7 moves, no offer). The difference is timing under a long batch, not the
+app.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
