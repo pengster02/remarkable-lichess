@@ -136,8 +136,9 @@ too while the game is over.
 
 Chat needs no keyboard. The opponent's newest line shows on the status line,
 for example `MagnusFan: Good luck!`, until your next move after it showed: a
-line that sat behind an offer's Accept and Decline, or came while your move
-was on its way, stays until the move after. Spectator chat is never shown.
+line that sat behind an offer's Accept and Decline, came while **Moves** or
+**Actions** covered the board, or came while your move was on its way, stays
+until the move after. Spectator chat is never shown.
 As on Lichess, until the game's fifth half-move **Actions** offers the start
 presets (Hello, Good luck, Have fun!, You too!); when the game ends, the end
 presets (Good game, Well played, Thank you) sit above the board beside the

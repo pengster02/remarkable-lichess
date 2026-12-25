@@ -3653,6 +3653,39 @@ Round 284 ran the full suite at 9445335 (round 282's test included) on
 Qt 6.8.3 and 6.9.3, the first runs there since rounds 275-282 changed
 the chat line: 4698/4698 on each, no binding loop or script error.
 
+Round 285 found that Moves and Game actions, which cover the whole board
+screen and its status band, did not count as hiding the opponent's chat
+line. A premove still goes while either is open, so a line that came
+behind them went with the premove unseen; the band's layout still read
+it as visible and wide. 211a359 counted the band out of view while
+either was open. That kept too much: a line seen before you opened
+Moves then outlasted a premove behind it, though it had shown. The
+board now notes the line, and whether it was in view, as either opens
+(chatLineAtCover). Behind them chatLineInView() reads that note while
+the line is unchanged, and goes back to the band when both close.
+tst_live_chat gains three data-driven tests, two rows each (Moves, Game
+actions), additive only (judge file, so reported). A line that came
+behind an overlay outlasts the premove and goes with your next move
+after the band shows it. A line seen before the overlay opened goes
+with the premove. A line that replaced a seen one behind the overlay
+stays. Each mutant of the note (dropped reading, no line check, either
+hook gone, never reset, one overlay only) fails at least one row. One
+mutant survives: noting again while already covered reads the note
+itself, so it is equivalent. File: 93/93 on Qt 6.4.2 and 6.12.1;
+qmllint clean. The other covers were checked and need nothing. The lost
+connection's details close when a board message clears the failure,
+before the chat decision runs. The promotion picker and move
+confirmation dock below the opponent's card on all six canvases: the
+card ends at y 272 and the docks start at 284 or lower, so a line in
+view behind them is really on screen. README and tablet checklist step
+24 now cover the case. Monkeys ran at c97b9fc, the round before these
+changes. Stock monkey with a fresh harvest (90 types, 1606 messages):
+seeds 28401-28402 on Qt 6.12.1 (2959, 2939 steps) and 28403-28404 on
+6.4.2 (2961, 2955), all passing, no warnings. Touch monkey: seeds
+28411-28414 (3589, 3601, 3585, 3627 steps) all passing, no warnings.
+Quick re-taps swallowed 70/70, 59/59, 53/53 and 46/46 of those that had
+to be.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

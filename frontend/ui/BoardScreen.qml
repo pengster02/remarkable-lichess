@@ -72,14 +72,24 @@ Rectangle {
     readonly property var chatPresets: boardScreen.chatPresetGroup === "start" ? gameChat.startPresets
         : boardScreen.chatPresetGroup === "end" ? gameChat.endPresets : []
 
-    // Whether the opponent's chat line is on the status band, and the band
-    // in view: an offer's Accept and Decline take its place, a status too
-    // long beside it leaves it no room (PlayerBar's accessory slot), and
-    // Moves and Game actions cover the whole board screen, the band with
-    // it, while a premove can still go.
+    // Whether the opponent's chat line is on the status band: an offer's
+    // Accept and Decline take its place, and a status too long beside it
+    // leaves it no room (PlayerBar's accessory slot). Moves and Game
+    // actions cover the whole board screen, the band with it, while a
+    // premove can still go: behind them the line counts as seen if it was
+    // in view as they opened and is still the line now.
     function chatLineInView() {
-        if (boardScreen.showMoves || boardScreen.showGameActions) return false
+        var cover = boardScreen.chatLineAtCover
+        if (cover !== null) return cover.inView && cover.line === gameChat.line
         return chatLineText.text.length > 0 && chatLineText.visible && chatLineText.width > 0
+    }
+    // The line, and whether it was in view, as Moves or Game actions
+    // opened over the band; null while neither is open. One opening over
+    // the other reads the record (chatLineInView), which keeps it.
+    property var chatLineAtCover: null
+    function noteChatLineCover() {
+        boardScreen.chatLineAtCover = boardScreen.showMoves || boardScreen.showGameActions
+            ? {line: gameChat.line, inView: boardScreen.chatLineInView()} : null
     }
     // The line as you sent the move now on its way, and whether it was in
     // view then (submitMove): sending takes a notice away, so the line can
@@ -608,8 +618,12 @@ Rectangle {
     }
     property bool showGameActions: false
     // Opening Game actions again puts the result back in the status line.
-    onShowGameActionsChanged: if (showGameActions) boardScreen.clearRematchNotice(false)
+    onShowGameActionsChanged: {
+        boardScreen.noteChatLineCover()
+        if (showGameActions) boardScreen.clearRematchNotice(false)
+    }
     property bool showMoves: false
+    onShowMovesChanged: boardScreen.noteChatLineCover()
     // SAN per move, sent whole by the backend each BoardState (see
     // game::session::GameSession.move_history) -- only re-rendered when it
     // actually changes, same as everything else here.

@@ -479,6 +479,44 @@ TestCase {
         compare(line.text, "")
     }
 
+    // A line in view as Moves or Game actions opened was seen: a premove
+    // that goes behind them takes it, as it would with the band in view
+    // (round 285).
+    function test_aPremoveTakesALineSeenBeforeAnOverlayOpened_data() {
+        return [{tag: "moves", flag: "showMoves"},
+                {tag: "game actions", flag: "showGameActions"}]
+    }
+
+    function test_aPremoveTakesALineSeenBeforeAnOverlayOpened(data) {
+        openWithNf3Premoved()
+        var line = findChild(board, "chatLineText")
+        chatLine("Good luck")
+        verify(line.visible && line.width > 0)
+        board[data.flag] = true
+        landNf3(replyE5())
+        compare(line.text, "")
+    }
+
+    // A line that replaced the one in view while Moves or Game actions
+    // were open was not seen, and outlasts a premove that goes behind them.
+    function test_aPremoveLeavesALineThatReplacedASeenOneBehindAnOverlay_data() {
+        return [{tag: "moves", flag: "showMoves"},
+                {tag: "game actions", flag: "showGameActions"}]
+    }
+
+    function test_aPremoveLeavesALineThatReplacedASeenOneBehindAnOverlay(data) {
+        openWithNf3Premoved()
+        var line = findChild(board, "chatLineText")
+        chatLine("Good luck")
+        verify(line.visible && line.width > 0)
+        board[data.flag] = true
+        chatLine("Have fun")
+        landNf3(replyE5())
+        compare(line.text, "Rival: Have fun")
+        board[data.flag] = false
+        verify(line.visible && line.width > 0)
+    }
+
     // Only the open game's chat reaches the board; another game starts clean.
     function test_otherGamesChatIsIgnored() {
         open()

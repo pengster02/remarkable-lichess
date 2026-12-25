@@ -121,7 +121,7 @@ because only a tablet shows whether its scene graph reports frames.
     opening line, the first texts to be cut by a pixel or two there; round
     234 lists the widths and says how to measure them.
 
-## Offers and the chat line (rounds 275–280)
+## Offers and the chat line (rounds 275–285)
 
 21. In a live game, have the second account send "Shall we?" and offer a
     draw before its next move. The top status band should show "Draw
@@ -135,3 +135,7 @@ because only a tablet shows whether its scene graph reports frames.
     the line shows, then have it move and offer a draw with that move.
     The premove goes at once, and the band should be left with neither
     the offer nor the line, and no trace of either on the panel.
+24. With premoves on, queue a premove and open Moves. Have the second
+    account send "Good luck" and then move. The premove goes behind
+    Moves; close Moves, and "Good luck" should still be on the band. It
+    goes with your next move after that.
