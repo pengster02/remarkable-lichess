@@ -3953,6 +3953,25 @@ on firmware that has an Inter, but `tst_theme_tokens.qml` pins the name
 "Inter" and the subset recipe rebuilds the files byte for byte, so it is
 a tablet check instead (step 20 of `TABLET_CHECKLIST.md`).
 
+Round 301 ran the 6.7.3 emulator against a stand-in that talks and
+offers a draw (OPPONENT_SAYS "0:Hi there;2:Good luck", OPPONENT_OFFERS
+4:draw, ANALYSIS). "Opp: Hi there" was on the board's band as it
+opened and gave way to "Opp: Good luck" with Opp's reply to e4. Game
+actions' "You too!" sent one chat line and showed as sent. Opp's fourth
+ply came with "Draw offered", Accept and Decline on the band, and the
+Actions button read "Draw offer"; Accept sent one `draw/true`, the card
+read "Draw by agreement", and "Good game" sent one line. Review game
+showed the clocks and the analysis summary; at 2... Nc6 the cloud eval
+read "Cloud +0.2 · best 3. d5" with its arrow, Explore played 3. d5,
+the opening explorer asked Masters and then Lichess for the moves after
+e4 b6 d4 Nc6 d5 (ten moves, then twelve, the dialog grown to fit them),
+and Try played Nd4. Lines held "3. d5 Nd4", still there once Review was
+reopened from History. From History the subtitle has no "Draw by
+agreement": lila exports every agreed, repeated or fifty-move draw as
+status "draw", so only the live board's last frame, which keeps the
+accepted offer's flag, can name it, and the archive leaves the reason
+out rather than guess. The log had only round 300's two glyph warnings.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
