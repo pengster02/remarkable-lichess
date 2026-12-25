@@ -3525,6 +3525,44 @@ are values no caller passes; round 270's ternary count found the first.
 - Full suite: 4691/4691 on Qt 6.4.2 and 6.12.1, no binding loop or
   script error.
 
+Round 278 took an independent review of rounds 275-277. It found nothing
+in 5588580: no caller passed the removed options, and `T.Button`'s
+`icon.color` is transparent unless set, so the old colour always fell
+through to the label's. In the chat line it found three things.
+- Round 276's notice case held only for moves made elsewhere. Sending a
+  move from the tablet takes the notice away at once (`submitMove`), so
+  the line got room, read as in view when the move's board landed, and
+  went after showing for one round trip. The board now records, as you
+  send a move, the line and whether it was in view (`chatLineAtMove`),
+  and that move's board judges by the record. A move made elsewhere is
+  still judged by the band as it stands.
+- The record also mends a reconnection: such a board sets the stream
+  state before the offer flags, so a line shown beside "Reconnecting…",
+  where the offer's buttons had stepped aside, read as covered and stayed
+  a move longer. And a line that arrives while your move travels is no
+  longer taken by that move's board; it stays until your next move.
+- Kept as it is: a line sent with an offer and never shown, when you end
+  the game without answering it, is on the result card ("Rival: draw?"
+  after a mate). Before round 276 it went unseen; the card is the first
+  place it can be read.
+- Tests, additive, in tst_live_chat.qml: helpers `sendNf3` and `landNf3`
+  (a move made on this board, and Lichess's board for it), and
+  test_lineGoesWithTheMoveYouSendHere,
+  test_lineOutlastsANoticeThatHidItWhenYouMoveHere,
+  test_lineThatCameWhileYourMoveTravelledOutlastsIt and
+  test_lineSeenWhileReconnectingGoesWithYourMove. The last three fail at
+  head; the file passes 84/84 with the fix. Dropping the record, or its
+  line comparison, fails them. Dropping either the record's reset at a
+  new position or its check that it was taken at the shown position
+  passes: each covers the other.
+- Emulator, rcc from this tree: at 405 px the rejection notice leaves the
+  line room, so the hidden case shows only on the suite's 954 px canvas.
+  e4 retried after "Move rejected" cleared the "Opp: Good luck" it was
+  played beside, and the app log had no warning.
+- Full suite: 4695/4695 on Qt 6.4.2 and 6.12.1, no binding loop or
+  script error. qmllint, with the settings under "Run locally", reports
+  nothing in `frontend/ui`.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
