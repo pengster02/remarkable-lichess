@@ -371,6 +371,63 @@ TestCase {
         compare(line.text, "")
     }
 
+    // 1. e4 with Black to move, and Nf3 queued as a premove.
+    function openWithNf3Premoved(extra) {
+        var state = {fen: afterE4, turn: "black", last_move: ["e2", "e4"], legal_moves: [],
+                     position_history: [start, afterE4], move_history: ["e4"]}
+        if (extra) for (var key in extra) state[key] = extra[key]
+        endpoint.reply(snapshot(state))
+        verify(waitForRendering(board))
+        board.premovesEnabled = true
+        board.onBoardGesture("g1", "f3")
+        compare(board.pendingPremove.to, "f3")
+    }
+
+    // Black's e5, which sets the premove off, and the MakeMove it sent.
+    function replyE5(extra) {
+        var state = {fen: afterE5, turn: "white", appended_move: "e5", last_move: ["e7", "e5"],
+                     position_history: undefined, move_history: undefined}
+        if (extra) for (var key in extra) state[key] = extra[key]
+        endpoint.reply(snapshot(state))
+        var moves = endpoint.sentMessages.filter(function(message) { return message.type === "MakeMove" })
+        compare(moves.length, 1)
+        return moves[0]
+    }
+
+    // A premove goes as the opponent's board comes, before it is drawn: an
+    // offer that board brings hid a line you could see only after the
+    // premove went, so the premove's board takes the line.
+    function test_aPremoveTakesALineSeenBeforeTheirMoveBroughtAnOffer() {
+        openWithNf3Premoved()
+        var line = findChild(board, "chatLineText")
+        chatLine("Good luck")
+        verify(waitForRendering(board))
+        verify(line.visible && line.width > 0)
+        var move = replyE5({draw_offered_by_opponent: true})
+        verify(!(line.visible && line.width > 0))
+        landNf3(move)
+        compare(line.text, "")
+    }
+
+    // And a line an offer hid until that board, which shows it (here by
+    // reconnecting, which sets the offer aside), had not been seen as the
+    // premove went: its board leaves the line, and your next move takes it.
+    function test_aPremoveLeavesALineTheirMoveUncovered() {
+        openWithNf3Premoved({draw_offered_by_opponent: true})
+        var line = findChild(board, "chatLineText")
+        chatLine("Draw?")
+        verify(waitForRendering(board))
+        verify(!(line.visible && line.width > 0))
+        var move = replyE5({draw_offered_by_opponent: true, game_stream_connected: false})
+        verify(line.visible && line.width > 0)
+        landNf3(move, {game_stream_connected: true})
+        compare(line.text, "Rival: Draw?")
+        advance(afterNc6, "white", "Nc6", "b8", "c6")
+        compare(line.text, "Rival: Draw?")
+        advance(afterBb5, "black", "Bb5", "f1", "b5")
+        compare(line.text, "")
+    }
+
     // Only the open game's chat reaches the board; another game starts clean.
     function test_otherGamesChatIsIgnored() {
         open()

@@ -385,12 +385,13 @@ Rectangle {
                 restart()
                 return
             }
+            var lineInView = boardScreen.chatLineInView()
             var lost = boardScreen.takebackLostMessage
             var seen = boardSinceOverdue
             boardScreen.stopTakebackWatch()
             boardScreen.takebackUnconfirmed = !seen
             if (lost.length > 0) boardScreen.boardNotice = {text: lost, positionBound: true}
-            boardScreen.executePendingPremove()
+            boardScreen.executePendingPremove(lineInView)
         }
     }
 
@@ -432,9 +433,10 @@ Rectangle {
                 restart()
                 return
             }
+            var lineInView = boardScreen.chatLineInView()
             boardScreen.settleLostMove(false)
             boardScreen.lostMoveUnconfirmed = true
-            boardScreen.executePendingPremove()
+            boardScreen.executePendingPremove(lineInView)
         }
     }
 
@@ -552,7 +554,8 @@ Rectangle {
     // was lost to may still stand, so its answers are not held past that.
     // Returns whether a lost answer's message is taken care of here: told
     // when the wait ends with nothing shown, never once the takeback showed.
-    function settleTakebackRequest(msg, pending) {
+    // lineInView: as executePendingPremove's.
+    function settleTakebackRequest(msg, pending, lineInView) {
         var asks = pending.intent !== undefined ? boardScreen.asksTakeback("Takeback", pending.intent)
                                                 : pending.accept !== false
         var completed = msg.type === "GameActionCompleted"
@@ -572,7 +575,7 @@ Rectangle {
             return lost
         }
         boardScreen.stopTakebackWatch()
-        boardScreen.executePendingPremove()
+        boardScreen.executePendingPremove(lineInView)
         return lost
     }
 
@@ -1951,7 +1954,14 @@ Rectangle {
                 throughOwnMove: ownMoveOut === true}
     }
 
-    function executePendingPremove() {
+    // Plays a queued premove that came due: from each board of this game,
+    // once applied, and as a wait that held your moves ends. lineInView:
+    // whether the opponent's chat line was in view before the caller changed
+    // the screen (a board's offers or reconnection, a wait's notice). The
+    // premove goes before any of that is drawn, so its board judges the line
+    // by what you saw as it went (chatLineAtMove). Left out where nothing
+    // changed since the last frame (a piece chosen for the premove).
+    function executePendingPremove(lineInView) {
         if (boardScreen.pendingPremove === null || moveRequestGate.pending !== null ||
                 boardScreen.turn !== boardScreen.yourColor || boardScreen.exploring ||
                 boardScreen.ownMovesHeld) return
@@ -1968,8 +1978,10 @@ Rectangle {
                 var declined = boardScreen.boardNotice !== null && boardScreen.boardNotice.takebackDeclined === true
                     ? boardScreen.boardNotice : null
                 // Sent as it stands, unconfirmed (see requestMove).
-                if (boardScreen.submitMove(queued.from, queued.to, queued.promotion) && declined)
-                    boardScreen.boardNotice = Object.assign({}, declined, {throughOwnMove: true})
+                if (!boardScreen.submitMove(queued.from, queued.to, queued.promotion)) return
+                if (typeof lineInView === "boolean")
+                    boardScreen.chatLineAtMove = Object.assign({}, boardScreen.chatLineAtMove, {inView: lineInView})
+                if (declined) boardScreen.boardNotice = Object.assign({}, declined, {throughOwnMove: true})
                 return
             }
         }
@@ -4438,6 +4450,9 @@ Rectangle {
 
     function handleMessage(msg) {
         if (msg.type === "BoardState") {
+            // As drawn before this board: a premove it sets off goes before
+            // the board's changes are (executePendingPremove).
+            var lineInViewBefore = boardScreen.chatLineInView()
             var nextLastMove = msg.last_move || null
             var nextGameId = msg.game_id || ""
             var gameChanged = boardScreen.gameId !== nextGameId
@@ -4837,7 +4852,7 @@ Rectangle {
                         queued.previewRequestId === msg.resolved_move_request_id))) boardScreen.cancelPremove()
                 boardScreen.rollbackMovePreview()
             }
-            boardScreen.executePendingPremove()
+            boardScreen.executePendingPremove(lineInViewBefore)
         } else if (msg.type === "PlayerStatuses") {
             if (msg.game_id !== boardScreen.gameId) return
             var players = msg.players || []
@@ -4868,8 +4883,10 @@ Rectangle {
             if (msg.game_id !== boardScreen.gameId || boardScreen.awaitingBoard ||
                     boardScreen.gameOver || pendingAction === null ||
                     msg.request_id !== pendingAction.request_id || msg.action !== pendingAction.action) return
+            var lineInView = boardScreen.chatLineInView()
             boardScreen.pendingActionRequest = null
-            var toldLater = msg.action === "Takeback" && boardScreen.settleTakebackRequest(msg, pendingAction)
+            var toldLater = msg.action === "Takeback" &&
+                boardScreen.settleTakebackRequest(msg, pendingAction, lineInView)
             var declinedFirst = msg.type === "GameActionFailed" && msg.action === "Takeback" &&
                 msg.outcome_unknown !== true && boardScreen.takebackGoneBeforeCancel !== null &&
                 boardScreen.takebackGoneBeforeCancel === boardScreen.livePositionId
