@@ -3380,6 +3380,24 @@ ternaries, 2,886 arms. The suite took all but 110 of them.
   4,686 tests each, no failure, binding loop or script error. qmllint,
   with the settings under "Run locally", reports nothing.
 
+Round 271 marked the right-hand side of every `&&` and `||` in
+`frontend/ui` (2,555 of them) to see which the suite never evaluates,
+because the left side always decided or the line never ran. 94 are never
+evaluated, and none needs a test:
+- 87 are fallbacks such as `msg.message || "..."` or `msg.games || []`
+  for fields the backend always sends, `requestedGameId || gameId` where
+  the requested id is always set, and lookups that always find a row;
+- two are `BoardToolButton`'s own icon colour, which no tool button
+  sets, so its icon always takes the label's colour;
+- five are cases a desktop test cannot make: a touch cancel or a
+  passive grab taken over (`MovedPressGuard`), the tablet's refresh
+  plugin (`EinkRefreshArea`), a carried press in `DoubleTapGuard` (which
+  belongs with `tst_double_tap`), and History's place kept on a page
+  showing only "Load older games", which no visit to Review can start
+  from.
+The marked copy passed all 61 test files on Qt 6.12.1. No app or test
+file changed.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
