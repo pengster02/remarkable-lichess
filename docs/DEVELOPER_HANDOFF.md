@@ -3700,6 +3700,11 @@ when d7-d6 landed. Neither run logged a warning. The stand-in cannot send
 a line mid-turn, before the opponent's move, so the case of a line that
 came behind Moves and then saw a premove go stays with the suite.
 
+Round 287 ran the full suite at 7fab8fa on Qt 6.8.3 and 6.9.3: 4704/4704
+on each (round 285's six rows included), no binding loop or script
+error. The cover record now passes on all four Qt versions the suite
+runs under.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
