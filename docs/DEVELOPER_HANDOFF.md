@@ -4167,6 +4167,19 @@ as the kill never reached the backend and was not kept (unsaved lines live
 only for the session; see round 203), and the file it would have joined
 was left intact. No app, backend or test change was needed.
 
+Round 312 took takeback proposals across the same tap-close (patched
+AppLoad, emulator). With OPPONENT_OFFERS=2:takeback and REPLY_AFTER=8, Opp
+played 1… b6 and proposed a takeback while the frontend was closed; on
+reopening, Home read "Your move" and the board showed "Takeback offered"
+with Accept and Decline, and Accept took the board back to 1. e4 with
+"Waiting for opponent". The player's own proposal: after 1. e4 b6, Offer
+takeback, then a tap on X. With ANSWER_AFTER=12 and TAKEBACK_ANSWERS=yes,
+Opp agreed while closed and the reopened board showed the start position
+and "Your move". With ANSWER_AFTER=30 and TAKEBACK_ANSWERS=no, reopening
+before the answer showed "Takeback pending" in the bar, and when Opp
+declined the status read "Your move · Takeback declined" and the bar went
+back to Actions. No change was needed.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
