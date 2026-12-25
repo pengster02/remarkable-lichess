@@ -3720,6 +3720,11 @@ Neither run logged a warning. The stock monkey at 7fab8fa (seeds
 harvest of 90 types and 1607 messages) and the touch monkey (seeds
 28511-28514: 3598, 3614, 3629 and 3591 steps) all passed with no
 warning; quick re-taps were swallowed 45/45, 42/42, 50/50 and 39/39.
+The same run with Game actions open in place of Moves, at 7fab8fa, kept
+"Opp: Good luck" on the band once the menu closed. While it was open,
+both sides' first moves turned its Abort into Offer draw and Offer
+takeback, moving Close from y 254 to 311 on the 405x540 window; Close
+was tapped where it then stood. No warning was logged.
 
 ## Run locally
 
