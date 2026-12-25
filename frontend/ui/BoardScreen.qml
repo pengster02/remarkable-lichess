@@ -4531,8 +4531,13 @@ Rectangle {
                 boardScreen.captureHistory = null
             }
             boardScreen.gameId = nextGameId
-            // The opponent's chat line stays until your next move lands.
-            if (!gameChanged && positionChanged && msg.turn !== chessDisplay.verifiedSide(msg.your_color))
+            // The opponent's chat line stays until your next move lands. A
+            // takeback that leaves them to move is no move of yours: the line
+            // they sent with the proposal sat behind its Accept and Decline.
+            var newPly = boardScreen.plyOf(msg.fen)
+            var tookBack = newPly >= 0 && newPly < boardScreen.plyOf(boardScreen.liveFen)
+            if (!gameChanged && positionChanged && !tookBack &&
+                    msg.turn !== chessDisplay.verifiedSide(msg.your_color))
                 gameChat.clearLine()
             boardScreen.livePositionId = msg.position_id
             boardScreen.awaitingGameStart = awaitingStart

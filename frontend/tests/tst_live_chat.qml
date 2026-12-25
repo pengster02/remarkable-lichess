@@ -173,6 +173,70 @@ TestCase {
         compare(line.text, "")
     }
 
+    // An accepted takeback is no move of yours. A line the opponent sent
+    // with their proposal waits behind its Accept and Decline, and shows
+    // once the board goes back, one ply or two, until your move lands
+    // (round 275).
+    function test_lineOutlastsAnAcceptedTakeback() {
+        open({takeback_offered_by_opponent: true})
+        var line = findChild(board, "chatLineText")
+        var answer = findChild(board, "offerResponse")
+        chatLine("Good luck")
+        compare(line.text, "Rival: Good luck")
+        verify(answer.visible)
+        verify(!line.visible)
+        // Accepted on your turn: Lichess goes back over the opponent's e5.
+        endpoint.reply(snapshot({fen: afterE4, turn: "black", legal_moves: [], last_move: ["e2", "e4"],
+                                 position_history: [start, afterE4], move_history: ["e4"]}))
+        compare(board.liveFen, afterE4)
+        verify(!answer.visible)
+        compare(line.text, "Rival: Good luck")
+        verify(line.visible)
+        verify(waitForRendering(line))
+        verify(!line.truncated)
+        // The opponent plays again, and the line goes when your move lands.
+        open()
+        compare(line.text, "Rival: Good luck")
+        advance(afterNf3, "black", "Nf3", "g1", "f3")
+        compare(line.text, "")
+
+        // Accepted on their turn: back over your move too, two plies, and
+        // it is their turn again.
+        chatLine("Sorry, wrong square")
+        endpoint.reply(snapshot({fen: afterNf3, turn: "black", legal_moves: [], last_move: ["g1", "f3"],
+                                 position_history: [start, afterE4, afterE5, afterNf3],
+                                 move_history: ["e4", "e5", "Nf3"], takeback_offered_by_opponent: true}))
+        verify(answer.visible)
+        endpoint.reply(snapshot({fen: afterE4, turn: "black", legal_moves: [], last_move: ["e2", "e4"],
+                                 position_history: [start, afterE4], move_history: ["e4"]}))
+        compare(board.liveFen, afterE4)
+        verify(!answer.visible)
+        compare(line.text, "Rival: Sorry, wrong square")
+        verify(line.visible)
+    }
+
+    // Back to the start: with Black you accept White's takeback of 1. e4
+    // e5, proposed on their turn, and the board is at its first position.
+    function test_lineOutlastsATakebackToTheStart() {
+        open({your_color: "black", turn: "white", legal_moves: [], takeback_offered_by_opponent: true})
+        var line = findChild(board, "chatLineText")
+        chatLine("Sorry, misclick")
+        compare(line.text, "Rival: Sorry, misclick")
+        endpoint.reply(snapshot({your_color: "black", fen: start, turn: "white", legal_moves: [], last_move: null,
+                                 position_history: [start], move_history: []}))
+        compare(board.liveFen, start)
+        verify(!findChild(board, "offerResponse").visible)
+        compare(line.text, "Rival: Sorry, misclick")
+        verify(line.visible)
+        // White plays again, and the line goes when your reply lands.
+        endpoint.reply(snapshot({your_color: "black", fen: afterE4, turn: "black", legal_moves: [],
+                                 last_move: ["e2", "e4"], position_history: [start, afterE4], move_history: ["e4"]}))
+        compare(line.text, "Rival: Sorry, misclick")
+        endpoint.reply(snapshot({your_color: "black", turn: "white", legal_moves: []}))
+        compare(board.liveFen, afterE5)
+        compare(line.text, "")
+    }
+
     // Only the open game's chat reaches the board; another game starts clean.
     function test_otherGamesChatIsIgnored() {
         open()

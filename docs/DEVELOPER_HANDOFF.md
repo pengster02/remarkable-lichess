@@ -3443,6 +3443,40 @@ change, 87b378c) and the stand-in Lichess, in a 405×540 window.
   sign in" with all three steps and their details.
 - The app log had no warning or QML error.
 
+Round 275 played New game's three routes, chat, offers and a checkmate in
+the AppLoad emulator (head rcc, real backend, stand-in, 405×540), and
+fixed the one defect it found.
+- Quick pairing 10+0 waited for an opponent, then opened the board. Before
+  a move Game actions offered Abort and the chat presets; Hello was sent
+  and marked sent. Abort asked again and showed "Aborted" with New
+  opponent.
+- Play the computer, level 3, as Black: the takeback went back over e5,
+  Game actions then offered Abort, not Resign, and the card left out New
+  opponent.
+- Challenge a friend as Black (the side was remembered) waited for a
+  reply and opened once accepted. A draw offer showed "Draw pending" until
+  the opponent's move declined it; Offer draw then stayed hidden, as
+  lila's 20-ply rule has it. Resign read "You lost · Black resigned".
+- History listed the three games; Home said "No games in progress".
+- Defect: a line the opponent sent with a takeback proposal ("Good luck")
+  was never seen. It sat behind Accept and Decline, which take the chat
+  line's place, and accepting cleared it: the board went back to the
+  opponent's turn, which BoardScreen read as your move landing. It now
+  keeps the line when the new position has fewer plies than the shown
+  one, so the line shows after the accept and goes when your next move
+  lands, as README says. Built into the rcc, the emulator showed "Opp:
+  Good luck" after the accept and after the opponent's replayed e5, and
+  cleared it on Bc4; Qh5 and Qxf7# then read "You won · Checkmate" with
+  the end presets.
+- Tests, additive, in tst_live_chat.qml:
+  test_lineOutlastsAnAcceptedTakeback (one ply back on your turn, two on
+  theirs) and test_lineOutlastsATakebackToTheStart (as Black, back to the
+  first position). Both fail at head; the second also fails with `> 0`
+  in place of `>= 0` in the new check.
+- Full suite with the fix and the first test: 4687/4687 on Qt 6.4.2 and
+  6.12.1, no binding loop or script error; tst_live_chat with both tests
+  77/77 on both. The app log had no warning in any of the three runs.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
