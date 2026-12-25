@@ -3815,6 +3815,18 @@ false` taken out, `tst_board_prompts` failed ("the page closes as the game
 ends"), so the suite already holds the close the record relies on, and no
 test was added.
 
+Round 294 checked two more things rounds 285 and 293 rest on. The cover
+record assumes Moves and Game actions hide the status band. Both loaders
+fill the whole board screen in every layout, landscape included, so the
+assumption holds there too. Second, the stand-in's `OPPONENT_SAYS_DURING`
+when `GAMES` plays more than one game: `fresh()` reads it again for each
+game, and each game times its lines from its own board stream's first
+opening. A scratch stand-in test (not committed) used `GAMES=2` with lines
+at 0.2 s and 2 s, and the first game ended before its 2 s line. Reopening
+the first board did not time the lines again. The second game said both
+lines on its own schedule, and the first game's late line went to neither
+room. Nothing changed.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
