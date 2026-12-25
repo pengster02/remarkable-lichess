@@ -3425,6 +3425,24 @@ Round 273 backtested 3d6bddf (the app as of c4c9638).
   since round 266's run (1,691), and nothing found in `Cargo.lock`.
 - Both patches in `docs/proposed-test-changes/` still apply.
 
+Round 274 ran the app in the AppLoad emulator: the packaged rcc built at
+5b49b36 (the app as of c4c9638), the real backend (built after its last
+change, 87b378c) and the stand-in Lichess, in a 405×540 window.
+- Home showed the game and ratings. The board opened from its row; e4 and
+  d4 went to the stand-in, its answers came back, and Game actions read as
+  before.
+- Resign asked again, sent one `resign`, and the result card read "You
+  lost · White resigned" with the end presets above it.
+- Review game opened the export: "Loss vs Opp (1580)", the moves with
+  their clocks, and stepping to 2. d4 marked it on the sheet and board.
+  Back led to History with the game, and Home said "No games in
+  progress".
+- Settings showed both pages, and a switch saved both ways in
+  `settings.json`. Sign out asked again, revoked the token once
+  (`DELETE /api/token`), removed the sign-in file and opened "Scan to
+  sign in" with all three steps and their details.
+- The app log had no warning or QML error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
