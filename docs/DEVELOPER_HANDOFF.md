@@ -4029,6 +4029,13 @@ of 20 such runs passed, and the full suite passed 4,704 of 4,704 on 6.9.3
 (1,443 s) and 6.8.3 (1,409 s), the versions nearest the tablet's, with no
 binding loop or script error. No app change.
 
+Round 305 ran the UI audit on Qt 6.9.3 and 6.8.3 with OpenGL's threaded
+loop, at a copy matching head's code. Each found nothing in 51 states,
+with the same text and target counts in every state and the same lists
+of font sizes and target heights as the 6.7.3 OpenGL run of round 302;
+the share of dark or coloured pixels in a state differed by at most
+0.012 percentage points.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
