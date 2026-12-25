@@ -4086,6 +4086,23 @@ with a backend gap found while reading the same path: a real-time
 challenge held when the backend dies leaves no `lost-challenges.json`
 record. No app change.
 
+Round 308 froze the backend (SIGSTOP) instead of killing it, since
+AppLoad's `sendMessageTo` sends on the GUI thread with a blocking `send`:
+a backend that stops reading would, once the socket's send buffer filled,
+freeze AppLoad, and on a tablet xochitl with it. With the default 208 KiB
+buffer, 70 to 139 unread messages fill it (bodies of 1000 down to 60
+bytes, measured on a socket pair). In the emulator, e4 played on a board
+with the backend stopped read "Submitting e4" for the two minutes it
+stayed stopped, with the pawn still on e2 and nothing else sent: the board
+sends nothing on a timer, and Home only its 25 s challenge sweep while a
+real-time invitation is listed. Resumed, the backend read the queued move
+and played it, and the board showed e4 and the stand-in's reply. The
+backend's read loop awaits only task aborts and local work
+(`appload-client` runs `handle_message` inline before its next `recv`):
+each Lichess request runs in a spawned task, and of the four places a task
+takes the backend lock, none waits on the network while holding it. No app
+change.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
