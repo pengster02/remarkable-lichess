@@ -8647,6 +8647,15 @@ case that matters: there, look at Review's judged-move row and opening
 line, the first to be cut by a pixel or two, and at the widths listed
 under round 234. Round 234 also says how to measure Review's fits exactly.
 
+On the same pass, close the app with AppLoad's X (rounds 306–316). In the
+emulator a tap unloads only the app's screens and leaves the backend
+following the games, and a press and hold ends both. Check that the
+tablet's AppLoad does the same: a move and a draw offer made while the app
+is closed should be on the board when it reopens, a seek should be
+withdrawn as the app closes, a correspondence challenge should stay on
+Home under "Sent challenges", and after a press and hold the backend
+should be gone while the sign-in and settings stay.
+
 Five changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
 All were checked here; none is applied:

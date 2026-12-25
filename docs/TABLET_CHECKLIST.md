@@ -147,3 +147,28 @@ because only a tablet shows whether its scene graph reports frames.
     account send "Good luck" and then move. The premove goes behind
     Moves; close Moves, and "Good luck" should still be on the band. It
     goes with your next move after that.
+
+## Closing the app (rounds 306–316)
+
+In the emulator, a tap on AppLoad's X unloads the app's screens and leaves
+its backend running, still following the games; a press and hold ends
+both. These steps check that the tablet's AppLoad does the same.
+
+25. In a live game, tap X. Have the second account move and offer a draw,
+    then reopen the app from AppLoad's list and open the game. The board
+    should show the move, "Your move", and "Draw offered" with Accept and
+    Decline.
+26. Tap X again and have the second account send a chat line. The
+    reopened board shows no line: a known gap that only the backend can
+    close (round 313).
+27. On New game, tap Find an opponent, then tap X. Reopened, Home lists
+    no new game, and Lichess should pair nobody with the account. Then
+    challenge the second account to a correspondence game, tap X and
+    reopen: Home lists it under "Sent challenges" with Withdraw.
+28. Press and hold X. The backend should end, so this prints nothing:
+
+    ```bash
+    pgrep -f backend/entry
+    ```
+
+    Reopened, the app is still signed in, with the same settings.
