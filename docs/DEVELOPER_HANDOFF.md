@@ -3841,6 +3841,29 @@ but run alone three times on each tree it gave the same counts on both
 (7 moves, no offer). The difference is timing under a long batch, not the
 app.
 
+Round 296 ran the soaks at head (97bc18f). The screen soak passed on Qt
+6.12.1 in 280 s (readings 123, 136, then 137 MB to the end) and on 6.4.2
+in 320 s (123 to 131 MB), with no warnings. The chooser soak's 800 rounds
+passed on both. From its round-50 reading the kept chooser grew 7 MB on
+6.12.1 (87 s) and 9 MB on 6.4.2 (224 s); a chooser made each round grew
+4 MB and none. On 6.4.2 alone a kept chooser gets slower every round: a
+3,200-round run took 3 s for its first 50 rounds and 47 s for the 50 up
+to round 950, while its memory rose only from 70 to 81 MB. Scratch tests
+traced it to the default mode of `EinkPagedFlickable`, which every dialog
+uses. Its `pageBlocks` binding reads each row's `visible`, `height` and
+`y`, so it runs again as each row is added, removed or laid out: about
+158 times for a change of 30 to 49 rows, on every Qt version. On 6.4.2
+each run gets slower over the pager's life. Switching off the dialog's
+moved-row check, its every-frame look or its page stops changes nothing,
+and taking the block scan out of a bare pager keeps it level. A pager
+made anew, the row mode (Home, History, Settings, Review), lists that fit
+one page, and Qt 6.8.3, 6.9.3 and 6.12.1 all stay level. The tablet's Qt
+is 6.7 or later, so only the emulator image (6.4) shows it. On 6.12.1 the
+scans add 10 to 25 ms to a change of 30 to 49 rows; with 8 to 15 rows a
+change takes 13 ms with or without them. The dialogs in this mode show
+short lists (the explorer at most 12 moves), so the pager is unchanged:
+scanning once a frame instead would let its page plan lag the layout.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
