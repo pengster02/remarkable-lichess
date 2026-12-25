@@ -3972,6 +3972,37 @@ status "draw", so only the live board's last frame, which keeps the
 accepted offer's flag, can name it, and the archive leaves the reason
 out rather than guess. The log had only round 300's two glyph warnings.
 
+Round 302 ran the UI audit and the full suite at ad38037 on Qt 6.7.3 with
+the renderer the emulator uses: OpenGL (Mesa llvmpipe) on Xvfb through
+xcb, a threaded render loop and distance-field text, where every earlier
+audit and suite used the software renderer. The audit found nothing in
+its 51 states, as did a software rerun of the same copy. Every text and
+target measure matched between the two; only ink differed, by at most
+0.4% of a state's pixels, from antialiasing and the board's colours. The
+suite passed 4,703 of 4,704 in 1,239 s, with no binding loop or script
+error. The one failure, `test_aGameMovedAwayMidPressOpensNothing`, came
+back in about half of whole-file runs there. A frame log showed why. The
+wait that timed out was `settle()` in `init()`, which QtTest reports under
+the next test's name, and no item asked for a frame in that test at all.
+The test before ends with `home.ongoingGames = []`, drawn in the
+`wait(0)` QML TestCase runs between tests, and `init()`'s resets change
+nothing on screen. On the basic render loop, with OpenGL as with the
+software renderer, a second frame followed that change in every run
+traced and `init()`'s wait got it. On the threaded loop none did: the
+wait passed only when the render thread swapped the first frame after the
+wait began, and timed out after 5 s when the swap came while `init()` ran.
+(An idle wait for a frame gets none on any of the three.) Asking the
+window for a frame first (`home.Window.window.update()`) passed 10 of 10
+whole-file runs on the threaded loop, and with it the full suite passed
+4,704 of 4,704 there (1,342 s); the file also passed on 6.4.2 and 6.12.1
+with the software renderer. The helper judges the work, so the
+change waits as `docs/proposed-test-changes/home-moved-cards-frame.patch`.
+It applies to head and alongside `test-only-app-code.patch`, which also
+changes this file, in either order. No other test file asserts a
+rendering wait in `init()`. The app is not at fault: Home asked for a
+frame after every change that altered the screen, and the threaded loop
+drew each one.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -8386,7 +8417,7 @@ case that matters: there, look at Review's judged-move row and opening
 line, the first to be cut by a pixel or two, and at the widths listed
 under round 234. Round 234 also says how to measure Review's fits exactly.
 
-Three changes to files that judge the work wait for the owner, as patches
+Four changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
 All were checked here; none is applied:
 - `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
@@ -8411,6 +8442,12 @@ All were checked here; none is applied:
   for, and History's `filterSummary()`, which the screen no longer shows.
   The tests lose only lines that set or read Home's state, and read what
   the screen shows in place of the other two.
+- `home-moved-cards-frame.patch`, for a flake on threaded render loops
+  (round 302): `settle()` in `tst_home_moved_cards.qml` asks the window
+  for a frame before it waits, so `init()`'s wait no longer times out
+  when the previous test's last change was drawn between tests. On Qt
+  6.7.3 with OpenGL, about half of whole-file runs failed without it, and
+  10 of 10 runs and the full suite passed with it.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.

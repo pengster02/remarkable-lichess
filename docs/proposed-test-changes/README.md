@@ -2,8 +2,9 @@
 
 These patches change files that judge the work, so they wait for the
 owner's approval rather than going in directly. Each applies to the branch
-as it stands, and they touch no file in common, so any or all of them can
-go in, in any order:
+as it stands, and any or all of them can go in, in any order. Two of them
+change `tst_home_moved_cards.qml`, in different places; they were applied
+both ways round and give the same file:
 
 ```bash
 git apply docs/proposed-test-changes/qr-code-retry-grabs.patch
@@ -15,6 +16,10 @@ git apply docs/proposed-test-changes/monkey-hidden-and-deleted-targets.patch
 
 ```bash
 git apply docs/proposed-test-changes/test-only-app-code.patch
+```
+
+```bash
+git apply docs/proposed-test-changes/home-moved-cards-frame.patch
 ```
 
 - `qr-code-retry-grabs.patch` (`frontend/tests/tst_qr_code.qml`): the
@@ -54,5 +59,21 @@ git apply docs/proposed-test-changes/test-only-app-code.patch
   `activeFilterSummary()`, which is what shows and still tells every filter
   setting apart. The full suite passes with it on Qt 6.12.1 and 6.4.2, and
   qmllint reports nothing.
+- `home-moved-cards-frame.patch` (`frontend/tests/tst_home_moved_cards.qml`):
+  `settle()` asks the window for a frame before it waits for one.
+  `init()` calls it after resetting lists that are often empty already,
+  so it can wait when nothing changed on screen. The previous test's last
+  change, `home.ongoingGames = []`, is drawn in the `wait(0)` QML TestCase
+  runs between tests. The basic render loop then draws a second frame,
+  which the wait gets; a threaded loop (Qt 6.7.3 with OpenGL on Xvfb,
+  round 302) draws none, so the wait passes only when the render thread
+  swaps the first frame after the wait began. About half of whole-file
+  runs there failed so, in `test_aGameMovedAwayMidPressOpensNothing`, the
+  name QtTest gives the next test's `init()`. With the patch, 10 of 10
+  whole-file runs passed there, the full suite passed 4,704 of 4,704 on
+  that loop, and the file passed on 6.4.2 and 6.12.1 with the software
+  renderer. A change that was waiting to be drawn is drawn in the same
+  frame as before; only a wait with nothing to draw now gets a frame. No
+  other test file asserts a rendering wait in `init()`.
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

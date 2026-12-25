@@ -1,0 +1,17 @@
+diff --git a/frontend/tests/tst_home_moved_cards.qml b/frontend/tests/tst_home_moved_cards.qml
+index 7cbd0c4..70675bc 100644
+--- a/frontend/tests/tst_home_moved_cards.qml
++++ b/frontend/tests/tst_home_moved_cards.qml
+@@ -63,7 +63,12 @@ TestCase {
+     }
+     // The layout after a list change runs in the next frame, and Home's
+     // look at what it moved runs right after, before any later press.
++    // The window is asked for a frame so that one comes even when nothing
++    // changed since the last: init() resets lists that are often empty
++    // already, and on a threaded render loop the previous test's last
++    // change can be drawn between tests, before the wait starts.
+     function settle() {
++        home.Window.window.update()
+         verify(waitForRendering(home))
+         wait(20)
+     }
