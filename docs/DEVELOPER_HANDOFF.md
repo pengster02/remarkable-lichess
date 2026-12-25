@@ -4003,6 +4003,16 @@ rendering wait in `init()`. The app is not at fault: Home asked for a
 frame after every change that altered the screen, and the threaded loop
 drew each one.
 
+Round 303 ran the stock and touch monkeys on the same threaded OpenGL
+loop (Qt 6.7.3, Mesa llvmpipe on Xvfb) at head, with a harvest taken that
+day after the last app change. The stock monkey passed seeds 32201-32204
+(2,944 to 2,971 steps each) and the touch monkey seeds 32211-32214 (3,592
+to 3,638 steps), with no warning in any log. The touch seeds made 4,648
+finger taps, 206 of them swallowed by a guard, and 587 quick re-taps, 217
+of them swallowed. So the guards that wait for frames (the double-tap
+guard and the moved-card and moved-row guards) passed on a render thread
+as they do on the software renderer.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
