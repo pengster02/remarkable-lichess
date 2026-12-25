@@ -3398,6 +3398,18 @@ evaluated, and none needs a test:
 The marked copy passed all 61 test files on Qt 6.12.1. No app or test
 file changed.
 
+Round 272 ran the monkeys at 2b60e58 (the app as of c4c9638).
+- Stock monkey with a fresh harvest (90 types, 1,593 replies): seeds
+  27201–27202 on 6.12.1 and 27203–27204 on 6.4.2 passed, 2,938–2,967
+  steps each.
+- Touch monkey (round 220's scratch copy) with that harvest: seeds
+  27211–27212 on 6.12.1 and 27213–27214 on 6.4.2 passed, 3,517–3,625
+  steps each. No target hid under a tap.
+- The guard swallowed every quick re-tap it had to (101 of 101 on 6.12.1,
+  97 of 97 on 6.4.2) and none of the 201 slow ones.
+- The only warnings were the app's logs of the backend errors the monkeys
+  inject. No binding loop, no script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
