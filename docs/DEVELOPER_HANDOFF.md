@@ -3705,6 +3705,22 @@ on each (round 285's six rows included), no binding loop or script
 error. The cover record now passes on all four Qt versions the suite
 runs under.
 
+Round 288 put the case round 286 left to the suite in the emulator. The
+stand-in's new `OPPONENT_SAYS_DURING` (SECONDS:text) has Opp type a line
+that long after the board stream opens, between moves; one stand-in test
+was added for it (scripts/tests, additive). With `PLAYER_COLOR=black
+REPLY_AFTER=45 "OPPONENT_SAYS_DURING=15:Good luck"`, a premove e7-e5 was
+queued and Moves opened; "Good luck" came behind Moves, then Opp's b3 set
+the premove off. On the package built at c97b9fc, before round 285, the
+band showed no line once Moves closed: the defect, in the packaged app.
+On the package built at 7fab8fa, "Opp: Good luck" was on the band once
+Moves closed, stayed through Opp's Nc3, and went when d7-d6 landed.
+Neither run logged a warning. The stock monkey at 7fab8fa (seeds
+28501-28504: 2956, 2946, 2956 and 2962 steps, 6.12.1 then 6.4.2, a fresh
+harvest of 90 types and 1607 messages) and the touch monkey (seeds
+28511-28514: 3598, 3614, 3629 and 3591 steps) all passed with no
+warning; quick re-taps were swallowed 45/45, 42/42, 50/50 and 39/39.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
