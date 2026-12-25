@@ -4223,6 +4223,16 @@ challenge was under "Sent challenges" with Withdraw after a close and
 after Stop waiting, and one accepted while closed was on Home as "Your
 move".
 
+Round 316 closed the app straight after a saved choice (patched AppLoad,
+emulator). Blue board squares and Merida pieces picked 0.3 s before a
+tap-close were there on reopening; Green squares and Dark mode picked just
+before a press and hold on X held too, though the hold ended the backend
+and the reopen started a new one. Sign out confirmed 0.2 s before a
+tap-close began: the stand-in logged DELETE /api/token, the saved sign-in
+was gone and the app reopened on "Scan to sign in". A token typed and Sign
+in tapped 0.15 s before a tap-close was tested and kept (POST
+/api/token/test), and the app reopened on Home.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
