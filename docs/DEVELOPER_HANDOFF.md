@@ -3784,6 +3784,22 @@ on any audited screen. The three patches in `docs/proposed-test-changes/`
 touch no file in common; applied one after another to c9fb52f, all three
 went in cleanly, and its README now says they can go in in any order.
 
+Round 292 timed screen compiles again, at 2551a2f against a9d4f1c (round
+248's newer tree), with round 248's method: a scratch test per screen,
+`Qt.createComponent` with Qt's disk cache off, one per process, median of
+5, the two trees taking turns. Only seven UI files differ between them
+(BoardScreen +64 lines net, SettingsScreen -8, five small components);
+the other six screens are the same files. On Qt 6.4.2 (6.12.1 in
+brackets), a9d4f1c to 2551a2f: BoardScreen 395 to 405 ms (265 to 258),
+GameReviewScreen 212 to 203 (140 to 146), HomeScreen 98 to 90 (73 to 73),
+SettingsScreen 85 to 85 (63 to 69), SeekScreen 115 to 117 (82 to 84),
+GameHistoryScreen 84 to 78 (60 to 58), LoginScreen 68 to 68 (54 to 52),
+`main.qml` 115 to 106 (85 to 89). The unchanged screens moved by up to
+9 ms either way, which is this host's noise, and the changed ones moved
+no more, so nothing compiles measurably slower. This host's core (2.1
+GHz) gives about 1.5 times round 248's figures for the same files, so
+compare times only within one run.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
