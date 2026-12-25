@@ -3600,6 +3600,22 @@ the picker is judged by the band as it stands, as a move is.
 - Full suite: 4697/4697 on Qt 6.4.2 and 6.12.1, no binding loop or
   script error; qmllint reports nothing in `frontend/ui`.
 
+Round 281 played round 280's premove cases in the AppLoad emulator: the
+packaged app at 2b7c327 against the stand-in, the player as Black
+(PLAYER_COLOR=black, REPLY_AFTER=30), so a premove waits on Opp's first
+move.
+- "0:Good luck" showed beside "Premove queued · e7-e5"; Opp's e4 came
+  with a draw offer (OPPONENT_OFFERS=1:draw), the premove went, and the
+  band was left with neither the line nor the offer. The package built
+  from feee40e, before round 280, kept "Opp: Good luck" there once the
+  premove declined the offer.
+- "1:Have fun", arriving with Opp's e4, stayed through the premove e5 it
+  came with, and went with the next move, Nc6.
+- Both runs logged no warning. A line uncovered by a reconnecting board
+  has no emulator run: Opp's move would have to reach a board read while
+  the stream is down, which the stand-in's one timed cut
+  (DROP_STREAM_AFTER) does not arrange; the suite's test covers it.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
