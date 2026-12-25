@@ -237,6 +237,58 @@ TestCase {
         compare(line.text, "")
     }
 
+    // A line the opponent sends with an offer sits behind its Accept and
+    // Decline. Your move made without answering ends the offer, not the
+    // line, which then shows until your next move lands (round 276).
+    function test_lineOutlastsAnOfferItCameWith_data() {
+        return [{tag: "draw", offer: {draw_offered_by_opponent: true}},
+                {tag: "takeback", offer: {takeback_offered_by_opponent: true}}]
+    }
+
+    function test_lineOutlastsAnOfferItCameWith(data) {
+        open(data.offer)
+        var line = findChild(board, "chatLineText")
+        var answer = findChild(board, "offerResponse")
+        chatLine("Shall we?")
+        compare(line.text, "Rival: Shall we?")
+        verify(answer.visible)
+        verify(!line.visible)
+        // You play on; your move declines the offer, and the line shows.
+        advance(afterNf3, "black", "Nf3", "g1", "f3")
+        compare(board.liveFen, afterNf3)
+        verify(!answer.visible)
+        compare(line.text, "Rival: Shall we?")
+        verify(line.visible)
+        verify(waitForRendering(line))
+        verify(!line.truncated)
+        // It outlasts the opponent's move and goes when yours lands.
+        advance(afterNc6, "white", "Nc6", "b8", "c6")
+        compare(line.text, "Rival: Shall we?")
+        advance(afterBb5, "black", "Bb5", "f1", "b5")
+        compare(line.text, "")
+    }
+
+    // A status too long beside the line leaves it no room. Your move made
+    // while it was hidden takes the notice away, not the line (round 276).
+    function test_lineOutlastsANoticeThatHidIt() {
+        open()
+        var line = findChild(board, "chatLineText")
+        endpoint.reply({type: "ErrorMsg", message: "Lichess could not take that move just now. Try it again shortly."})
+        chatLine("Good luck")
+        compare(line.text, "Rival: Good luck")
+        verify(waitForRendering(board))
+        compare(line.width, 0)
+        advance(afterNf3, "black", "Nf3", "g1", "f3")
+        compare(line.text, "Rival: Good luck")
+        verify(line.visible && line.width >= line.implicitWidth)
+        verify(waitForRendering(line))
+        verify(!line.truncated)
+        advance(afterNc6, "white", "Nc6", "b8", "c6")
+        compare(line.text, "Rival: Good luck")
+        advance(afterBb5, "black", "Bb5", "f1", "b5")
+        compare(line.text, "")
+    }
+
     // Only the open game's chat reaches the board; another game starts clean.
     function test_otherGamesChatIsIgnored() {
         open()

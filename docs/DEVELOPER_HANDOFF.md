@@ -3477,6 +3477,34 @@ fixed the one defect it found.
   6.12.1, no binding loop or script error; tst_live_chat with both tests
   77/77 on both. The app log had no warning in any of the three runs.
 
+Round 276 looked for other boards that clear the opponent's chat line
+unseen, after round 275's takeback.
+- The line sits in the top status band, and two things leave it out of
+  view: an offer's Accept and Decline take its place, and a status too
+  long beside it (a two-line notice, about 60 characters at 954 px, such
+  as a move failure) leaves it no room. A line sent with a draw or
+  takeback offer, or arriving under such a notice, was cleared by your
+  next move without ever showing: the move ends the offer or the notice
+  and the line together.
+- BoardScreen now clears the line on your move only when it was in view
+  (`chatLineInView`: text, visible, a width); the offer and notice still
+  read the board before the move when this is checked. A hidden line
+  shows from that board on and goes at your next move. A line that
+  showed before an offer covered it also stays one move longer.
+- Other things a board changes (premove, move prompts, notices, Explore's
+  "You played", start presets) were read for the same mistake; none
+  reads a takeback or a covered state as your move.
+- Tests, additive, in tst_live_chat.qml:
+  test_lineOutlastsAnOfferItCameWith (draw and takeback rows) and
+  test_lineOutlastsANoticeThatHidIt; all three fail at head, and the
+  notice test also fails without the width check.
+- Emulator, rcc from this tree: the opponent offered a draw with "Shall
+  we?". The band showed only "Draw offered" with Accept and Decline; Nf3,
+  played without answering, showed "Opp: Shall we?", which stayed
+  through Nc6 and went on Bc4. The app log had no warning.
+- Full suite: 4691/4691 on Qt 6.4.2 and 6.12.1, no binding loop or
+  script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

@@ -72,6 +72,13 @@ Rectangle {
     readonly property var chatPresets: boardScreen.chatPresetGroup === "start" ? gameChat.startPresets
         : boardScreen.chatPresetGroup === "end" ? gameChat.endPresets : []
 
+    // Whether the opponent's chat line is on the status band: an offer's
+    // Accept and Decline take its place, and a status too long beside it
+    // leaves it no room (PlayerBar's accessory slot).
+    function chatLineInView() {
+        return chatLineText.text.length > 0 && chatLineText.visible && chatLineText.width > 0
+    }
+
     // The ply a position stands at, from its move number and side to move;
     // -1 for one without.
     function plyOf(fen) {
@@ -4534,9 +4541,13 @@ Rectangle {
             // The opponent's chat line stays until your next move lands. A
             // takeback that leaves them to move is no move of yours: the line
             // they sent with the proposal sat behind its Accept and Decline.
+            // A move made while the line was out of view (an offer's Accept
+            // and Decline in its place, or a notice leaving it no room; both
+            // still read the board before this one here) takes the offer or
+            // the notice away, not the line, which shows from this board on.
             var newPly = boardScreen.plyOf(msg.fen)
             var tookBack = newPly >= 0 && newPly < boardScreen.plyOf(boardScreen.liveFen)
-            if (!gameChanged && positionChanged && !tookBack &&
+            if (!gameChanged && positionChanged && !tookBack && boardScreen.chatLineInView() &&
                     msg.turn !== chessDisplay.verifiedSide(msg.your_color))
                 gameChat.clearLine()
             boardScreen.livePositionId = msg.position_id
