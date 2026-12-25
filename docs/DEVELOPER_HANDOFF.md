@@ -3640,6 +3640,15 @@ failed tests at once. Of the eleven that passed:
 - tst_live_chat.qml: 87/87 on Qt 6.4.2 and 6.12.1 through qml-tests.sh,
   no binding loop or script error.
 
+Round 283 brought the README and the tablet checklist up to rounds
+275-282. The README said the opponent's line shows "until your next
+move"; it now says until your next move after it showed, and that a
+line behind an offer's Accept and Decline, or one that came while your
+move was on its way, waits for the move after. The checklist's chat
+section adds step 23: a premove that goes as the opponent's move brings
+a draw offer leaves neither the offer nor the line on the panel, the
+e-ink half of round 281's emulator run.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
