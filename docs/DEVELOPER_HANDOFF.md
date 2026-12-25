@@ -4195,6 +4195,17 @@ line and the frontend never hears of it, so the fix is the backend's
 (under "Highest-value remaining work"). The section's count of patches
 waiting for the owner now names round 310's stand-in patch too.
 
+Round 314 went on with the tap-close (patched AppLoad, emulator). A draw
+offer made while the frontend was closed (`OPPONENT_OFFERS=2:draw
+REPLY_AFTER=8`: Opp played 1… b6 and offered a draw 8 s after e4, the app
+already closed) was on the reopened board as "Draw offered" with Accept
+and Decline. A game lost on time while closed (`CLOCK=180+0
+REPLY_AFTER=1`: e4, b6, then the frontend closed with 2:49 on the player's
+clock) came back as Lichess had it: the reopened Home read "No games in
+progress" and History listed "Loss" with "White ran out of time". A Bullet
+clock (30+0) cannot be tried this way: the app does not open Bullet games
+("This Bullet game is too fast for tablet play"), so no move is played.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
