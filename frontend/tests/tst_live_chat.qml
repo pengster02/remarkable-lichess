@@ -451,6 +451,34 @@ TestCase {
         compare(line.text, "")
     }
 
+    // Moves and Game actions cover the whole board screen, the status band
+    // with it. A line that came while one was open was not seen, and a
+    // premove that goes meanwhile leaves it for when the band shows
+    // (round 285).
+    function test_aPremoveLeavesALineAnOverlayCovered_data() {
+        return [{tag: "moves", flag: "showMoves"},
+                {tag: "game actions", flag: "showGameActions"}]
+    }
+
+    function test_aPremoveLeavesALineAnOverlayCovered(data) {
+        openWithNf3Premoved()
+        var line = findChild(board, "chatLineText")
+        board[data.flag] = true
+        chatLine("Good luck")
+        compare(line.text, "Rival: Good luck")
+        landNf3(replyE5())
+        compare(board.pendingPremove, null)
+        compare(line.text, "Rival: Good luck")
+        board[data.flag] = false
+        verify(line.visible)
+        verify(line.width > 0)
+        // Your next move after it showed takes it.
+        advance(afterNc6, "white", "Nc6", "b8", "c6")
+        compare(line.text, "Rival: Good luck")
+        advance(afterBb5, "black", "Bb5", "f1", "b5")
+        compare(line.text, "")
+    }
+
     // Only the open game's chat reaches the board; another game starts clean.
     function test_otherGamesChatIsIgnored() {
         open()

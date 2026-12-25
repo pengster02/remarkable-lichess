@@ -72,10 +72,13 @@ Rectangle {
     readonly property var chatPresets: boardScreen.chatPresetGroup === "start" ? gameChat.startPresets
         : boardScreen.chatPresetGroup === "end" ? gameChat.endPresets : []
 
-    // Whether the opponent's chat line is on the status band: an offer's
-    // Accept and Decline take its place, and a status too long beside it
-    // leaves it no room (PlayerBar's accessory slot).
+    // Whether the opponent's chat line is on the status band, and the band
+    // in view: an offer's Accept and Decline take its place, a status too
+    // long beside it leaves it no room (PlayerBar's accessory slot), and
+    // Moves and Game actions cover the whole board screen, the band with
+    // it, while a premove can still go.
     function chatLineInView() {
+        if (boardScreen.showMoves || boardScreen.showGameActions) return false
         return chatLineText.text.length > 0 && chatLineText.visible && chatLineText.width > 0
     }
     // The line as you sent the move now on its way, and whether it was in
