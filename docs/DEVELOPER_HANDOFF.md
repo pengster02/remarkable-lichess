@@ -3576,6 +3576,30 @@ changed when the board drops the opponent's chat line.
 - The only warnings were the app's logs of the backend errors the monkeys
   inject. No binding loop, no script error.
 
+Round 280 followed round 278's chat-line record to premoves, the one way a
+move of yours is sent from inside a board handler. The opponent's board
+sets its offers, its reconnection state and its notices, then plays the
+premove, all before a frame: the record read the band as that board left
+it, which you never saw. A line in view as you waited, then covered by a
+draw offer arriving with the opponent's move, outlived your premove. A
+line an offer had hidden, shown by that board (a reconnecting one sets
+the offer aside), went with your premove's board after showing only
+while the premove travelled. The board now notes, before it changes
+anything, whether the line was in view, and hands that to the premove;
+so do the waits that let a held premove go as they end (a takeback's
+landing wait, a lost move's wait, a takeback request's answer), each
+noting it before its own changes. A premove whose piece you choose in
+the picker is judged by the band as it stands, as a move is.
+- Tests, additive, in tst_live_chat.qml: helpers `openWithNf3Premoved`
+  and `replyE5`, and test_aPremoveTakesALineSeenBeforeTheirMoveBroughtAnOffer
+  and test_aPremoveLeavesALineTheirMoveUncovered, both failing at head;
+  86/86 with the fix. Handing the premove nothing from the board fails
+  both. The waits' readings have no test: what each changes before its
+  premove is the status line and the notice, which hide the chat line
+  only when they leave it no room, and no test builds that state there.
+- Full suite: 4697/4697 on Qt 6.4.2 and 6.12.1, no binding loop or
+  script error; qmllint reports nothing in `frontend/ui`.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
