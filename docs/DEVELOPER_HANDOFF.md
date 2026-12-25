@@ -3881,6 +3881,26 @@ a 3.12, 3.11 or 3.10 wheel in turn, and from fresh work folders it
 fetched and ran 6.5.3, 6.7.3 and 6.9.3. The three patches in
 `docs/proposed-test-changes/` still apply to head.
 
+Round 298 ran the stress tools at head on Qt 6.7.3, the tablet's oldest
+possible Qt, which round 296 had not measured. The kept chooser that slows
+on 6.4.2 stays level there: over 1,600 rounds every 50 took 2.5 to 2.7 s,
+the first as the last, and memory went from 65 MB at round 50 to 73 MB,
+flat after round 850; the fresh chooser held at 65 to 66 MB. So that
+slowdown is 6.4's alone and the tablet does not meet it. The screen soak
+held at 118 to 125 MB over 800 cycles, the stock monkey passed seeds
+32101 to 32104 (about 2,950 steps each) and the takeback race passed
+seeds 7001 to 7120: 867 moves sent, 412 takeback offers, 111 moves seen
+before the answer, 48 held back, one accept crossed with a withdrawal; no
+run warned. Qt 6.12.1's qmllint, with its default checks rather than the
+handoff's narrowed list, gives 1,563 warnings in `frontend/ui`: 812
+unqualified reads and 497 block-scoped `var`s, both style, and 252
+missing members and 2 incompatible types, read one by one. None is a
+defect: each reads through a type the linter cannot see, a `Loader`'s
+item, an `Item` or `Timer` property holding a richer object, a button's
+`contentItem` held as `Text`, or `parent` inside a Repeater's delegate,
+which at run time is the item that holds the Repeater. The suite runs all
+of those paths without a warning.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
