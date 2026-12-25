@@ -3505,6 +3505,26 @@ unseen, after round 275's takeback.
 - Full suite: 4691/4691 on Qt 6.4.2 and 6.12.1, no binding loop or
   script error.
 
+Round 277 removed two unused paths. Round 243 counted names, and these
+are values no caller passes; round 270's ternary count found the first.
+- `ReviewNavIcon` drew first, previous, next and last chevrons; its one
+  user, the top bar's Back, only ever asks for previous, and Review's
+  strip uses `Icon.qml`. The `kind` property, the bar and the flip for
+  right-pointing kinds are gone; it draws Back's chevron alone, at the
+  same size, which TopBar's `labelledBackWidth` still repeats.
+- `BoardToolButton` took an `icon.color`, but no board button sets one
+  (`AppButton`'s, which a test sets, stays). Its icon now takes the
+  label's ink, as it always did in use.
+- No test, stress file or script names either path. The UI audit's 51
+  captures (every screen, paper and dark) are byte for byte the same
+  before and after. qmllint, with the settings under "Run locally",
+  reports nothing in `frontend/ui`.
+- Still kept because tests call them: `HomeScreen.connectivityLabel()`
+  and `LoginScreen.statusText()`'s "Preparing a sign-in code…" (round
+  270). Removing them means changing those tests, which stay as they are.
+- Full suite: 4691/4691 on Qt 6.4.2 and 6.12.1, no binding loop or
+  script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

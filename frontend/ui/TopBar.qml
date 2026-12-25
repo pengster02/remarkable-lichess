@@ -36,8 +36,8 @@ Rectangle {
     // px and needs 107. Where you are matters more than the name of where
     // Back goes, which the chevron still marks (iOS's back button gives way
     // the same way). Measured without the title's own layout, so no loop;
-    // the chevron's width is ReviewNavIcon's for "previous" (an id inside
-    // Back's content would defeat its deferral).
+    // the chevron's width is ReviewNavIcon's (an id inside Back's content
+    // would defeat its deferral).
     readonly property real labelledBackWidth: Math.max(theme.touchTarget, backButton.leftPadding +
         theme.navIconSize * 1.4 / 2 + theme.navIconStroke + theme.spacingXs +
         backLabelMetrics.advanceWidth + backButton.rightPadding)
@@ -99,7 +99,6 @@ Rectangle {
 
             ReviewNavIcon {
                 anchors.verticalCenter: parent.verticalCenter
-                kind: "previous"
                 darkMode: topBar.darkMode
                 color: backButton.ink
             }

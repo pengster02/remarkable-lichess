@@ -8,10 +8,10 @@ import QtQuick.Templates 2.5 as T
 T.Button {
     id: control
     property bool darkMode: nearestDarkMode(parent)
-    // Optional icon before the label: icon.name (an Icon.qml name),
-    // icon.width (size, default theme.iconSize), icon.color (default: the
-    // label's ink). iconOnly (or display: AbstractButton.IconOnly) shows the
-    // glyph alone, for the move-navigation group; `text` still names it.
+    // Optional icon before the label: icon.name (an Icon.qml name) and
+    // icon.width (size, default theme.iconSize), in the label's ink. iconOnly
+    // (or display: AbstractButton.IconOnly) shows the glyph alone, for the
+    // move-navigation group; `text` still names it.
     property bool iconOnly: false
     readonly property bool hasIcon: control.icon.name.length > 0 &&
         control.display !== T.AbstractButton.TextOnly
@@ -77,8 +77,7 @@ T.Button {
             sourceComponent: Icon {
                 name: control.icon.name
                 size: control.iconPixelSize
-                color: control.icon.color.a > 0 && control.enabled && !control.pressed
-                    ? control.icon.color : control.contentItem.color
+                color: control.contentItem.color
             }
         }
     }
