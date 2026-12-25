@@ -3563,6 +3563,19 @@ through to the label's. In the chat line it found three things.
   script error. qmllint, with the settings under "Run locally", reports
   nothing in `frontend/ui`.
 
+Round 279 ran the monkeys at 28a0eac, the first run since rounds 275-278
+changed when the board drops the opponent's chat line.
+- Stock monkey with a fresh harvest (90 types, 1,603 replies, 27 of the
+  opponent's chat lines among them): seeds 27801-27802 on 6.12.1 and
+  27803-27804 on 6.4.2 passed, 2,950-2,974 steps each.
+- Touch monkey (round 220's scratch copy) with that harvest: seeds
+  27811-27812 on 6.12.1 and 27813-27814 on 6.4.2 passed, 3,520-3,655
+  steps and 1,403-1,549 finger taps each.
+- The guard swallowed every quick re-tap it had to (103 of 103 on 6.12.1,
+  98 of 98 on 6.4.2) and none of the 191 slow ones.
+- The only warnings were the app's logs of the backend errors the monkeys
+  inject. No binding loop, no script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
