@@ -78,6 +78,11 @@ Rectangle {
     function chatLineInView() {
         return chatLineText.text.length > 0 && chatLineText.visible && chatLineText.width > 0
     }
+    // The line as you sent the move now on its way, and whether it was in
+    // view then (submitMove): sending takes a notice away, so the line can
+    // show while the move travels, and a line can arrive meanwhile. That
+    // move's board reads this, not the band as it lands.
+    property var chatLineAtMove: null
 
     // The ply a position stands at, from its move number and side to move;
     // -1 for one without.
@@ -983,6 +988,8 @@ Rectangle {
                 boardScreen.nextRequestId(), boardScreen.livePositionId,
                 boardScreen.moveLabel(from, to, promotion))) return false
         boardScreen.selectedSquare = ""
+        boardScreen.chatLineAtMove = {fromFen: boardScreen.liveFen, line: gameChat.line,
+                                      inView: boardScreen.chatLineInView()}
         boardScreen.boardNotice = null
         return true
     }
@@ -4542,14 +4549,21 @@ Rectangle {
             // takeback that leaves them to move is no move of yours: the line
             // they sent with the proposal sat behind its Accept and Decline.
             // A move made while the line was out of view (an offer's Accept
-            // and Decline in its place, or a notice leaving it no room; both
-            // still read the board before this one here) takes the offer or
-            // the notice away, not the line, which shows from this board on.
+            // and Decline in its place, or a notice leaving it no room)
+            // takes the offer or the notice away, not the line, which shows
+            // from this board on; so does a line that came after the move
+            // was sent. A move sent from here is judged as it was sent
+            // (chatLineAtMove); one from elsewhere by the band as it stands,
+            // whose offers and notice are still the board before this one.
             var newPly = boardScreen.plyOf(msg.fen)
             var tookBack = newPly >= 0 && newPly < boardScreen.plyOf(boardScreen.liveFen)
-            if (!gameChanged && positionChanged && !tookBack && boardScreen.chatLineInView() &&
+            var atMove = boardScreen.chatLineAtMove
+            var lineSeen = atMove !== null && atMove.fromFen === boardScreen.liveFen
+                ? atMove.inView && atMove.line === gameChat.line : boardScreen.chatLineInView()
+            if (!gameChanged && positionChanged && !tookBack && lineSeen &&
                     msg.turn !== chessDisplay.verifiedSide(msg.your_color))
                 gameChat.clearLine()
+            if (positionChanged) boardScreen.chatLineAtMove = null
             boardScreen.livePositionId = msg.position_id
             boardScreen.awaitingGameStart = awaitingStart
             boardScreen.opponentDeparture = msg.opponent_departure || null

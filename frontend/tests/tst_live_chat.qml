@@ -289,6 +289,88 @@ TestCase {
         compare(line.text, "")
     }
 
+    // Nf3 played here (confirmed where the settings ask), and the MakeMove
+    // it sent.
+    function sendNf3() {
+        board.onSquareTapped("g1")
+        board.onSquareTapped("f3")
+        if (board.pendingMoveConfirmation !== null) board.confirmPendingMove()
+        var moves = endpoint.sentMessages.filter(function(message) { return message.type === "MakeMove" })
+        compare(moves.length, 1)
+        return moves[0]
+    }
+
+    // Lichess's board for that move, as the backend sends it.
+    function landNf3(move, extra) {
+        var state = {fen: afterNf3, turn: "black", appended_move: "Nf3", last_move: ["g1", "f3"],
+                     position_history: undefined, move_history: undefined,
+                     resolved_move_request_id: move.request_id}
+        if (extra) for (var key in extra) state[key] = extra[key]
+        endpoint.reply(snapshot(state))
+    }
+
+    // A line in view as you send a move from here goes with its board.
+    function test_lineGoesWithTheMoveYouSendHere() {
+        open()
+        var line = findChild(board, "chatLineText")
+        chatLine("Good luck")
+        verify(line.visible && line.width > 0)
+        landNf3(sendNf3())
+        compare(line.text, "")
+    }
+
+    // Sending a move from here takes a notice away at once, so a line it
+    // hid shows while the move travels. You had not seen it when you
+    // moved: the move's board leaves it, and your next move takes it.
+    function test_lineOutlastsANoticeThatHidItWhenYouMoveHere() {
+        open()
+        var line = findChild(board, "chatLineText")
+        endpoint.reply({type: "ErrorMsg", message: "Lichess could not take that move just now. Try it again shortly."})
+        chatLine("Good luck")
+        verify(waitForRendering(board))
+        compare(line.width, 0)
+        var move = sendNf3()
+        verify(line.visible && line.width > 0)
+        landNf3(move)
+        compare(line.text, "Rival: Good luck")
+        verify(line.visible && line.width >= line.implicitWidth)
+        advance(afterNc6, "white", "Nc6", "b8", "c6")
+        compare(line.text, "Rival: Good luck")
+        advance(afterBb5, "black", "Bb5", "f1", "b5")
+        compare(line.text, "")
+    }
+
+    // A line that comes while your move travels was not there when you
+    // moved: the move's board leaves it, and your next move takes it.
+    function test_lineThatCameWhileYourMoveTravelledOutlastsIt() {
+        open()
+        var line = findChild(board, "chatLineText")
+        chatLine("Good luck")
+        var move = sendNf3()
+        chatLine("Nice opening")
+        landNf3(move)
+        compare(line.text, "Rival: Nice opening")
+        advance(afterNc6, "white", "Nc6", "b8", "c6")
+        compare(line.text, "Rival: Nice opening")
+        advance(afterBb5, "black", "Bb5", "f1", "b5")
+        compare(line.text, "")
+    }
+
+    // A reconnection hides an offer's Accept and Decline, and the line they
+    // covered shows. Seen as you moved, it goes with the move's board, even
+    // one that reconnects: the board before it still holds the offer.
+    function test_lineSeenWhileReconnectingGoesWithYourMove() {
+        open({draw_offered_by_opponent: true})
+        var line = findChild(board, "chatLineText")
+        chatLine("Draw?")
+        verify(waitForRendering(board))
+        verify(!(line.visible && line.width > 0))
+        endpoint.reply(snapshot({draw_offered_by_opponent: true, game_stream_connected: false}))
+        verify(line.visible && line.width > 0)
+        landNf3(sendNf3(), {game_stream_connected: true})
+        compare(line.text, "")
+    }
+
     // Only the open game's chat reaches the board; another game starts clean.
     function test_otherGamesChatIsIgnored() {
         open()
