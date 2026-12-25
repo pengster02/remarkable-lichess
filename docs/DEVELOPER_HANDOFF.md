@@ -4180,6 +4180,21 @@ before the answer showed "Takeback pending" in the bar, and when Opp
 declined the status read "Your move · Takeback declined" and the bar went
 back to Actions. No change was needed.
 
+Round 313 went on with the tap-close (patched AppLoad, emulator). An
+incoming challenge (`NO_GAME=1 INCOMING=35`) showed on Home with Accept
+and Decline; the frontend was closed, Opp withdrew it 35 s after the
+start, and the reopened Home listed no challenge. A chat line did not come
+through: with `REPLY_AFTER=8 "OPPONENT_SAYS=2:Good luck, have fun"`, Opp
+played 1… b6 and said the line while closed, and the reopened board showed
+b6 and "Your move" but no line, though the backend read the chat as the
+board opened. With the board left open the strip read "Opp: Good luck,
+have fun". A board opened mid-game takes its first read as already shown
+(bd3bf15), so as not to show lines from before a restart as new; after a
+tap-close that read holds a line the player never saw. The backend has the
+line and the frontend never hears of it, so the fix is the backend's
+(under "Highest-value remaining work"). The section's count of patches
+waiting for the owner now names round 310's stand-in patch too.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -8594,7 +8609,7 @@ case that matters: there, look at Review's judged-move row and opening
 line, the first to be cut by a pixel or two, and at the widths listed
 under round 234. Round 234 also says how to measure Review's fits exactly.
 
-Four changes to files that judge the work wait for the owner, as patches
+Five changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
 All were checked here; none is applied:
 - `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
@@ -8626,8 +8641,14 @@ All were checked here; none is applied:
   OpenGL's threaded loop, 17 of 27 whole-file runs on Qt 6.7.3, 6.8.3,
   6.9.3 and 6.12.1 failed without it (round 304); with it, all 30 runs
   passed, and so did the full suite on 6.7.3, 6.8.3 and 6.9.3.
+- `standin-stockfish-name.patch`, for the stand-in (round 310): it names a
+  computer opponent "Stockfish level N", as lila's `Namer.playerTextUser`
+  does, in place of "A.I. level N", so Home and the board read the same
+  name in the emulator. One stand-in test pins the old name; with the
+  patch all 60 stand-in tests pass.
 
-Two fixes found here belong outside this app's frontend (round 307).
+Three fixes found here belong outside this app's frontend (rounds 307
+and 313).
 AppLoad's: when a backend dies, rm-appload df974a6 unloads the app's QML
 from its socket thread while the GUI thread may run the same `terminate`,
 which took AppLoad down in 5 of 30 backend kills in the emulator, and on a
@@ -8645,6 +8666,15 @@ game the next sign-in neither lists nor withdraws; it then shows on Home
 only as a game in progress. Writing the row when the challenge is sent,
 and removing it once it is answered, withdrawn or started, would let the
 next sign-in withdraw it as a lost one is now.
+
+The backend's, too: a chat line the opponent says while the frontend is
+closed with a tap on X is never shown (round 313). The backend still holds
+the game's stream and gets the line, but sends it to no frontend; the
+board opened again mid-game then takes its first chat read as already
+shown (bd3bf15), so the line never reaches the status strip. The backend
+outlives the frontend here, so it could keep, per game, the last line a
+frontend was there to receive, and count a reopened board's lines after
+that one as new.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.
