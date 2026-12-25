@@ -2,7 +2,8 @@
 
 These patches change files that judge the work, so they wait for the
 owner's approval rather than going in directly. Each applies to the branch
-as it stands:
+as it stands, and they touch no file in common, so any or all of them can
+go in, in any order:
 
 ```bash
 git apply docs/proposed-test-changes/qr-code-retry-grabs.patch
@@ -35,7 +36,6 @@ git apply docs/proposed-test-changes/test-only-app-code.patch
   control's `clicked` reads as undefined, so it already counts as gone.
   The same four seeds (9571–9574, Qt 6.12.1) pass with it, their step
   counts within two of the current run's.
-
 - `test-only-app-code.patch` (`frontend/ui/HomeScreen.qml`,
   `frontend/ui/LoginScreen.qml`, `frontend/ui/GameHistoryScreen.qml` and six
   test files): takes out app code only tests reach. Home kept its own

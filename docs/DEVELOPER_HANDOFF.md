@@ -3770,6 +3770,20 @@ steps on the theme's scale that `tst_theme_tokens` checks (`spacingLarge`,
 design capture's board (`frontend/screenshots/tst_capture_design.qml`).
 All of these stay.
 
+Round 291 put the owner-ready `test-only-app-code.patch` through the
+stress tools and the UI audit, applied to c9fb52f in a scratch copy. The
+stock monkey, harvesting the patched suite afresh (90 message types, 1607
+messages, as without it), passed seeds 29501-29502 on Qt 6.12.1 (2969 and
+2928 steps) and 29503-29504 on Qt 6.4.2 (2948 and 2957). The touch monkey
+passed seeds 29511-29512 on 6.12.1 (3557 and 3643 steps) and 29513-29514
+on 6.4.2 (3566 and 3674), with quick re-taps swallowed 54 of 54, 43 of
+43, 59 of 59 and 57 of 57. Neither printed a warning. `scripts/ui-audit.sh`
+reported 0 findings over 51 states with and without the patch, and its 51
+captures were byte for byte the same, so nothing the patch removes shows
+on any audited screen. The three patches in `docs/proposed-test-changes/`
+touch no file in common; applied one after another to c9fb52f, all three
+went in cleanly, and its README now says they can go in in any order.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
