@@ -3649,6 +3649,10 @@ section adds step 23: a premove that goes as the opponent's move brings
 a draw offer leaves neither the offer nor the line on the panel, the
 e-ink half of round 281's emulator run.
 
+Round 284 ran the full suite at 9445335 (round 282's test included) on
+Qt 6.8.3 and 6.9.3, the first runs there since rounds 275-282 changed
+the chat line: 4698/4698 on each, no binding loop or script error.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
