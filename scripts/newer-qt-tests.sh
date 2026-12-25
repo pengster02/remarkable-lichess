@@ -23,8 +23,20 @@ qt=$work/wheel/PySide6/Qt
 
 if [ ! -x "$work/qmltestrunner" ]; then
     mkdir -p "$work/dl" "$work/wheel"
-    python3 -m pip download --quiet --no-deps --only-binary=:all: \
-        --dest "$work/dl" "PySide6-Essentials==$version"
+    # The wheel's Qt libraries do not depend on Python, but pip refuses a
+    # release whose Requires-Python leaves this interpreter out (6.6.0 to
+    # 6.8.0 stop below 3.13, 6.4 and 6.5 below 3.12, 6.3 below 3.11): ask
+    # for it as an older Python's wheel then.
+    fetched=
+    for python in "" 3.12 3.11 3.10; do
+        if python3 -m pip download --quiet --no-deps --only-binary=:all: \
+            ${python:+--python-version "$python"} \
+            --dest "$work/dl" "PySide6-Essentials==$version" 2>"$work/pip.log"; then
+            fetched=yes
+            break
+        fi
+    done
+    if [ -z "$fetched" ]; then cat "$work/pip.log" >&2; exit 1; fi
     python3 -m zipfile -e "$work"/dl/*.whl "$work/wheel"
     # Qt's own runner is QUICK_TEST_MAIN(qmltestrunner); the wheel has no
     # headers, so declare the one function it calls.

@@ -3864,6 +3864,23 @@ change takes 13 ms with or without them. The dialogs in this mode show
 short lists (the explorer at most 12 moves), so the pager is unchanged:
 scanning once a frame instead would let its page plan lag the layout.
 
+Round 297 ran the backend battery at head, unchanged since round 245
+(Rust 1.97). With `transport,test-endpoint` 658 library tests pass (6
+ignored) and the router harness's 128 scenarios pass in 227 s; plain
+`cargo test` passes 532 (5 ignored); clippy with `-D warnings` is clean
+both ways, and the device build's `transport,production` checks. With
+seeds no round had used, the scenario backtest played 50,000 random games
+from game 300,001 in 499 s, and protocol fuzz seeds 205 and 206 (20,000
+messages each) were answered with no failure; Lichess was asked 2,895 and
+2,939 times at 30 and 32 routes. The full suite had last run on Qt 6.7.3,
+the oldest Qt the tablet can have, at 3,478 tests. At head it passes
+4,704 of 4,704 there in 1,245 s, with no binding loop or script error.
+`scripts/newer-qt-tests.sh` could not fetch 6.7.3 itself: on Python 3.13
+pip refuses a wheel whose Requires-Python stops below it. It now asks for
+a 3.12, 3.11 or 3.10 wheel in turn, and from fresh work folders it
+fetched and ran 6.5.3, 6.7.3 and 6.9.3. The three patches in
+`docs/proposed-test-changes/` still apply to head.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -6025,11 +6042,10 @@ It takes Qt from the PySide6-Essentials wheel for that release (downloaded
 once into `WORK`, default `/tmp/qt-wheel-VERSION`) and builds a small
 qmltestrunner against it. Arguments after the version go to the runner, such as
 `-input frontend/tests/tst_seek_screen.qml`. The suite passes under 6.7.3,
-6.8.3, 6.9.3, 6.11.0 and 6.12.1 as under 6.4.2. PyPI lists wheels before
-6.8 only for older Pythons, so for those `pip download` needs
-`--python-version 3.11 --platform manylinux_2_28_x86_64`; unpack the
-wheel into `WORK/wheel` and build the runner as the script does (Round
-146). What changed there:
+6.8.3, 6.9.3, 6.11.0 and 6.12.1 as under 6.4.2. PyPI marks the wheels
+before 6.8.0.2 for older Pythons only (6.6 to 6.8.0 below 3.13, 6.4 and
+6.5 below 3.12); the script then asks for an older Python's wheel, whose
+Qt is the same (round 297). What changed there:
 - From 6.9, a Column, Row, Grid or Flow stops drawing a child that it laid
   out hidden or with no size, and lets touches pass through it. It undoes this
   only when the same positioner lays that child out shown again. A child moved
