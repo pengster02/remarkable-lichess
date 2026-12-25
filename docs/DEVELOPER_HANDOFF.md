@@ -3686,6 +3686,20 @@ seeds 28401-28402 on Qt 6.12.1 (2959, 2939 steps) and 28403-28404 on
 Quick re-taps swallowed 70/70, 59/59, 53/53 and 46/46 of those that had
 to be.
 
+Round 286 ran the full suite at 7fab8fa: 4704/4704 on Qt 6.12.1 and
+6.4.2 (round 285's six rows included), no binding loop or script error.
+In the AppLoad emulator, with the package built at 7fab8fa, the stand-in
+played White and its line came on the move it named. With "0:Good luck"
+showing, a premove e7-e5 was queued and Moves opened. Opp's b3 set the
+premove off behind Moves, and once Moves closed the band showed neither
+the line nor a trace of it: the line was seen before Moves opened, so it
+went with that move. With "1:Have fun", which the stand-in sends just
+after b3's board, the line came behind Moves after the premove had gone.
+Once Moves closed it was on the band, stayed through Opp's Nc3, and went
+when d7-d6 landed. Neither run logged a warning. The stand-in cannot send
+a line mid-turn, before the opponent's move, so the case of a line that
+came behind Moves and then saw a premove go stays with the suite.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
