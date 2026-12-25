@@ -1,0 +1,208 @@
+diff --git a/frontend/tests/tst_home_moved_cards.qml b/frontend/tests/tst_home_moved_cards.qml
+index 7cbd0c4..652e64a 100644
+--- a/frontend/tests/tst_home_moved_cards.qml
++++ b/frontend/tests/tst_home_moved_cards.qml
+@@ -74,8 +74,6 @@ TestCase {
+         responses = []
+         opened = []
+         home.loadedOnce = true
+-        home.online = true
+-        home.connectivityKnown = true
+         home.loadError = ""
+         home.challengesError = ""
+         home.challengeRetryPending = false
+diff --git a/frontend/tests/tst_home_moved_controls.qml b/frontend/tests/tst_home_moved_controls.qml
+index 6ee98b7..c7d756b 100644
+--- a/frontend/tests/tst_home_moved_controls.qml
++++ b/frontend/tests/tst_home_moved_controls.qml
+@@ -70,8 +70,6 @@ TestCase {
+         SteadyClock.reset()
+         responses = []
+         home.loadedOnce = true
+-        home.online = true
+-        home.connectivityKnown = true
+         home.loadError = ""
+         home.challengesError = ""
+         home.challengeRetryPending = false
+diff --git a/frontend/tests/tst_home_screen.qml b/frontend/tests/tst_home_screen.qml
+index f34213c..b1ce892 100644
+--- a/frontend/tests/tst_home_screen.qml
++++ b/frontend/tests/tst_home_screen.qml
+@@ -36,10 +36,6 @@ TestCase {
+         sentMessages = []
+         invitationResponses = []
+         home.loadedOnce = false
+-        home.connectivityKnown = false
+-        home.online = false
+-        home.wifiConnected = null
+-        home.connectionMessage = ""
+         home.loadError = ""
+         home.challengesError = ""
+         home.challengesRetryable = true
+@@ -69,15 +65,11 @@ TestCase {
+             message: "Wi-Fi is disconnected. Check your connection and retry."
+         })
+         compare(home.loadedOnce, true)
+-        compare(home.online, false)
+-        compare(home.wifiConnected, false)
+-        compare(home.connectivityLabel(), "Offline — Wi-Fi disconnected")
+         verify(home.loadError.indexOf("Wi-Fi is disconnected") !== -1)
+     }
+ 
+     function test_challengeFailureDoesNotRelabelHomeAsOffline() {
+         home.loadedOnce = true
+-        home.online = true
+         home.handleMessage({
+             type: "ChallengesLoadFailed",
+             message: "Couldn't load challenges."
+@@ -114,7 +106,6 @@ TestCase {
+     // A retry the backend is making, or a failure, does show it.
+     function test_anOrdinaryChallengeReadLeavesTheRowsWhereTheyAre() {
+         home.loadedOnce = true
+-        home.online = true
+         home.ongoingGames = [{game_id: "steady01", opponent_name: "Steady Owl", is_my_turn: true}]
+         var status = findChild(home, "challengeListStatusCard")
+         var resume = findChild(home, "homeResumeButton")
+@@ -148,7 +139,6 @@ TestCase {
+         var opened = []
+         home.openGame = function(gameId) { opened.push(gameId) }
+         home.loadedOnce = true
+-        home.online = true
+         var first = {game_id: "first001", opponent_name: "First Owl", is_my_turn: true}
+         var second = {game_id: "second01", opponent_name: "Second Owl", is_my_turn: true}
+         home.ongoingGames = [first, second]
+@@ -452,11 +442,9 @@ TestCase {
+         compare(lastRead().replay_cached, true)
+         home.handleMessage({type: "ConnectivityState", online: true, wifi_connected: true, message: ""})
+         home.handleMessage({type: "HomeState", request_id: home.homeRequestId, ongoing_games: []})
+-        verify(home.connectivityKnown)
+         // An empty list is a list: the next refresh reads Lichess.
+         refreshAll()
+         verify(!lastRead().replay_cached)
+-        verify(!home.connectivityKnown)
+         verify(!home.loadedOnce)
+         home.handleMessage({type: "HomeLoadFailed", request_id: home.homeRequestId, message: "Couldn't load."})
+         refreshAll()
+@@ -790,7 +778,6 @@ TestCase {
+ 
+     function test_aRetryKeepsItsCardUntilTheListAnswers(data) {
+         home.loadedOnce = true
+-        home.online = true
+         home.handleMessage({type: "ChallengesLoadFailed", message: "Couldn't load challenges."})
+         var status = findChild(home, "challengeListStatusCard")
+         verify(status.visible)
+@@ -828,7 +815,6 @@ TestCase {
+     }
+ 
+     function test_missingChallengePermissionKeepsGameRefreshAvailable() {
+-        home.online = true
+         home.pendingChallenges = [{id: "old", challenger: "Opponent"}]
+         var message = "Sign in with Read challenges permission."
+         home.handleMessage({type: "ChallengesLoadFailed", retryable: false, message: message})
+@@ -840,14 +826,12 @@ TestCase {
+         compare(sentMessages.length, 1)
+         compare(sentMessages[0].type, "RequestHome")
+         compare(home.challengesError, message)
+-        verify(home.online)
+     }
+ 
+     // After a refused read the backend replays the rematch offers the
+     // account stream announced, marked cached. They show, but Lichess would
+     // refuse a retry as before: only a read that succeeds offers it again.
+     function test_aReplayedListAfterARefusedReadOffersNoRetry() {
+-        home.online = true
+         var message = "Sign in with Read challenges permission."
+         home.handleMessage({type: "ChallengesLoadFailed", retryable: false, message: message})
+         home.handleMessage({type: "PendingChallenges", cached: true,
+@@ -948,7 +932,6 @@ TestCase {
+         })
+         compare(home.loadedOnce, true)
+         compare(home.loadError, "")
+-        compare(home.connectivityLabel(), "Online")
+         compare(home.ratings.length, 1)
+     }
+ 
+diff --git a/frontend/tests/tst_login_screen.qml b/frontend/tests/tst_login_screen.qml
+index 377e244..ef2ada8 100644
+--- a/frontend/tests/tst_login_screen.qml
++++ b/frontend/tests/tst_login_screen.qml
+@@ -242,7 +242,7 @@ TestCase {
+         login.handleMessage({type: "LoginVerifying", request_id: login.signInRequestId})
+         compare(login.phase, "verifying")
+         verify(!login.showingQr)
+-        verify(login.statusText().indexOf("Signing you in") !== -1)
++        compare(login.slotHeading(), "Signing you in…")
+     }
+ 
+     function test_manualVerificationBlocksDuplicatesAndKeepsMethodSwitchAvailable() {
+diff --git a/frontend/ui/HomeScreen.qml b/frontend/ui/HomeScreen.qml
+index 6ee117e..9f35ab9 100644
+--- a/frontend/ui/HomeScreen.qml
++++ b/frontend/ui/HomeScreen.qml
+@@ -105,10 +105,6 @@ Rectangle {
+     // Hide finished IDs until a later read confirms removal. Waiting for GET
+     // keeps a dead Resume button, and removing only the row lets GET restore it.
+     property var finishedGameIds: []
+-    property bool connectivityKnown: false
+-    property bool online: false
+-    property var wifiConnected: null
+-    property string connectionMessage: ""
+     property string loadError: ""
+     // A failed read makes the remaining cards stale. A cooldown misses
+     // ordinary outages, and a separate flag can outlive a successful refresh.
+@@ -428,7 +424,6 @@ Rectangle {
+             request.games_only = true
+         } else {
+             if (!homeScreen.readState.gamesWait) homeScreen.loadedOnce = false
+-            homeScreen.connectivityKnown = false
+             if (!homeScreen.showingLastLoadedGames && !homeScreen.readState.gamesWait) homeScreen.loadError = ""
+             homeScreen.beginRatingsRead(homeScreen.homeRequestId)
+         }
+@@ -512,13 +507,6 @@ Rectangle {
+         return details.join(" · ")
+     }
+ 
+-    function connectivityLabel() {
+-        if (!homeScreen.connectivityKnown) return "Checking connection…"
+-        if (homeScreen.online) return "Online"
+-        if (homeScreen.wifiConnected === false) return "Offline — Wi-Fi disconnected"
+-        return "Offline — Lichess unreachable"
+-    }
+-
+     // A look queued as Home is let go still runs on Qt 6.12, up to its first
+     // method call, which fails there (round 218): it returns first
+     // (SeekScreen.discarded).
+@@ -1366,13 +1354,6 @@ Rectangle {
+             homeScreen.actionError = msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
+                 ? ""
+                 : msg.message || "Lichess could not complete that action."
+-        } else if (msg.type === "ConnectivityState") {
+-            homeScreen.connectivityKnown = true
+-            homeScreen.online = msg.online || false
+-            homeScreen.wifiConnected = msg.wifi_connected !== undefined
+-                ? msg.wifi_connected
+-                : null
+-            homeScreen.connectionMessage = msg.message || ""
+         } else if (msg.type === "HomeLoadFailed") {
+             if (!homeScreen.acceptsHomeReply(msg)) return
+             homeScreen.gamesLoadPending = false
+diff --git a/frontend/ui/LoginScreen.qml b/frontend/ui/LoginScreen.qml
+index c5d5e6f..4f10668 100644
+--- a/frontend/ui/LoginScreen.qml
++++ b/frontend/ui/LoginScreen.qml
+@@ -744,12 +744,12 @@ Rectangle {
+         }
+     }
+ 
++    // Why sign-in stopped, for the code's slot (slotBody): Lichess's wait,
++    // or what failed; empty otherwise, as the slot says the rest itself.
+     function statusText() {
+         if (loginScreen.signInCoolingDown) return loginScreen.errorMessage || loginScreen.waitMessage
+-        if (loginScreen.phase === "starting") return "Preparing a sign-in code…"
+-        if (loginScreen.phase === "verifying" || loginScreen.phase === "committing") return "Signing you in…"
+         if (loginScreen.phase === "failed") return loginScreen.errorMessage || "Try signing in again."
+-        return "Scan to sign in"
++        return ""
+     }
+ 
+     function startLogin() {

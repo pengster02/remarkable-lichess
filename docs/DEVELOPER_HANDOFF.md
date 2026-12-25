@@ -3726,6 +3726,26 @@ both sides' first moves turned its Abort into Offer draw and Offer
 takeback, moving Close from y 254 to 311 on the 405x540 window; Close
 was tapped where it then stood. No warning was logged.
 
+Round 289 took stock of app code that only tests reach, and put what it
+found into `docs/proposed-test-changes/test-only-app-code.patch` rather
+than the tree, since taking it out means changing test files. Home kept a
+connection state of its own (`online`, `wifiConnected`,
+`connectivityKnown`, `connectionMessage`, a `ConnectivityState` branch in
+`handleMessage` and `connectivityLabel()`), but `main.qml` passes Home no
+`ConnectivityState` (it keeps the message for its own top bar, and before
+sign-in only), so nothing in the app sets or reads it. In
+`LoginScreen.statusText()`, the code's slot asks only while Lichess asks
+to wait or after a failure: with its "starting" arm changed to a marker,
+`tst_login_screen` (49) and `tst_app_message_routing` (945) still passed,
+so neither the app nor a test reaches that arm, and the "verifying" and
+"Scan to sign in" arms are reached only by tests. The patch takes all of
+that out (44 lines, 4 added), drops the test lines that set or read
+Home's connection state, and has the one test that read `statusText()`
+mid sign-in check the slot's heading, "Signing you in…", which is what
+the screen shows. Applied to d3e7b95 in a scratch copy, the full suite
+passed 4704 of 4704 on Qt 6.12.1 (1290 s) and on Qt 6.4.2 (1451 s) with
+no warnings, and qmllint reported nothing. It is not applied here.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -8141,9 +8161,9 @@ case that matters: there, look at Review's judged-move row and opening
 line, the first to be cut by a pixel or two, and at the widths listed
 under round 234. Round 234 also says how to measure Review's fits exactly.
 
-Two changes to files that judge the work wait for the owner, as patches in
-`docs/proposed-test-changes/` (see its README for how to apply them). Both
-were checked here; neither is applied:
+Three changes to files that judge the work wait for the owner, as patches
+in `docs/proposed-test-changes/` (see its README for how to apply them).
+All were checked here; none is applied:
 - `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
   helper grabs again until a grab is right. Under load on Qt 6.12.1 the
   current helper failed 5 of 80 runs, the patched one 0 of 120, and it
@@ -8160,6 +8180,10 @@ were checked here; neither is applied:
   throwing on a deleted or missing control. The current `label()` throws
   on both on every Qt tried (6.4.2, 6.7.3, 6.8.3, 6.9.3, 6.12.1): `String()`
   of a deleted control throws, and a missing one has no name to read.
+- `test-only-app-code.patch`, for the app code only tests reach (round
+  289): Home's own connection state, which `main.qml` never feeds, and
+  the arms of `LoginScreen.statusText()` its one caller never asks for.
+  The tests lose only lines that set or read them.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.
