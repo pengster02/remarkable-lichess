@@ -4147,6 +4147,26 @@ differently from its board. The stand-in's test pins the old name, so the
 fix waits in `docs/proposed-test-changes/standin-stockfish-name.patch`;
 all 60 stand-in tests pass with it. No app change.
 
+Round 311 checked what happens at Lichess while the frontend is closed
+with a tap on X and only the backend runs (emulator, round 310's set-up).
+With a game open after 1. e4 and OPPONENT_RESIGNS=1, Opp resigned 15 s
+after that move, the app already closed; the backend read the end on its
+stream, and on reopening Home read "No games in progress" and History
+listed "Win · Black resigned". With REPLY_AFTER=10, Opp's 1… b6 came in
+while closed; reopened Home read "Your move · Rapid · 9:37 left" and the
+board showed b6 with the player's clock running. A move closed in flight
+lands as Lichess decides: with MOVE_FAILS=lost (Lichess hangs up, then
+plays the move a second later) the reopened board showed 1. e4 b6 and
+"Your move"; with MOVE_FAILS=500 it showed the start position, "Your move"
+and no stale error, since the new frontend starts from the backend's
+state. Then Review's saved lines when the backend is killed (patched
+AppLoad): a line 1. d4 e5 whose second move was drawn 0.15 s before `kill
+-9` was on disk (the store writes a temporary file and renames it) and
+came back whole in Lines after reopening; a move drawn in the same instant
+as the kill never reached the backend and was not kept (unsaved lines live
+only for the session; see round 203), and the file it would have joined
+was left intact. No app, backend or test change was needed.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
