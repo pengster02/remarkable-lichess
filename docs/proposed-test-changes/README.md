@@ -91,7 +91,7 @@ git apply docs/proposed-test-changes/standin-stockfish-name.patch
   a computer game against "A.I. level 3" while its board, named by the
   backend from the game's `aiLevel`, said "Stockfish level 3" (round 310);
   on Lichess both say "Stockfish level 3". The stand-in's test asserts the
-  old name, so the two change together. All 60 stand-in tests pass with
-  it.
+  old name, so the two change together. All 62 stand-in tests pass with
+  it (rechecked after round 315 added two).
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

@@ -8692,7 +8692,7 @@ All were checked here; none is applied:
   computer opponent "Stockfish level N", as lila's `Namer.playerTextUser`
   does, in place of "A.I. level N", so Home and the board read the same
   name in the emulator. One stand-in test pins the old name; with the
-  patch all 60 stand-in tests pass.
+  patch all 62 stand-in tests pass (rechecked after round 315 added two).
 
 Three fixes found here belong outside this app's frontend (rounds 307
 and 313).
