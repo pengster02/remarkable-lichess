@@ -681,6 +681,31 @@ class StandinLichessTest(unittest.TestCase):
         start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
         self.assertEqual(start["id"], sent[0]["id"])
 
+    def test_a_challenge_hung_up_on_stays_and_is_answered(self):
+        # lila keeps a challenge whose keepAliveStream ended, as only its
+        # pings stop: still listed, answered at its time, and withdrawn only
+        # by a cancel.
+        self.start(NO_GAME="1", PAIR_AFTER="2")
+        events = self.open_stream("/api/stream/event")
+        sent = self.post_stream("/api/challenge/Pal", {"rated": "false", "days": "3", "keepAliveStream": "true"})
+        days = json.loads(sent.readline())
+        sent.close()
+        time.sleep(1)
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["out"], [days], "Lichess still holds it")
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual(start["id"], days["id"])
+
+    def test_a_challenge_hung_up_on_then_withdrawn_is_not_answered(self):
+        self.start(NO_GAME="1", PAIR_AFTER="1.5")
+        sent = self.post_stream("/api/challenge/Friend", {"rated": "false", "keepAliveStream": "true"})
+        clock = json.loads(sent.readline())
+        sent.close()
+        time.sleep(0.75)
+        self.assertEqual(self.request("POST", f"/api/challenge/{clock['id']}/cancel")[0], 200)
+        time.sleep(1.5)
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["out"], [])
+        self.assertFalse(self.game.started, "a withdrawn challenge is never answered")
+
     def test_an_incoming_challenge_is_listed_then_accepted(self):
         self.start(NO_GAME="1", INCOMING="stay", CLOCK="180+2")
         listed = self.request("GET", "/api/challenge")[1]["in"]

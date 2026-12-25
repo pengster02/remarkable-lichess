@@ -87,7 +87,9 @@ As on Lichess:
   game (POST /api/challenge/ai) starts at once against Stockfish at the
   level asked. A challenge to any username (keepAliveStream) is listed as
   sent and answered after PAIR_AFTER seconds as CHALLENGE_ANSWER says
-  (accept, the default, or decline), unless the app cancels it first.
+  (accept, the default, or decline), unless the app cancels it first; one
+  the app hangs up on stays listed and is answered all the same, as lila
+  keeps it (a correspondence one for two weeks).
   A sent challenge is listed with the terms asked, as lila lists it (its
   timeControl, "show" such as "1.5+3", and speed). Whatever else was asked,
   the game is unrated, on the CLOCK below, with the player on the side the
@@ -1578,7 +1580,19 @@ class Handler(BaseHTTPRequestHandler):
             print("challenge hung up on unanswered", flush=True)
             self.hang_up()
             return True
-        return not self.hold(challenge, lambda: challenge["id"] in game.withdrawn, answer, drop)
+        answer_at = time.monotonic() + game.pair_after
+
+        def left():
+            # lila keeps a challenge whose keepAliveStream ended: only its
+            # pings stop. A correspondence one stays for two weeks, and a
+            # real-time one until lila's sweep of offline challengers hours
+            # later, so Opp answers it at its time unless it is withdrawn.
+            if challenge["id"] in game.withdrawn:
+                return
+            print(f"challenge {challenge['id']} left open", flush=True)
+            threading.Timer(max(0.0, answer_at - time.monotonic()),
+                            lambda: challenge["id"] in game.withdrawn or answer(False)).start()
+        return not self.hold(challenge, lambda: challenge["id"] in game.withdrawn, answer, left)
 
     def answer_incoming(self, challenge_id, answer, form):
         """The player's accept or decline of Opp's challenge."""

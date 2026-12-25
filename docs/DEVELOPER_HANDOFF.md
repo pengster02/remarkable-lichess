@@ -4206,6 +4206,23 @@ progress" and History listed "Loss" with "White ran out of time". A Bullet
 clock (30+0) cannot be tried this way: the app does not open Bullet games
 ("This Bullet game is too fast for tablet play"), so no move is played.
 
+Round 315 took New game's waits across the tap-close (patched AppLoad,
+emulator, `NO_GAME=1`). Closing withdraws a real-time seek: New game's
+teardown sends CancelMatch, and the stand-in logged the DELETE, so the
+reopened Home was empty. With `PAIR_AFTER=3.5` and the close begun 2.6,
+3.0 and 3.4 s after Find an opponent, the first was withdrawn and the
+other two paired just before the close; Home then listed "Your move ·
+Rapid" and the game opened. A real-time challenge was withdrawn the same
+way (POST …/cancel). A correspondence challenge, which the app leaves
+open, was missing from the reopened Home: the stand-in dropped a challenge
+once the app hung up on its keepAliveStream, where lila only stops pinging
+it and keeps it (two weeks for correspondence). The stand-in now keeps it
+listed and answers it at its time unless it is withdrawn, with two added
+tests in `scripts/tests/test_standin_lichess.py` (additive). Then the
+challenge was under "Sent challenges" with Withdraw after a close and
+after Stop waiting, and one accepted while closed was on Home as "Your
+move".
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
