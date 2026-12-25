@@ -3800,6 +3800,21 @@ no more, so nothing compiles measurably slower. This host's core (2.1
 GHz) gives about 1.5 times round 248's figures for the same files, so
 compare times only within one run.
 
+Round 293 checked the chat line's cover record (round 285) for a game
+that ends while Moves or Game actions is open. The finish closes both
+(`showGameActions`, then `showMoves`), and each close takes the record
+again, so the second leaves it null: the result card starts with no
+record. Nothing reads it after the end anyway: no premove goes, a game
+action's reply is dropped once the game is over, and the takeback and
+lost-move waits stop. A scratch copy of `tst_live_chat` (not committed)
+ended the game behind each overlay with a premove queued, the line arriving
+before the overlay opened or behind it: in all four cases, on Qt 6.4.2 and
+6.12.1, both overlays closed, the record and the premove were gone and the
+result card showed "Rival: Good luck". With the finish's `showMoves =
+false` taken out, `tst_board_prompts` failed ("the page closes as the game
+ends"), so the suite already holds the close the record relies on, and no
+test was added.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
