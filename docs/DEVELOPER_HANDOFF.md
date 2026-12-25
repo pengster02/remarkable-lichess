@@ -4103,6 +4103,16 @@ each Lichess request runs in a spawned task, and of the four places a task
 takes the backend lock, none waits on the network while holding it. No app
 change.
 
+Round 309 checked that an offer the player made outlives the app. In the
+AppLoad emulator, after 1. e4 b6, Game actions' Offer draw, confirmed,
+sent `draw/true` and the Actions button read "Draw pending". The backend
+was then killed (SIGKILL; AppLoad survived it) and the app opened again
+from the launcher: Home read "Your move · Rapid · 9:06 left", and the
+board, opened, read "Draw pending" again, from the player's flag on
+Lichess's game stream, with the clock running. 2. d4 went out, the
+stand-in's Nc6 declined the offer as lila's move does, and the button went
+back to "Actions". No app change.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
