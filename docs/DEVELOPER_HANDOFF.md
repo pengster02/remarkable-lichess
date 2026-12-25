@@ -3410,6 +3410,21 @@ Round 272 ran the monkeys at 2b60e58 (the app as of c4c9638).
 - The only warnings were the app's logs of the backend errors the monkeys
   inject. No binding loop, no script error.
 
+Round 273 backtested 3d6bddf (the app as of c4c9638).
+- Whole suite through `scripts/qml-tests.sh` on Qt 6.9.3: 4686 of 4686,
+  as on 6.4.2, 6.12.1 and 6.8.3 in round 270. No binding loop, no script
+  error.
+- UI audit on all six canvases, the five others in scratch copies of
+  `tst_audit.qml` with only its size changed: 0 findings at 954×1696 (51
+  states), 1404×1872 (48), 1620×2160 (44), 1696×954 (64), 1872×1404 (43)
+  and 2160×1620 (47), each self-test seeing all 13 checks fire. No state
+  was skipped and there was no warning. A copy must leave the self-test's
+  own `canvasW`/`canvasH` at 954×1696: its planted off-canvas box sits
+  inside a wider canvas, so changing them fails the self-test.
+- `cargo audit` with the RustSec database fetched again: no advisory
+  since round 266's run (1,691), and nothing found in `Cargo.lock`.
+- Both patches in `docs/proposed-test-changes/` still apply.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
