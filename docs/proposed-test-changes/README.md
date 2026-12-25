@@ -22,6 +22,10 @@ git apply docs/proposed-test-changes/test-only-app-code.patch
 git apply docs/proposed-test-changes/home-moved-cards-frame.patch
 ```
 
+```bash
+git apply docs/proposed-test-changes/standin-stockfish-name.patch
+```
+
 - `qr-code-retry-grabs.patch` (`frontend/tests/tst_qr_code.qml`): the
   pixel helper grabs the code again until a grab is right, for up to two
   seconds, and reports the last grab's mismatches if none is. Qt 6.12's
@@ -79,5 +83,15 @@ git apply docs/proposed-test-changes/home-moved-cards-frame.patch
   to be drawn is drawn in the same frame as before; only a wait with
   nothing to draw now gets a frame. No other test file asserts a
   rendering wait in `init()`.
+- `standin-stockfish-name.patch` (`scripts/standin-lichess.py`,
+  `scripts/tests/test_standin_lichess.py`): the stand-in names a computer
+  opponent "Stockfish level N" in nowPlaying and gameStart, as lila does
+  (`modules/game/src/main/Namer.scala`, `playerTextUser`), not "A.I. level
+  N". The app shows the name Lichess sends, so in the emulator Home listed
+  a computer game against "A.I. level 3" while its board, named by the
+  backend from the game's `aiLevel`, said "Stockfish level 3" (round 310);
+  on Lichess both say "Stockfish level 3". The stand-in's test asserts the
+  old name, so the two change together. All 60 stand-in tests pass with
+  it.
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

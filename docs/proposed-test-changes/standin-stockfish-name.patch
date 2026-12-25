@@ -1,0 +1,25 @@
+--- a/scripts/standin-lichess.py
++++ b/scripts/standin-lichess.py
+@@ -856,8 +856,9 @@
+         return {"nowPlaying": [self.listed()]}
+ 
+     def listed(self):
+-        """The game as nowPlaying and gameStart list it."""
+-        opponent = ({"id": None, "username": f"A.I. level {self.ai_level}", "ai": self.ai_level} if self.ai_level
++        """The game as nowPlaying and gameStart list it. A computer's name is
++        lila's Namer.playerTextUser ("Stockfish level N")."""
++        opponent = ({"id": None, "username": f"Stockfish level {self.ai_level}", "ai": self.ai_level} if self.ai_level
+                     else {"id": "opp", "username": "Opp", "rating": 1580})
+         return {
+             "gameId": self.id, "fullId": self.id + "abcd", "color": self.side(self.me), "fen": self.board.fen(),
+--- a/scripts/tests/test_standin_lichess.py
++++ b/scripts/tests/test_standin_lichess.py
+@@ -586,7 +586,7 @@
+         status, created = self.request("POST", "/api/challenge/ai", b"level=3&clock.limit=600&clock.increment=0")
+         self.assertEqual((status, created["id"], created["source"]), (201, "StandIn1", "ai"))
+         self.assertEqual(self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]["opponent"],
+-                         {"id": None, "username": "A.I. level 3", "ai": 3})
++                         {"id": None, "username": "Stockfish level 3", "ai": 3})
+         stream = self.open_stream("/api/board/game/stream/StandIn1")
+         self.assertEqual(json.loads(stream.readline())["black"], {"aiLevel": 3})
+         self.assertEqual(self.request("GET", "/game/export/StandIn1")[1]["players"]["black"], {"aiLevel": 3})

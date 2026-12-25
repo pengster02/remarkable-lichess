@@ -64,17 +64,28 @@ Runtime flow:
 
 Add or rename messages in `protocol.rs` first, then update both routing sides.
 
-The two halves live and die together, so the frontend needs no "backend
-gone" state. When the backend's socket closes (a crash, or it exits),
-AppLoad ends its read loop and force-closes the app's frontend (rm-appload
-`src/management.cpp`: `terminate`, then `closeUIInstance(id, true)`), and
-the backend exits when its frontend closes, so opening the app again
-starts both afresh. That force-close is itself unsafe in rm-appload
-df974a6: it runs on AppLoad's socket thread, while the GUI thread runs
-`terminate` too after a crash, and in the emulator it took AppLoad down in
-5 of 30 backend kills (round 307). Keep the backend alive while the
-frontend is open; `docs/upstream/rm-appload-terminate-on-gui-thread.patch`
-is the AppLoad fix.
+The frontend never outlives the backend, so it needs no "backend gone"
+state. When the backend's socket closes (a crash, or it exits), AppLoad
+ends its read loop and force-closes the app's frontend (rm-appload
+`src/management.cpp`: `terminate`, then `closeUIInstance(id, true)`). That
+force-close is itself unsafe in rm-appload df974a6: it runs on AppLoad's
+socket thread, while the GUI thread runs `terminate` too after a crash,
+and in the emulator it took AppLoad down in 5 of 30 backend kills (round
+307). Keep the backend alive while the frontend is open;
+`docs/upstream/rm-appload-terminate-on-gui-thread.patch` is the AppLoad
+fix.
+
+The backend can outlive the frontend, though. A press and hold on the
+AppLoad window's X terminates the app: AppLoad sends
+`MSG_SYSTEM_TERMINATE`, the backend lets a move or action already sent
+finish and exits, and opening the app again starts both afresh. A plain
+tap on X closes only the frontend: AppLoad unloads the QML and sends
+`MSG_SYSTEM_LOST_COORDINATOR`, which the backend does not handle, so it
+keeps running, signed in, with its account stream open. Opening the app
+again sends `MSG_SYSTEM_NEW_COORDINATOR`, on which the backend drops the
+old screen's requests and answers the new frontend's from the start. New
+game withdraws a waiting seek or real-time challenge as it closes, so a
+tap on X still ends them at Lichess (round 310).
 
 Screens compile when first opened. AppLoad loads `resources.rcc` into
 xochitl's own QML engine under `qrc:/<prefix>/ui/`, where the prefix is ten
@@ -4112,6 +4123,29 @@ board, opened, read "Draw pending" again, from the player's flag on
 Lichess's game stream, with the clock running. 2. d4 went out, the
 stand-in's Nc6 declined the offer as lila's move does, and the button went
 back to "Actions". No app change.
+
+Round 310 closed the app each way AppLoad offers, in the emulator. A tap
+on the window's X closed the frontend and left the backend running, as
+rm-appload means it to (`AppLoadCoordinator::close` unloads the QML; only
+`terminate` ends the backend), though this file had said the backend exits
+with its frontend; the note on the two halves now says what happens.
+Opened again, the app showed Home at once from the same backend, and a
+computer game closed on the player's move read "Your move · Rapid · 9:19
+left" on Home twenty seconds later. A tap on X while New game waited
+withdrew the seek (DELETE `/api/board/seek`) and, in a second try, the
+real-time challenge (its cancel), and no game started. A press and hold on
+X terminated the app: stock AppLoad survived 18 of 18 (on Home, on a board
+and with a challenge waiting, six each), and the AppLoad with round 307's
+patch 9 of 9; each time the backend exited with code 0, and it withdrew
+every waiting challenge on the way out. The backend reads AppLoad's
+lost-coordinator notice (its body is the number of windows left, "0") as a
+malformed frontend message and answers an error that reaches no window,
+since the manifest allows one frontend. Lichess names a computer opponent
+"Stockfish level N" in nowPlaying (lila `Namer.playerTextUser`); the
+stand-in said "A.I. level N", so Home in the emulator named the opponent
+differently from its board. The stand-in's test pins the old name, so the
+fix waits in `docs/proposed-test-changes/standin-stockfish-name.patch`;
+all 60 stand-in tests pass with it. No app change.
 
 ## Run locally
 
