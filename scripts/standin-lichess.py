@@ -66,7 +66,11 @@ As on Lichess:
   the player room as lila keeps it (its latest 150 lines, each with its
   author's user ID), and OPPONENT_SAYS_AFTER (SECONDS:text entries split by
   ";", such as "1:gg;6:Thanks") has Opp type lines that many seconds after
-  the end, which only that read finds. lila's persistent system lines
+  the end, which only that read finds. OPPONENT_SAYS_DURING (SECONDS:text
+  entries split by ";", such as "20:Good luck") has Opp type lines that
+  many seconds after the board stream first opens, whoever's turn it is,
+  as a player types between moves; one due once the game is over, or once
+  another game has begun, is never said. lila's persistent system lines
   (from "lichess": a draw offered, declined or accepted, a takeback
   accepted) are in the player room too, on the stream and in that read.
 
@@ -653,6 +657,13 @@ class Game:
             if saying.strip():
                 ply, text = saying.split(":", 1)
                 self.sayings[int(ply)] = text.strip()
+        # Opp's lines typed mid-game, each so many seconds after the board
+        # stream first opens.
+        self.sayings_during = []
+        for saying in (environ.get("OPPONENT_SAYS_DURING") or "").split(";"):
+            if saying.strip():
+                seconds, text = saying.split(":", 1)
+                self.sayings_during.append((float(seconds), text.strip()))
         # Opp's lines typed after the end, each so many seconds after it.
         self.sayings_after = []
         for saying in (environ.get("OPPONENT_SAYS_AFTER") or "").split(";"):
@@ -967,6 +978,16 @@ class Game:
                 past.append({"text": text, "user": "opp"})
                 del past[:-CHAT_KEPT]
         print(f"Opp says {text!r} after the end of {game_id}", flush=True)
+
+    def say_during(self, text, game_id):
+        """Opp's line typed mid-game, between moves: shown on the board
+        stream, unless its game is over or another has begun."""
+        with self.lock:
+            if game_id != self.id or self.status != "started":
+                print(f"Opp no longer says {text!r}: its game is over", flush=True)
+                return
+            self.opp_says(text)
+        print(f"Opp says {text!r} mid-game", flush=True)
 
     def say(self, text, room):
         """The player's chat line, echoed on the board stream as lila does,
@@ -1394,6 +1415,14 @@ class Handler(BaseHTTPRequestHandler):
             if greeting:
                 game.keep_line("Opp", greeting)
                 write((json.dumps(game.chat_line("Opp", greeting)) + "\n").encode())
+            # Opp's mid-game lines, timed from the board's first opening.
+            timed = game.sayings_during if path == BOARD_STREAM and game.status == "started" else []
+            if timed:
+                game.sayings_during = []
+                for seconds, text in timed:
+                    later = threading.Timer(seconds, game.say_during, (text, game.id))
+                    later.daemon = True
+                    later.start()
             if path == BOARD_STREAM and game.status != "started":
                 game.end_board_stream(write)
             drop_after = game.drop_after if path == BOARD_STREAM else None

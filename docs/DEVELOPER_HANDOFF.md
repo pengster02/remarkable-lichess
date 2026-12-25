@@ -7343,8 +7343,9 @@ its "Black + 15 seconds" notice on the stream but in no chat read), and
 player chat: the player's lines echoed on the board stream as lila echoes
 them, and lines the opponent says at given plies (`OPPONENT_SAYS`; one at
 the ply whose move ends the game comes just before that move, as one said
-after it would never arrive), and the player room's lines as lila keeps
-them for the backend's chat reads after the end, lines the opponent types
+after it would never arrive), lines it types a set time into the game,
+between moves (`OPPONENT_SAYS_DURING`), and the player room's lines as lila
+keeps them for the backend's chat reads after the end, lines the opponent types
 then included (`OPPONENT_SAYS_AFTER`), and lila's persistent system lines
 from `lichess` (a draw offered, declined or accepted, a takeback accepted:
 `Messenger.system`) on the stream and in those reads. As

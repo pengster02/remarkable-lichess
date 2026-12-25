@@ -347,6 +347,19 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(stream.read().strip(), b"", "lila's stream ended with the game: no echo")
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/chat", b"room=player&text=")[0], 400)
 
+    def test_the_opponent_types_a_line_between_moves(self):
+        self.start(OPPONENT_SAYS_DURING="0.2:Good luck;1.5:Too late")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["type"], "gameFull")
+        self.assertEqual(self.read_until(stream, lambda line: line.get("type") == "chatLine"),
+                         {"type": "chatLine", "room": "player", "username": "Opp", "text": "Good luck"})
+        self.assertEqual(self.game.moves, [], "typed on the player's turn, with no move")
+        self.request("POST", "/api/board/game/StandIn1/resign")
+        self.read_until(stream, lambda line: line.get("status") == "resign")
+        time.sleep(1.8)
+        self.assertNotIn("Too late", [line["text"] for line in self.game.chat_log],
+                         "a line due once the game is over is never said")
+
     def test_the_board_stream_ends_with_the_games_final_state(self):
         # As lila's GameStateStream: Opp's "gg" before it resigns arrives,
         # then the final state, then the stream ends; the player's chat is
