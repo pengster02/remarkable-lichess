@@ -72,8 +72,12 @@ git apply docs/proposed-test-changes/home-moved-cards-frame.patch
   name QtTest gives the next test's `init()`. With the patch, 10 of 10
   whole-file runs passed there, the full suite passed 4,704 of 4,704 on
   that loop, and the file passed on 6.4.2 and 6.12.1 with the software
-  renderer. A change that was waiting to be drawn is drawn in the same
-  frame as before; only a wait with nothing to draw now gets a frame. No
-  other test file asserts a rendering wait in `init()`.
+  renderer. Round 304 found the same on the threaded loop of Qt 6.8.3,
+  6.9.3 and 6.12.1: 4 of 5, 4 of 5 and 4 of 6 whole-file runs failed
+  without the patch, and 20 of 20 passed with it; the full suite with it
+  passed 4,704 of 4,704 on 6.8.3 and 6.9.3. A change that was waiting
+  to be drawn is drawn in the same frame as before; only a wait with
+  nothing to draw now gets a frame. No other test file asserts a
+  rendering wait in `init()`.
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

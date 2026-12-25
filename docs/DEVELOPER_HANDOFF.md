@@ -4013,6 +4013,22 @@ of them swallowed. So the guards that wait for frames (the double-tap
 guard and the moved-card and moved-row guards) passed on a render thread
 as they do on the software renderer.
 
+Round 304 ran the rest of the stress tools and the suite on threaded
+OpenGL loops. On Qt 6.7.3 the screen soak (800 cycles, 229 s) held at
+225 MB from its round-50 reading to the end; the software renderer's
+runs sit near 125 to 137 MB, and the gap is there from the first
+reading and does not grow. The chooser soak (800 rounds, 81 s) passed: from round 50 a kept
+chooser grew 7 MB and one made each round none, as on software in round
+296. Takeback races 3301-3360 passed all 60 seeds (621 s). The full suite
+at head passed 4,704 of 4,704 on Qt 6.12.1 with OpenGL (1,332 s), where
+the moved-cards test happened to pass. Whole-file reruns showed it
+flakes on every threaded loop tried: it failed 4 of 6 runs on 6.12.1, 4
+of 5 on 6.9.3 and 4 of 5 on 6.8.3, each failure taking the 5 s rendering
+wait's timeout. With `home-moved-cards-frame.patch` applied in a scratch
+copy, 20 of 20 such runs passed, and the full suite passed 4,704 of
+4,704 on 6.9.3 (1,443 s) and 6.8.3 (1,409 s), the versions nearest the
+tablet's, with no binding loop or script error. No app change.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -8455,9 +8471,10 @@ All were checked here; none is applied:
 - `home-moved-cards-frame.patch`, for a flake on threaded render loops
   (round 302): `settle()` in `tst_home_moved_cards.qml` asks the window
   for a frame before it waits, so `init()`'s wait no longer times out
-  when the previous test's last change was drawn between tests. On Qt
-  6.7.3 with OpenGL, about half of whole-file runs failed without it, and
-  10 of 10 runs and the full suite passed with it.
+  when the previous test's last change was drawn between tests. With
+  OpenGL's threaded loop, 17 of 27 whole-file runs on Qt 6.7.3, 6.8.3,
+  6.9.3 and 6.12.1 failed without it (round 304); with it, all 30 runs
+  passed, and so did the full suite on 6.7.3, 6.8.3 and 6.9.3.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.
