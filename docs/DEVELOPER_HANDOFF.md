@@ -4036,6 +4036,23 @@ of font sizes and target heights as the 6.7.3 OpenGL run of round 302;
 the share of dark or coloured pixels in a state differed by at most
 0.012 percentage points.
 
+Round 306 killed the backend (SIGKILL) mid-game in the AppLoad emulator on
+Qt 6.7.3, to check the note under "Read these files first", taken from
+AppLoad's source, that the app closes when its backend dies. After 1. e4
+b6 the emulator logged the failed send, unloaded the app's frontend and
+showed AppLoad's launcher; the app logged no QML error, and no warning but
+round 300's two missing title glyphs. Opened again from the launcher, it
+started a new backend, signed in and listed the game as "Your move · Rapid
+· 9:22 left"; the board showed e4 b6 with b6 marked as the last move, the
+clock ran on at its 10 s e-ink cadence (9:06, then 8:36), and 2. d4 went
+out and Nc6 came back. With `MOVE_FAILS=lost`, the backend was killed 0.2
+s after e2-e4 was played, when Lichess had hung up on it but not yet
+played it. The stand-in played the move a second later and replied b6, and
+the app, opened again, showed e4 b6 on Home ("9:41 left") and on the
+board, with the clock running. Rate-limit waits are held in the backend's
+memory, so a crash forgets them as any close does; a restart inside a
+429's wait was covered in an earlier round. No app change.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
