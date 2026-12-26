@@ -4351,6 +4351,48 @@ start-up check comes once a start). The three new tests, two in
 6.4.2 and 6.12.1, five times each two at a time, and each fails against
 its mutant.
 
+Round 321 looked for other screens that open by themselves under a finger,
+as Home did in round 319. Besides that start-up check, main.qml changes
+screen on a backend message in these places: a correspondence seek posted
+(New game to Home); a game's start (a seek paired or a shared link joined
+on New game, a closed seek's late match over Home, History, Settings or
+Review, an arena's, Swiss's or simul's next pairing from a finished board,
+or one held until the finish shows); a challenge's resolution (a friend's
+accept on New game); a refused token (to the sign-in page); and replies to
+the reader's own taps (Accept, Play the computer). A probe tapped as a
+finger, right after the switch, the centre of every control the old screen
+showed, on all six canvases. New game's "Posting seek…" lands on Home's
+page bar or list and sends nothing. A board takes one tap without harm as
+well, with two exceptions: on 1404×1872 and 1620×2160 the result card's
+View final board stands over the next game's Game actions button, so a tap
+meant for it opened the new arena game's menu (Abort and Berserk are two
+taps further), and a tap anywhere over the board picks up a piece, which a
+second tap can then move.
+
+So a board opened by a game's start or a challenge's resolution, or by a
+pairing held for the finish, now holds a finger's and the pen's press for
+theme.liveDecisionArmDelay (a second). It uses round 319's guard over the
+whole window, renamed `unaskedScreenGuard`, with a second timer,
+`unaskedBoardTimer`. main.qml arms it when the screen loader shows a board
+it did not show before the message. A board the reader's own tap opened
+(Resume, Next game, Accept, Play the computer) is not held, nor is a start
+that opens nothing; a mouse's press passes. An arena's or Swiss's first
+move has many seconds (lila's Game.timeForFirstMove), so the second costs
+nothing there.
+
+tst_unasked_board.qml (new, 9 tests) taps as a finger where View final
+board stood when the next arena game's board opens, and on e2 after a seek
+paired, a friend's accept, a closed seek's late match and a pairing held
+for the finish; a declined challenge, a start that opens nothing, a
+computer game opened from Play and a mouse click are not held. Against the
+old main.qml, with the timer checks stubbed, the arena tap opens Game
+actions and the other three pick up the pawn. Nine mutants of the new code
+ran against the file: eight fail it, and the one that lives drops the
+check that the new screen is a board, which only matters if one of these
+messages opened another screen, and none does. Full suite: 4,731 passed on
+Qt 6.4.2 and on 6.12.1; qmllint is clean; the touch monkey ran four seeds
+(two on each Qt) of about 4,070 steps with no failure or warning.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -8777,7 +8819,10 @@ should be gone while the sign-in and settings stay.
 Then open the app with Wi-Fi off (step 29, round 318): the start-up check
 fails at once, and once Wi-Fi is back Home should open by itself within
 about a minute, with no tap. A tap made as it opens should do nothing, and
-one a second later should work (step 30, round 319).
+one a second later should work (step 30, round 319). Then challenge the
+second account and, as it accepts, tap where Cancel challenge stood: that
+tap should do nothing, and a tap on a pawn a second later should pick it
+up (step 31, round 321).
 
 Five changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).

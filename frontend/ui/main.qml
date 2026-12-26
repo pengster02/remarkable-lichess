@@ -1268,8 +1268,14 @@ Rectangle {
         ignoreUnknownSignals: true
         function onFinishedGameSelectedChanged() {
             var held = root.heldEventPairing
-            if (held.board.gameId !== held.fromGameId) root.heldEventPairing = null
-            else root.followEventPairing(held.msg)
+            if (held.board.gameId !== held.fromGameId) {
+                root.heldEventPairing = null
+            } else {
+                // Opens as the finish is drawn, under a finger meant for the
+                // last moves or the result card.
+                root.followEventPairing(held.msg)
+                root.holdTapsIfBoardTookOver(held.board)
+            }
         }
     }
 
@@ -1820,6 +1826,7 @@ Rectangle {
                     root.openClosedSeekMatch(msg)
                     root.followEventPairing(msg)
                 }
+                if (msg.type === "GameStarted") root.holdTapsIfBoardTookOver(accountScreen)
                 // An accepted rematch retried on its start has had its one retry.
                 if (msg.type === "GameStarted" && root.retryRefusedStream(msg.game_id) &&
                         msg.game_id === root.acceptedRematchId)
@@ -1932,9 +1939,11 @@ Rectangle {
                     root.listedRematchOffers = listedOffers
                     root.rematchOffers = keptOffers.concat(listedOffers)
                 }
-                if (screenLoader.item && screenLoader.item.handleMessage) {
-                    screenLoader.item.handleMessage(msg)
+                var replyScreen = screenLoader.item
+                if (replyScreen && replyScreen.handleMessage) {
+                    replyScreen.handleMessage(msg)
                 }
+                if (msg.type === "ChallengeResolved") root.holdTapsIfBoardTookOver(replyScreen)
             } else if (msg.type === "GameExportCooldown") {
                 gameExportCooldown.extend(msg.retry_after_ms)
             } else if (msg.type === "PgnExported" || msg.type === "PgnExportFailed") {
@@ -2207,18 +2216,38 @@ Rectangle {
     // card that moved (round 319). Not after Try again, which leaves nothing
     // to tap ("Checking…"), nor after the first check. A mouse's press is
     // let through: the tablet has none.
+    //
+    // A board Lichess opens, not the reader, comes the same way: a game's
+    // start (a seek paired, a friend's accept, a shared link joined, an
+    // arena's or Swiss's next pairing, a closed seek's late match) or a
+    // challenge's resolution can open it as the reader reaches for Cancel,
+    // the result card's View final board or a game on Home, and that tap
+    // would open the new game's Game actions or pick up a piece (round
+    // 321). A board opened on the reader's own tap (Resume, Next game,
+    // Accept, Play the computer) is not held.
     MovedPressGuard {
-        id: unaskedHomeGuard
-        objectName: "unaskedHomeGuard"
+        id: unaskedScreenGuard
+        objectName: "unaskedScreenGuard"
         anchors.fill: parent
         z: topBar.z + 2
-        guarded: unaskedHomeTimer.running
-        rects: [Qt.rect(0, 0, unaskedHomeGuard.width, unaskedHomeGuard.height)]
+        guarded: unaskedHomeTimer.running || unaskedBoardTimer.running
+        rects: [Qt.rect(0, 0, unaskedScreenGuard.width, unaskedScreenGuard.height)]
         Timer {
             id: unaskedHomeTimer
             objectName: "unaskedHomeTimer"
             interval: theme.liveDecisionArmDelay
         }
+        Timer {
+            id: unaskedBoardTimer
+            objectName: "unaskedBoardTimer"
+            interval: theme.liveDecisionArmDelay
+        }
+    }
+
+    // After a message that can open a board on Lichess's word alone.
+    function holdTapsIfBoardTookOver(screenBefore) {
+        if (screenLoader.item !== screenBefore && String(screenLoader.source).endsWith("BoardScreen.qml"))
+            unaskedBoardTimer.restart()
     }
 
     // A double tap is one choice: a second tap where the first landed,

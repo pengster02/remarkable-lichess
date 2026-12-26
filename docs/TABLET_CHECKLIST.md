@@ -189,3 +189,16 @@ at once and reached Home by itself once Lichess was back.
     second later. The first tap, made within about a second of Home
     appearing, should do nothing; the second should open New game. A tap
     where Try again stood should never open a game.
+
+## Boards that open by themselves (round 321)
+
+A board that Lichess opens rather than a tap of yours (a seek paired, a
+friend's accept, an arena's next pairing) takes no finger's or pen's tap
+for its first second. In the test suite a tap where the result card's View
+final board stood no longer opens the next arena game's Game actions; the
+tablet's own touch timing is still to check.
+
+31. Challenge the second account from New game. As it accepts and the
+    board opens, tap where Cancel challenge stood, then tap one of your
+    pawns a second later. The first tap should do nothing; the second
+    should pick up the pawn.
