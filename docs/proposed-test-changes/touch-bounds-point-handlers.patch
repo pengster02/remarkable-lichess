@@ -1,0 +1,19 @@
+--- a/frontend/tests/tst_touch_bounds.qml
++++ b/frontend/tests/tst_touch_bounds.qml
+@@ -48,9 +48,15 @@
+         if (item.acceptedButtons !== undefined) return item.acceptedButtons !== Qt.NoButton // MouseArea
+         if ((item.down !== undefined && item.autoRepeat !== undefined) // buttons
+             || item.cursorPosition !== undefined || item.flicking !== undefined) return true
++        // A PointHandler only watches, with a passive grab: the touch goes
++        // on to what is under it. main.qml's unaskedScreenGuard watches the
++        // whole window with three, and counting them gave every tap to that
++        // watch, which is more than a quarter of the screen and so was left
++        // out: no tap was checked.
+         var data = item.data
+         for (var i = 0; data && i < data.length; i++) {
+-            if (data[i] && data[i].grabPermissions !== undefined && data[i].enabled) return true
++            if (data[i] && data[i].grabPermissions !== undefined && data[i].enabled &&
++                    String(data[i]).indexOf("QQuickPointHandler") !== 0) return true
+         }
+         return false
+     }

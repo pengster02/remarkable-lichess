@@ -506,7 +506,10 @@ board's toolbar. Some touch areas are left out of the tap check, because
 they are meant to take the tap:
 
 - a touch area of a quarter of the screen or more (a dialog's backdrop
-  means the dialog is open over the control);
+  means the dialog is open over the control). Since round 321's
+  window-wide watch, which the test counts as a touch area, every tap
+  met this case first, so the check has passed without looking: see
+  `touch-bounds-point-handlers.patch` (round 345);
 - the result card's tap guards, which hold its buttons for a moment on
   purpose;
 - a panel's own background touch area, under the panel's contents;
@@ -4953,6 +4956,54 @@ list, with no reason shown. Lila sends no notice of a decline either: the
 challenge drops from the challenger's list, so nothing changes.
 TABLET_CHECKLIST.md has steps 33-35 for the offers.
 
+Round 345 ran the touch copy wider at 3347e13, on seeds 34501-34504 (Qt
+6.12.1) and 34505-34508 (6.4.2). Seven ran 4,588-4,722 steps and passed.
+Seed 34502 stopped at step 815 with Review's Previous "shown but not
+drawn" just after a turn to 1404x1872, and that was the monkey's fault. A
+turn makes Review's move list restart its reveal, a Timer of interval 0
+that takes the list back to the current move's page; the probe laid its
+tap before that ran, and the reveal, running under the tap, put the list
+on its first page, where Previous is disabled. A finger cannot land before
+the event loop's next pass. A scratch test showed it on Qt 6.12.1 and
+6.4.2 (the probe's tap found Previous disabled), and that one `wait(0)`
+after the turn lets the reveal run first, while a current move deep in the
+game leaves Previous enabled and the probe's tap takes it.
+`monkey-point-handlers.patch` now has `turn()` wait so before it probes.
+With both monkey patches the stock monkey passed seeds 34511-34512 on
+6.12.1 and 34513-34516 on 6.4.2, 2,941-2,968 steps and 442 turns, with no
+warning, and the Back button that takes no press still stopped it on its
+first tap, at step 18.
+
+With the wait, seeds 34521-34524 (6.12.1) and 34525-34528 (6.4.2)
+followed. Seven ran 4,621-4,707 steps and 2,076-2,256 finger taps each and
+passed; 34522 stopped at step 413 on Home's Previous, "tap not delivered"
+at 2160x1620. The reply at step 412 had cut the list to one page, and the
+page bar hid between the monkey choosing Previous and its tap. The stock
+monkey's hidden-target patch (round 148) logs such a tap; the touch copy
+lacked that branch and now has it. Seed 34508's one lost tap outside Qt
+6.4's quick re-tap rule was the same, First page hiding as the tap landed.
+Whether a card then stands under the finger was checked in a scratch test:
+from the last page of 30 games, cut to 1-16 games on all six canvases, no
+card lay where Previous had been and nothing opened, in 96 rows on each Qt
+version; where two pages were left, Previous stayed in place and turned
+the page. On 6.4.2 the 92 taps lost were all Qt 6.4's lost quick re-tap;
+91 retries clicked, and the double-tap guard swallowed one. With the
+branch, seed 34522 and 34531-34533 on 6.12.1 passed, 4,604-4,671 steps,
+2,074-2,245 taps and 103-118 turns each, with no warning.
+
+The suite's `test_aTapOnAControlReachesIt` in `tst_touch_bounds.qml` has
+the same model of where a touch lands, and so has checked nothing since
+round 321: every tap's first taker was the window-wide watch, which it
+leaves out as a backdrop, being a quarter of the screen or more. A touch
+area 40 px square laid over the Back button's middle passed all 74 rows on
+Qt 6.12.1 and 6.4.2.
+`docs/proposed-test-changes/touch-bounds-point-handlers.patch` leaves
+`PointHandler`s out; patched, the 39 rows that show a Back button fail,
+each naming that touch area, and the whole file passes 290 of 290 on both
+versions against the app as it is, so no control lost its taps while the
+check was blind. The patch waits for the owner, as the file judges the
+work.
+
 Full suite with round 343: 4,812 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
@@ -9394,7 +9445,7 @@ while New game waits for an opponent; and an arena game paired while
 Review shows should be offered as "Arena game started · Play" and open its
 board.
 
-Seven changes to files that judge the work wait for the owner, as patches
+Eight changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
 All were checked here; none is applied:
 - `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
@@ -9443,7 +9494,15 @@ All were checked here; none is applied:
   `main.qml`, the model read every control as covered and clicked it
   unchecked, so neither "tap not delivered" nor "shown but not drawn"
   could fire; a Back button that takes no press passed 59 taps, and
-  patched, the monkey stops on the first.
+  patched, the monkey stops on the first. It also lets a turn's queued
+  work run before probing (round 345), which kept Review's move list from
+  disabling Previous under a probe.
+- `touch-bounds-point-handlers.patch`, for the suite (round 345):
+  `tst_touch_bounds.qml` has the same model, and since round 321 every tap
+  in `test_aTapOnAControlReachesIt` reached the window-wide watch, which
+  it leaves out as a backdrop. A touch area laid over the Back button
+  passed all 74 rows; patched, the 39 with a Back button fail, and the
+  file passes 290 of 290 on Qt 6.4.2 and 6.12.1.
 
 Three fixes found here belong outside this app's frontend (rounds 307
 and 313).

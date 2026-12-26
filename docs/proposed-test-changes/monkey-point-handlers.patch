@@ -18,3 +18,15 @@
          }
          return false
      }
+@@ -348,6 +353,11 @@
+         console.log("MONKEY " + step + " turn " + size[0] + "x" + size[1])
+         host.width = size[0]
+         host.height = size[1]
++        // What the turn queued for the event loop's next pass runs before a
++        // finger could land, such as Review's move list going back to the
++        // current move's page (a Timer of interval 0), which can disable
++        // the page bar's Previous: let it run before probing.
++        wait(0)
+         probeShown(step)
+     }
+ 

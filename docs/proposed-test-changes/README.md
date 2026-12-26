@@ -35,6 +35,10 @@ git apply docs/proposed-test-changes/standin-berserk-running-clock.patch
 git apply docs/proposed-test-changes/monkey-point-handlers.patch
 ```
 
+```bash
+git apply docs/proposed-test-changes/touch-bounds-point-handlers.patch
+```
+
 - `qr-code-retry-grabs.patch` (`frontend/tests/tst_qr_code.qml`): the
   pixel helper grabs the code again until a grab is right, for up to two
   seconds, and reports the last grab's mismatches if none is. Qt 6.12's
@@ -125,5 +129,24 @@ git apply docs/proposed-test-changes/monkey-point-handlers.patch
   steps and passed; the patched one stopped on its first tap. On the
   unchanged app the patched monkey passed seeds 34401-34402 on Qt 6.12.1
   and 34403-34406 on 6.4.2 (2,945 to 2,966 steps, 501 turns, no warning).
+  The patch also has `turn()` wait one pass of the event loop before it
+  probes. What a turn queues for that pass runs before a finger could
+  land, but a probe made first can find it undone: Review's move list goes
+  back to the current move's page on a Timer of interval 0, so the page
+  bar's Previous, enabled when the probe was laid, was disabled by the
+  time it tapped, and the touch copy reported Previous "shown but not
+  drawn" (round 345). With both monkey patches, seeds 34511-34512 on
+  6.12.1 and 34513-34516 on 6.4.2 passed, 442 turns, and the Back button
+  that takes no press still stopped the run on its first tap.
+- `touch-bounds-point-handlers.patch` (`frontend/tests/tst_touch_bounds.qml`):
+  the same change for the suite's model of where a touch lands.
+  `test_aTapOnAControlReachesIt` leaves out a touch area of a quarter of
+  the screen or more, as a dialog's backdrop, and since round 321 every
+  tap reached the window-wide guard's watch first, so no control was
+  checked. With a touch area 40 px square laid over the Back button's
+  middle, the current test passes all 74 rows on Qt 6.12.1 and 6.4.2; the
+  patched one fails the 39 that show a Back button, naming it, and the
+  patched file passes all 290 rows on both versions against the app as it
+  is.
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.
