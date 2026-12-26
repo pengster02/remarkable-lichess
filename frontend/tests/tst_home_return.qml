@@ -432,4 +432,51 @@ TestCase {
         compare(gameIds(home), ["yours", "theirs"])
         compare(home.pendingChallenges.length, 1)
     }
+
+    // Each Home read asked as Home opens is answered, as the backend would.
+    function answerLatestRead() {
+        var request = latestHomeRequest()
+        endpoint.reply({type: "HomeState", request_id: request.request_id, wifi_connected: true,
+                        ongoing_games: listedGames()})
+        if (!request.games_only)
+            endpoint.reply({type: "HomeRatings", request_id: request.request_id, ratings: listedRatings()})
+        return request
+    }
+
+    // lila lets an account read its profile 30 times in 5 minutes, the
+    // sign-in check's read among them. Home's openings read the ratings ten
+    // times in that window at most; past that an opening reads the games
+    // alone and shows the ratings last read, until the window moves on.
+    // Refresh all still reads them.
+    function test_quickReturnsKeepWithinLilasProfileReads() {
+        signInAndRead()
+        var home
+        for (var opening = 2; opening <= 10; ++opening) {
+            leave()
+            home = comeBack()
+            clockNow += 1000
+            verify(!answerLatestRead().games_only, "opening " + opening + " reads the ratings")
+        }
+        leave()
+        var asked = sent("RequestHomeRatings").length
+        home = comeBack()
+        var request = latestHomeRequest()
+        compare(request.games_only, true, "the eleventh opening in the window reads the games alone")
+        compare(sent("RequestHomeRatings").length, asked, "and no ratings read on its own")
+        compare(home.ratings, listedRatings(), "the ratings last read stay shown")
+        verify(!home.ratingsLoadPending)
+        answerLatestRead()
+        compare(home.ratings, listedRatings())
+        compare(home.ratingsNotice, "")
+
+        findChild(home, "homeRefreshButton").clicked()
+        verify(!latestHomeRequest().games_only, "Refresh all still reads the ratings")
+        answerLatestRead()
+
+        // Five minutes after the first opening's read, an opening reads them again.
+        clockNow += 300000 - 9000
+        leave()
+        home = comeBack()
+        verify(!answerLatestRead().games_only)
+    }
 }

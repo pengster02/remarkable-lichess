@@ -171,8 +171,8 @@ Rectangle {
     readonly property string pendingChallengeId: pendingInvitation ? pendingInvitation.challengeId : ""
     readonly property string pendingChallengeAction: pendingInvitation ? pendingInvitation.action : ""
 
-    onBackendSenderChanged: homeScreen.refresh()
-    onNextRequestIdChanged: homeScreen.refresh()
+    onBackendSenderChanged: homeScreen.refresh(true)
+    onNextRequestIdChanged: homeScreen.refresh(true)
     onVisibleChanged: if (homeScreen.visible) homeScreen.correspondenceNowMs = SteadyClock.now()
     onLiveClockEnabledChanged: if (homeScreen.liveClockEnabled) homeScreen.correspondenceNowMs = SteadyClock.now()
 
@@ -388,18 +388,34 @@ Rectangle {
         return cause + " Post it again from New game."
     }
 
-    function refresh() {
+    // opening: Home has just opened, rather than Refresh all asking.
+    function refresh(opening) {
         if (!homeScreen.backendSender || !homeScreen.nextRequestId) return
         homeScreen.actionError = ""
+        var skipRatings = opening === true && homeScreen.openingSkipsRatings()
+        if (opening === true && !skipRatings && !homeScreen.ratingsRefreshBlocked)
+            homeScreen.readState.noteOpeningRatingsRead(SteadyClock.now())
         // Restarting ratings wastes a profile read. Blocking Refresh all
         // would also delay games and invitations.
         // Games shown before a first read are a cached list (or the list
         // last read, which stands in for it): the backend's own replaces them.
-        if (gameRetryDelay.running) homeScreen.refreshRatings()
-        else homeScreen.refreshGames(homeScreen.ratingsRefreshBlocked, !homeScreen.loadedOnce &&
-                                     (homeScreen.ongoingGames.length === 0 || homeScreen.displayingGamesCache))
+        if (gameRetryDelay.running) {
+            if (!skipRatings) homeScreen.refreshRatings()
+        } else {
+            homeScreen.refreshGames(homeScreen.ratingsRefreshBlocked || skipRatings, !homeScreen.loadedOnce &&
+                                    (homeScreen.ongoingGames.length === 0 || homeScreen.displayingGamesCache))
+        }
         if (homeScreen.challengesRetryable)
             homeScreen.backendSender({type: "RequestChallenges", replay_cached: true})
+    }
+
+    // Past the ratings reads its openings may make (HomeReadState), an
+    // opening keeps the ratings last read, unless there are none to show,
+    // their read failed, or a rated finish has been heard since.
+    function openingSkipsRatings() {
+        if (homeScreen.readState.openingRatingsReadAllowed(SteadyClock.now())) return false
+        return homeScreen.ratings.length > 0 && homeScreen.ratingsNotice.length === 0 &&
+            !homeScreen.readState.ratingsReadDue
     }
 
     function refreshRatings() {

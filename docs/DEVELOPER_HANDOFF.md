@@ -5173,6 +5173,32 @@ came to Home (Accept and Decline). The top bar kept its filled dot
 throughout, rightly: Lichess answered every other read. The app logs held
 only the two known glyph warnings.
 
+Round 356 counted the app's reads of the account profile against lila's
+limit on them: `Limiters.apiMe` lets an account read `GET /api/account` 30
+times in 5 minutes and refuses the next with 429 "Please don't poll this
+endpoint" and no Retry-After, counted from the window's first read. The
+backend's sign-in check reads it, and so did every full Home read, for the
+ratings. In the packaged app (real backend, AppLoad emulator, a scratch
+stand-in with that limiter), start-up made 2 reads and each return to Home
+one more: 10 round trips to History made 10, 5 to Settings made 5. 32
+quick round trips to History (1.5 s each way) used the 30 by 102 s. The
+31st was refused; Home kept its last ratings under "Lichess is limiting
+rating requests. Trying again shortly. Showing the last loaded ratings."
+and the backend held further reads for its minute. An app restart inside
+the window then stopped at "Lichess limited sign-in requests." until
+lila's window was over; Try again then signed in. Home's openings now read
+the ratings at most 10 times in 5 minutes
+(`HomeReadState.openingRatingsReads`); past that an opening reads the
+games alone and keeps the ratings last read, unless none are shown, their
+read failed or a rated finish is due. Refresh all still reads them. With
+the fix the same 32 round trips made 11 reads, none refused, a restart
+inside the window signed in straight to Home (13), and Refresh all made
+the 14th. tst_home_return.qml gains
+`test_quickReturnsKeepWithinLilasProfileReads` (an added test; it fails on
+the round 355 Home). The full suite passes on Qt 6.4.2 (4,824 tests),
+qmllint gives the same warnings as before, and the app logs held only the
+two known glyph warnings.
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 

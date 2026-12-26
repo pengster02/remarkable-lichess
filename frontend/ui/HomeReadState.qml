@@ -48,6 +48,15 @@ QtObject {
     property bool boardRereadDue: false
     // A rated finish was heard and no ratings read has left since.
     property bool ratingsReadDue: false
+    // When Home's openings sent a ratings read (SteadyClock ms). lila lets an
+    // account read its profile (GET /api/account, Limiters.apiMe) 30 times in
+    // 5 minutes and refuses the rest with 429, the backend's sign-in check
+    // among them: a run of quick returns to Home, each reading the ratings
+    // again, could leave the next start-up's sign-in refused. An opening
+    // past the reads allowed in the window reads the games alone.
+    property var openingRatingsReads: []
+    readonly property int openingRatingsWindowMs: 300000
+    readonly property int openingRatingsReadsAllowed: 10
 
     function reset() {
         gamesWait = null
@@ -62,6 +71,21 @@ QtObject {
         leftWhileAnsweringId = ""
         boardRereadDue = false
         ratingsReadDue = false
+        openingRatingsReads = []
+    }
+
+    // Whether an opening of Home may still read the ratings. A read noted
+    // after nowMs (the clock set back) no longer counts.
+    function openingRatingsReadAllowed(nowMs) {
+        var windowMs = openingRatingsWindowMs
+        openingRatingsReads = openingRatingsReads.filter(function(at) {
+            return at <= nowMs && nowMs - at < windowMs
+        })
+        return openingRatingsReads.length < openingRatingsReadsAllowed
+    }
+
+    function noteOpeningRatingsRead(nowMs) {
+        openingRatingsReads = openingRatingsReads.concat([nowMs])
     }
 
     function lingerChallengeSweep() {
