@@ -4639,6 +4639,20 @@ test_an_incoming_challenge_declined_is_told_to_the_decliner_as_lila_does,
 which fail on the stand-in before. All are additive; the 74 script tests
 pass.
 
+Round 333 put Cancel challenge on New game through CANCEL_FAILS, for a
+real-time challenge sent to the stand-in. With the cancel answered 500
+twice, the form came back at once; the backend's withdrawal from its
+dropped wait was refused too, and it read the status and withdrew the
+challenge within seconds. With six refusals, Home listed the challenge
+under Sent challenges, with Withdraw, from the first seconds while the
+backend tried again after 2, 4, 8 and 16 s; the friend accepted at 60 s,
+before the next try, and Home showed the game as Your move without opening
+the board. A lost cancel reply left Home clean: Lichess had withdrawn it,
+and the late try found nothing. New game says nothing of a refused
+withdrawal: no field tells a row the backend is still withdrawing from one
+the account sent, so a backend item under "Highest-value remaining work"
+proposes one. No app code changed.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
@@ -9139,6 +9153,13 @@ shown (bd3bf15), so the line never reaches the status strip. The backend
 outlives the frontend here, so it could keep, per game, the last line a
 frontend was there to receive, and count a reopened board's lines after
 that one as new.
+
+The backend's, too: when Lichess refuses the withdrawal of a real-time
+challenge whose wait the player cancelled, the backend keeps it on Home
+and tries again, but its row looks like any challenge the account sent
+(round 333). A field on such a row (withdrawing, say) would let New game
+say the challenge is still being withdrawn and may yet be accepted, and
+let Home show Withdrawing… in place of Withdraw.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.
