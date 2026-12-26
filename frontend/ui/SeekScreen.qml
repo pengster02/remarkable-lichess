@@ -1679,6 +1679,12 @@ Rectangle {
             }
             // main.qml has usually taken it already; a post is answered once.
             SeekMemory.takePostingSeek(msg.request_id)
+            // A real-time seek whose answer was lost may still have reached
+            // Lichess and been paired before lila saw the hang-up: a matching
+            // start that follows opens through main.qml, as after a seek that
+            // closed. A refusal naming a wait was not sent. A start announced
+            // before the failure is not taken for the seek's.
+            if (seekScreen.postingSeekDays === 0 && !(msg.retry_after_ms > 0)) seekScreen.rememberClosedSeek()
             seekScreen.pendingAction = ""
             seekScreen.clearWaiting()
             seekScreen.seekEnded = false

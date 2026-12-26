@@ -4486,6 +4486,36 @@ ran), and Unsaved variations closes once a playable real-time board shows.
 Full suite with rounds 324 to 326: 4,735 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
+Round 327 put the unasked-board hold through the AppLoad emulator, with
+the packaged app, the real backend and the stand-in Lichess, in a scratch
+build that logs the board's opening and the hold's start and end. A quick
+pairing opened its board 2.17 s after Find an opponent and a friend's
+accept 2.16 s after Send challenge; the hold started 43 and 44 ms after
+the board opened and ran 1,008 and 1,010 ms. A game opened from Home's row
+and a computer game ran no hold. The emulator's taps reach the app as
+mouse input, which the hold lets through, so it shows the hold's timing,
+not a held finger.
+
+Round 327 also found a defect, with the stand-in's CREATE_FAILS=lost: the
+seek's POST hangs up before an answer and the stand-in pairs the seek a
+second later, as lila can before it sees the hang-up. New game said "The
+connection to Lichess failed. Try again." and the game, waiting on the
+player's first move, never opened. New game remembered a real-time seek as
+closed after Cancel, Back or an ended search, but not after a failure. Now
+a failure that names no wait does too, so a matching lobby game that
+starts within 20 s opens, as after a cancel; in the emulator it opened
+1.15 s after Find an opponent, with the hold. A failure that names a wait
+was refused before it was sent and remembers nothing, and a game announced
+before the failure is still not taken for the seek's
+(test_seekMatchBeforeTheAckWaitsForSuccess); Home lists it.
+tst_app_message_routing.qml gains
+test_aSeekWhoseAnswerWasLostOpensItsMatch, whose row for a match after the
+failure fails before the fix; dropping the wait check, or remembering the
+seek after New game clears it, each fails a row. The backend withdraws a
+seek with DELETE /api/board/seek only once Lichess has answered it, so one
+whose answer was lost stays in lila's pool until lila sees the hang-up;
+withdrawing that one too is a backend change.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

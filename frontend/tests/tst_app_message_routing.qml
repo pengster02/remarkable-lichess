@@ -11967,6 +11967,51 @@ TestCase {
         compare(SeekMemory.closedSeek, null)
     }
 
+    function test_aSeekWhoseAnswerWasLostOpensItsMatch_data() {
+        return [
+            {tag: "match after the failure", opens: true},
+            {tag: "match before the failure", before: true, opens: false},
+            {tag: "other terms", start: {speed: "classical"}, opens: false},
+            {tag: "refused with a wait", wait: true, opens: false}
+        ]
+    }
+
+    // A seek whose answer was lost may still have reached Lichess and been
+    // paired before lila saw the hang-up (round 327). The game waits on its
+    // first move, so a matching start just after the failure opens, as after
+    // a seek that closed. A refusal that names a wait was never sent, and a
+    // start announced before the failure is not the seek's (as in
+    // test_seekMatchBeforeTheAckWaitsForSuccess).
+    function test_aSeekWhoseAnswerWasLostOpensItsMatch(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        var sent = endpoint.sentMessages.length
+        if (data.before) endpoint.reply(realtimeStart("raced001", data.start))
+        verify(String(screen.source).endsWith("SeekScreen.qml"))
+        endpoint.reply(data.wait
+            ? {type: "SeekFailed", request_id: request, retry_after_ms: 60000,
+               message: "Lichess is limiting game creation. Try again in 60s."}
+            : {type: "SeekFailed", request_id: request, message: "The connection to Lichess failed. Try again."})
+        if (!data.before) endpoint.reply(realtimeStart("raced001", data.start))
+        var resumed = endpoint.sentMessages.slice(sent).filter(function(message) { return message.type === "ResumeGame" })
+        if (!data.opens) {
+            verify(String(screen.source).endsWith("SeekScreen.qml"))
+            compare(resumed, [])
+            verify(screen.item.formError.length > 0 || data.wait, "the failure stays on New game")
+            return
+        }
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(app.selectedGameId, "raced001")
+        compare(resumed, [{type: "ResumeGame", game_id: "raced001"}])
+        // The request was answered: nothing is cancelled, and the closed
+        // seek is spent.
+        compare(endpoint.sentMessages.slice(sent).filter(function(message) { return message.type === "CancelMatch" }), [])
+        compare(SeekMemory.closedSeek, null)
+    }
+
     // A post with no answer stops holding New game back once its lifetime
     // runs out; the hold's message goes then, not at the next tap.
     function test_theHoldMessageGoesWhenTheHoldEnds() {
