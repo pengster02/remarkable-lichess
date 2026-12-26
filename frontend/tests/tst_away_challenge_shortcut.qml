@@ -186,6 +186,130 @@ TestCase {
         compare(app.awayChallengeIds, ["r2"])
     }
 
+    // The finished board of game1 showing the opponent's rematch offer r1.
+    function boardWithRematchOffer() {
+        app.openGame("game1")
+        endpoint.reply(boardState("game1"))
+        endpoint.finishGame("game1", "white", "Checkmate")
+        list([challenge("r1", {rematch_of: "game1"})])
+        verify(!shortcut().visible)
+    }
+    function answer(action, id) {
+        verify(app.respondToChallenge(action, id))
+        return endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+    }
+
+    // Once its board is left for another screen, the rematch offer it showed
+    // is offered like any invitation Home has not shown: Lichess keeps it
+    // open on every page, and its sender waits (round 346).
+    function test_aRematchOfferIsOfferedOnceItsBoardIsLeft_data() {
+        return [{tag: "Review", screen: "GameReviewScreen.qml"}, {tag: "New game", screen: "SeekScreen.qml"}]
+    }
+
+    function test_aRematchOfferIsOfferedOnceItsBoardIsLeft(data) {
+        boardWithRematchOffer()
+        openScreen(data.screen)
+        verify(shortcut().visible)
+        compare(app.awayChallengeIds, ["r1"])
+        tapShortcut()
+        verify(onScreen("HomeScreen.qml"))
+        verify(!shortcut().visible)
+    }
+
+    // A board that moves on to another game no longer shows game1's offer.
+    function test_aRematchOfferIsOfferedOnceItsBoardShowsAnotherGame() {
+        boardWithRematchOffer()
+        app.openGame("corr2")
+        endpoint.reply(boardState("corr2", {initial_clock_ms: null, correspondence_time_ms: 172800000,
+                                            white_time_ms: 259200000, black_time_ms: 259200000}))
+        verify(onScreen("BoardScreen.qml"))
+        verify(shortcut().visible)
+        compare(app.awayChallengeIds, ["r1"])
+    }
+
+    // A list replayed after one that left it out lists it again: it is
+    // still one invitation.
+    function test_aRematchOfferListedAgainIsOfferedOnce() {
+        boardWithRematchOffer()
+        list([])
+        list([challenge("r1", {rematch_of: "game1"})], true)
+        verify(!shortcut().visible)
+        openScreen("GameReviewScreen.qml")
+        compare(app.awayChallengeIds, ["r1"])
+        compare(shortcut().text, "New challenge · View")
+    }
+
+    // Home listed it, its sender withdrew it, or it was answered on the
+    // board, before or as the board was left: it is not offered.
+    function test_aRematchOfferHomeShowedIsNotOfferedAgain() {
+        boardWithRematchOffer()
+        app.navigateTo("HomeScreen.qml")
+        openScreen("GameHistoryScreen.qml")
+        verify(!shortcut().visible)
+        list([challenge("r1", {rematch_of: "game1"})])
+        verify(!shortcut().visible)
+    }
+
+    function test_aRematchOfferHomeShowedBeforeItsBoardOpenedIsNotOffered() {
+        list([challenge("r1", {rematch_of: "game1"})])
+        verify(onScreen("HomeScreen.qml"))
+        app.openGame("game1")
+        endpoint.reply(boardState("game1"))
+        endpoint.finishGame("game1", "white", "Checkmate")
+        openScreen("GameReviewScreen.qml")
+        verify(!shortcut().visible)
+    }
+
+    function test_aWithdrawnRematchOfferIsNotOffered() {
+        boardWithRematchOffer()
+        list([])
+        openScreen("GameReviewScreen.qml")
+        verify(!shortcut().visible)
+    }
+
+    function test_aRematchOfferAnsweredOnItsBoardIsNotOffered_data() {
+        return [{tag: "declined", action: "decline"}, {tag: "declining", action: "decline", late: true},
+                {tag: "accepted", action: "accept"}]
+    }
+
+    function test_aRematchOfferAnsweredOnItsBoardIsNotOffered(data) {
+        boardWithRematchOffer()
+        var requestId = answer(data.action, "r1")
+        var reply = data.action === "accept"
+            ? {type: "ChallengeAccepted", game_id: "r1", request_id: requestId}
+            : {type: "ChallengeDeclined", challenge_id: "r1", request_id: requestId}
+        if (!data.late) endpoint.reply(reply)
+        if (data.action === "accept") {
+            verify(onScreen("BoardScreen.qml"))
+            compare(app.selectedGameId, "r1")
+            endpoint.reply(boardState("r1", {initial_clock_ms: null, correspondence_time_ms: 172800000,
+                                             white_time_ms: 259200000, black_time_ms: 259200000}))
+        } else {
+            openScreen("GameReviewScreen.qml")
+        }
+        compare(app.awayChallengeIds, [])
+        if (data.late) endpoint.reply(reply)
+        list([challenge("r1", {rematch_of: "game1"})], true)
+        compare(app.awayChallengeIds, [])
+        verify(!shortcut().visible)
+    }
+
+    // An offer that came away and is shown by its board when that board
+    // opens leaves the bar, and comes back to it once the board is left.
+    function test_theBoardTakesItsOwnRematchOfferFromTheBar() {
+        openScreen("GameHistoryScreen.qml")
+        list([challenge("r1", {rematch_of: "game1"})])
+        verify(shortcut().visible)
+        app.openGame("game1")
+        endpoint.reply(boardState("game1"))
+        endpoint.finishGame("game1", "white", "Checkmate")
+        compare(app.awayChallengeIds, [])
+        verify(!shortcut().visible)
+        openScreen("SeekScreen.qml")
+        compare(app.awayChallengeIds, ["r1"])
+        verify(shortcut().visible)
+    }
+
     // Leaving New game while it waits would withdraw its own seek,
     // challenge or link.
     function test_NewGameWaitingKeepsIt_data() {

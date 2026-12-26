@@ -376,6 +376,7 @@ Rectangle {
         if (pgnExport.visible && pgnExport.gameId !== selectedGameId) pgnExport.reset()
         // An accepted rematch's one retry is for its board alone.
         if (selectedGameId !== root.acceptedRematchId) root.acceptedRematchId = ""
+        root.settleBoardRematchOffers()
         var review = root.pendingReview || root.reviewRetryCandidate
         if (selectedGameId && review && review.gameId !== selectedGameId)
             root.cancelPendingReview()
@@ -1317,6 +1318,9 @@ Rectangle {
     // so a list replayed or trimmed adds none.
     property var knownChallengeIds: []
     property var awayChallengeIds: []
+    // The open board's own rematch offers, which it shows in place of the
+    // bar, until that board shows another game or goes.
+    property var boardRematchIds: []
 
     function noteIncomingChallenges(challenges) {
         var listed = challenges.filter(function(challenge) {
@@ -1333,10 +1337,35 @@ Rectangle {
         listed.forEach(function(challenge) {
             if (known.indexOf(challenge.id) !== -1 || away.indexOf(challenge.id) !== -1) return
             // The open board shows its own game's rematch offer.
-            if (challenge.rematch_of && challenge.rematch_of === root.selectedGameId) return
+            if (challenge.rematch_of && challenge.rematch_of === root.selectedGameId) {
+                if (root.boardRematchIds.indexOf(challenge.id) === -1)
+                    root.boardRematchIds = root.boardRematchIds.concat([challenge.id])
+                return
+            }
             away.push(challenge.id)
         })
         root.awayChallengeIds = away
+    }
+
+    // As the selected game changes: an offer the open board now shows as its
+    // own game's rematch leaves the bar, and one a board showed comes to it
+    // once that board shows another game or goes, as Lichess keeps it open
+    // on every page. Not one being answered or answered (an accepted one's
+    // game is the board that follows), nor one gone from the list; and none
+    // on Home, which lists them all.
+    function settleBoardRematchOffers() {
+        var answering = root.pendingInvitation ? root.pendingInvitation.challengeId : ""
+        var away = root.awayChallengeIds.concat(root.boardRematchIds.filter(function(id) {
+            return root.knownChallengeIds.indexOf(id) !== -1 && id !== answering &&
+                root.resolvedChallengeIds.indexOf(id) === -1
+        }))
+        var gameId = root.selectedGameId
+        var onBoard = root.listedRematchOffers.filter(function(offer) {
+            return offer.rematch_of === gameId && away.indexOf(offer.id) !== -1
+        }).map(function(offer) { return offer.id })
+        root.boardRematchIds = onBoard
+        root.awayChallengeIds = String(screenLoader.source).endsWith("HomeScreen.qml") ? []
+            : away.filter(function(id) { return onBoard.indexOf(id) === -1 })
     }
 
     // New game waiting on its own seek, challenge or link, which leaving

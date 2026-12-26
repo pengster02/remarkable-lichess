@@ -5004,7 +5004,38 @@ versions against the app as it is, so no control lost its taps while the
 check was blind. The patch waits for the owner, as the file judges the
 work.
 
-Full suite with round 343: 4,812 passed on Qt 6.4.2 and on 6.12.1;
+Round 346 backtested 35def4f and looked for other checks with round 345's
+blind spot. Only the stock monkey's `takesPresses` and
+`tst_touch_bounds.qml`'s tap check model where a touch lands, and both
+have patches; `tst_unasked_home.qml` asks `childAt` only of Home's rows,
+and `UiAudit.js` counts as touch targets only tap handlers, mouse areas,
+buttons and text inputs, so the window-wide watch blinds neither. The UI
+audit, run for the first time since the window-wide watch came in round
+321, found nothing in its 51 states on Qt 6.4.2 and passed its 13
+self-tests. Takeback races 1-60 passed 62 of 62 (663 s), with no warning
+but the backend's own errors. The screen soak passed its 800 cycles on
+6.4.2 (405 s, 123 to 132 MB) and on 6.12.1 (319 s, 123, then 137 to 138
+MB). The chooser soak's 800 rounds passed on 6.4.2 in 276 s: from its
+round-50 reading a kept chooser grew 11 MB (9 in round 296), and one made
+each round none.
+
+A scenario review of round 343's offer found an invitation it never made.
+The opponent's rematch offer that comes while its board shows is that
+board's to show, so the bar skipped it and counted it as known; once the
+player left that board for Review or New game, or the board moved on to
+another game, only Home showed it, though Lichess keeps it open on every
+page and its sender waits. main.qml now keeps the ids the board took, and
+as the selected game changes it offers in the bar those still listed and
+neither being answered nor answered (an accepted one's game is the board
+that follows). One Home listed meanwhile, or one gone from the list, is
+not offered; a list replayed after one that left it out does not count it
+twice; and a board that opens on the game of an offer that came away takes
+that offer back from the bar. Eleven rows in
+`tst_away_challenge_shortcut.qml` (additive) pin it: five fail on round
+345's main.qml, and taking out any one of the ten new guards fails at
+least one. The file passes 36 of 36 on Qt 6.4.2 and 6.12.1.
+
+Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally
