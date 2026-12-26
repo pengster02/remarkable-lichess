@@ -187,6 +187,24 @@ TestCase {
         compare(screen.item.selectedSquare, "")
     }
 
+    // Lichess can pair the seek before it acknowledges it: the board then
+    // opens on the acknowledgement, as Posting seek… shows (round 322).
+    function test_aPairingBeforeTheSeeksAcknowledgementHoldsTheTap() {
+        openApp()
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        seek.submitSeek()
+        endpoint.reply({type: "GameStarted", game_id: "early01", from_realtime_lobby: true, board_supported: true})
+        verify(onScreen("SeekScreen.qml"))
+        compare(seek.seekMatchBeforeAckId, "early01")
+        endpoint.reply({type: "SeekCreated", request_id: seek.matchRequestId})
+        verify(onScreen("BoardScreen.qml"))
+        drawnBoard("early01")
+        fingerTap(centre(square("e2")))
+        compare(screen.item.selectedSquare, "")
+        verify(guardRunning())
+    }
+
     function test_aFriendsAcceptWhileNewGameWaitsHoldsTheTap() {
         openApp()
         app.navigateTo("SeekScreen.qml")

@@ -4393,6 +4393,28 @@ messages opened another screen, and none does. Full suite: 4,731 passed on
 Qt 6.4.2 and on 6.12.1; qmllint is clean; the touch monkey ran four seeds
 (two on each Qt) of about 4,070 steps with no failure or warning.
 
+Round 322 looked for boards that round 321's guard still missed. New game
+opens one on Lichess's SeekCreated when the account stream announced the
+pairing before the seek's acknowledgement (seekMatchBeforeAckId), and that
+reply opened the board unheld: a finger's tap on e2 picked up the pawn.
+main.qml now holds after SeekCreated as it does after ChallengeResolved,
+and tst_unasked_board.qml has a tenth test for it, which fails on the old
+code.
+
+A probe then sent every harvested backend message (90 types, up to 14
+samples of each, also with request and game ids rewritten to the screen's
+own) to nine screens: Home, History, Settings, New game idle, posting a
+seek, waiting for an opponent and waiting for a friend, a live board and a
+finished arena board. It ran once with each message alone and once after a
+priming message (a game's start, a seek's end, a challenge answer lost to
+the connection, a created link). Every board that opened ran the guard.
+The other switches go to the sign-in page (a refused token or a sign-out)
+or to Home on TokenVerified; the backend sends that without a request only
+when the app starts or reloads (NEW_COORDINATOR, check_saved_sign_in), so
+no live board meets it. Review opens on the reply to the reader's own tap
+(History's cards and Load older wait meanwhile), so it is not held. Full
+suite: 4,732 passed on Qt 6.4.2 and on 6.12.1; qmllint is clean.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development

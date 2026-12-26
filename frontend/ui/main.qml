@@ -1943,7 +1943,10 @@ Rectangle {
                 if (replyScreen && replyScreen.handleMessage) {
                     replyScreen.handleMessage(msg)
                 }
-                if (msg.type === "ChallengeResolved") root.holdTapsIfBoardTookOver(replyScreen)
+                // A friend's accept, or a seek Lichess paired before saying
+                // it was posted: a board under a finger meant for New game.
+                if (msg.type === "ChallengeResolved" || msg.type === "SeekCreated")
+                    root.holdTapsIfBoardTookOver(replyScreen)
             } else if (msg.type === "GameExportCooldown") {
                 gameExportCooldown.extend(msg.retry_after_ms)
             } else if (msg.type === "PgnExported" || msg.type === "PgnExportFailed") {
@@ -2223,8 +2226,9 @@ Rectangle {
     // challenge's resolution can open it as the reader reaches for Cancel,
     // the result card's View final board or a game on Home, and that tap
     // would open the new game's Game actions or pick up a piece (round
-    // 321). A board opened on the reader's own tap (Resume, Next game,
-    // Accept, Play the computer) is not held.
+    // 321). So can a seek's acknowledgement, when Lichess paired the seek
+    // before acknowledging it (round 322). A board opened on the reader's
+    // own tap (Resume, Next game, Accept, Play the computer) is not held.
     MovedPressGuard {
         id: unaskedScreenGuard
         objectName: "unaskedScreenGuard"

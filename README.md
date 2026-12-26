@@ -376,12 +376,12 @@ Notable properties:
   way, a finger's or the pen's tap does nothing for a second, so one meant for
   Try again or Sign in again cannot open a game Home lists there.
 - A board that Lichess opens, not your own tap, takes no finger's or pen's tap
-  for its first second either: a seek paired while New game waits, a friend's
-  accept, a shared link joined, the next arena or Swiss pairing after a
-  finished game, or a late match for a seek already closed. A tap meant for
-  Cancel, the result card or a game on Home then cannot open the new game's
-  Game actions or pick up a piece. A board opened by your own tap (Resume,
-  Next game, Accept, a computer game) takes taps at once.
+  for its first second either: a seek paired while New game posts it or waits,
+  a friend's accept, a shared link joined, the next arena or Swiss pairing
+  after a finished game, or a late match for a seek already closed. A tap
+  meant for Cancel, the result card or a game on Home then cannot open the new
+  game's Game actions or pick up a piece. A board opened by your own tap
+  (Resume, Next game, Accept, a computer game) takes taps at once.
 
 ---
 
