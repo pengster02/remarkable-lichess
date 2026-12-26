@@ -4233,6 +4233,22 @@ was gone and the app reopened on "Scan to sign in". A token typed and Sign
 in tapped 0.15 s before a tap-close was tested and kept (POST
 /api/token/test), and the app reopened on Home.
 
+Round 317 backtested head (1c1a0a0; the app's code is as round 285 left
+it). The QML suite passed 4,704 of 4,704 on Qt 6.4.2 (1,441 s) and on
+6.12.1 offscreen (1,296 s), with no script errors or binding loops, and
+qmllint was clean. `cargo test --features transport,test-endpoint` passed
+658 library tests (6 ignored) and the router harness's 128 scenarios
+(224 s); clippy with `-D warnings` was clean.
+`python3 -m unittest discover -s scripts/tests` ran 69 tests, all passing.
+The takeback race passed seeds 1 to 60 (62 of 62, 653 s), the UI audit
+found nothing in 51 states (its self-test fired 13 of 13), and the stock
+monkey, with a fresh harvest of 1,607 messages of 90 types, passed seeds 1
+to 4 at about 2,960 steps each without a warning. All five patches in
+`docs/proposed-test-changes/` still apply at head, and with the
+Stockfish-name patch all 62 stand-in tests pass. The tablet checklist
+gained steps 25 to 28 for closing the app with AppLoad's X, and the README
+now says what such a close does.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
