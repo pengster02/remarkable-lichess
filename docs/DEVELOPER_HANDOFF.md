@@ -5076,8 +5076,8 @@ thread hands `terminate` to the GUI thread. It queues the call rather than
 waiting on it, closes the pipe's read end in that call, and skips
 `terminate` when the GUI thread has already ended the backend. It builds
 against df974a6 with Qt 6.7.3; round 307's kill test was not run on it
-here. The full suite at 1c950b8, whose app code is round 346's, passed
-4,823 of 4,823 on Qt 6.8.3.
+here. With the app code still round 346's, the full suite passed 4,823 of
+4,823 on Qt 6.8.3 (at 1c950b8) and on 6.9.3 (at e946868).
 
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
