@@ -413,6 +413,31 @@ class StandinLichessTest(unittest.TestCase):
         moved = self.read_until(stream, self.played(1))
         self.assertEqual((moved["wtime"], moved["btime"]), (start_ms - 300_000, start_ms))
 
+    def test_an_arena_or_swiss_pairs_its_next_game_after_one_ends(self):
+        for source, event in (("arena", ("tournamentId", "StandAr1")), ("swiss", ("swissId", "StandSw1"))):
+            with self.subTest(source):
+                self.start(SOURCE=source, GAMES="2", NEXT_PAIRING="0.3", OPPONENT_RESIGNS="1")
+                events = self.open_stream("/api/stream/event")
+                self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+                self.read_until(events, lambda line: line.get("type") == "gameFinish")
+                paired = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+                self.assertEqual((paired["id"], paired["source"], paired[event[0]], paired["color"]),
+                                 ("StandIn2", source, event[1], "black"))
+                full = json.loads(self.open_stream("/api/board/game/stream/StandIn2").readline())
+                self.assertIn("expiration", full["state"], "the paired game has its own first-move deadline")
+                self.assertEqual(self.request("POST", "/api/board/game/StandIn2/abort"),
+                                 (400, {"error": "This game can no longer be aborted"}))
+        self.start(SOURCE="arena", NEXT_PAIRING="0.1", OPPONENT_RESIGNS="1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        time.sleep(0.5)
+        self.assertEqual(self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"], [],
+                         "no game left to play, so none is paired")
+        self.start(SOURCE="lobby", GAMES="2", NEXT_PAIRING="0.1", OPPONENT_RESIGNS="1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        time.sleep(0.5)
+        self.assertEqual(self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"], [],
+                         "a seek pairs no next game")
+
     def test_the_game_is_exported_for_review_in_san(self):
         self.start(OPPONENT_LEAVES="1", CLAIM_IN="0")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

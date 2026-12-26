@@ -90,6 +90,11 @@ As on Lichess:
   none when it is under 40 times the increment) and its increment, and
   nothing goes on the stream, so the clocks show it with the next move.
   With OPPONENT_BERSERKS set Opp berserks before its first move.
+- NEXT_PAIRING (seconds) pairs the next game of the same arena or Swiss
+  that long after one ends, while GAMES leaves one to play, as lila pairs
+  an arena's players again (and a Swiss its next round): its gameStart
+  names the event, the player has the other side, and its first move has
+  its own deadline.
 - Giving Opp time (POST /api/round/ID/add-time/SECONDS) is answered as
   lila's apiAddTime answers it, which forces past both players' moretime
   preference and noGiveTime: refused once the game is over, and otherwise
@@ -711,6 +716,8 @@ class Game:
             raise ValueError(f"SOURCE: {self.source} is none of friend, lobby, pool, swiss, arena")
         self.arena_berserkable = not environ.get("ARENA_NO_BERSERK")
         self.opp_berserks = bool(environ.get("OPPONENT_BERSERKS"))
+        next_pairing = environ.get("NEXT_PAIRING")
+        self.next_pairing = float(next_pairing) if next_pairing else None
         first_move = environ.get("FIRST_MOVE")
         self.first_move = float(first_move) if first_move else None
         self.ai_level = None
@@ -1397,11 +1404,25 @@ class Game:
             offer = threading.Timer(self.rematch_after, self.offer_rematch, (self.id,))
             offer.daemon = True
             offer.start()
+        if self.next_pairing is not None and self.source in MANDATORY_SOURCES and self.games_left > 0:
+            pairing = threading.Timer(self.next_pairing, self.pair_next, (self.id,))
+            pairing.daemon = True
+            pairing.start()
         for seconds, text in self.sayings_after:
             later = threading.Timer(seconds, self.say_after, (text, self.id))
             later.daemon = True
             later.start()
         self.sayings_after = []
+
+    def pair_next(self, finished_id):
+        """The event's next game (NEXT_PAIRING), unless another began since
+        the game over or no game is left to play."""
+        with self.lock:
+            if self.id != finished_id or not self.can_start():
+                return
+            source, color = self.source, "white" if self.me == chess.BLACK else "black"
+            print(f"the {source} pairs the next game, the player with {color}", flush=True)
+        self.start(source, color=color)
 
     # The clocks (lock held).
     def time_left(self, color):

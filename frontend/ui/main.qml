@@ -913,6 +913,7 @@ Rectangle {
         if (fresh === true) screenLoader.source = ""
         screenLoader.source = "BoardScreen.qml"
         root.selectedGameId = gameId
+        root.forgetAwayEventPairing(gameId)
         root.sendToBackend({type: "ResumeGame", game_id: gameId})
     }
 
@@ -1106,6 +1107,12 @@ Rectangle {
             homeReadState.gamesHold.retryAt = 0
             homeReadState.gamesWait = null
             root.accountOngoingGames = root.accountGameRows(msg.ongoing_games, true)
+            // A read made since the pairing that leaves it out: it ended
+            // while the account's stream was down.
+            var away = root.awayEventPairing
+            if (away && root.accountGamesRequestId > away.request &&
+                    !root.accountOngoingGames.some(function(game) { return game.game_id === away.gameId }))
+                root.awayEventPairing = null
             // The fresh read has the turns seen before it was requested.
             var newer = {}
             for (var id in root.accountTurnsSinceRead) {
@@ -1279,6 +1286,29 @@ Rectangle {
     // another game, another screen opens (screenLoader's onSourceChanged) or
     // the paired game itself finishes first.
     property var heldEventPairing: null
+
+    // An arena's or Swiss's next game, paired wherever the app is: lila
+    // pairs a Board API player while its event stream is open, and the
+    // first move has a deadline (Game.timeForFirstMove) that loses an arena
+    // or Swiss game. Review of the last game, History, Settings, New game
+    // and boards of other games have nothing to follow it, so the top bar
+    // offers it ({gameId, event, request}: the games read then latest)
+    // until a board opens it, it finishes, a games read made since leaves
+    // it out or the account goes.
+    property var awayEventPairing: null
+
+    function noteAwayEventPairing(msg) {
+        if (msg.board_supported === false) return
+        if (msg.paired_event !== "arena" && msg.paired_event !== "swiss") return
+        // A board's own game announced after it opened.
+        if (msg.game_id === root.selectedGameId) return
+        root.awayEventPairing = {gameId: msg.game_id, event: msg.paired_event,
+                                 request: root.accountGamesRequestId}
+    }
+
+    function forgetAwayEventPairing(gameId) {
+        if (root.awayEventPairing && root.awayEventPairing.gameId === gameId) root.awayEventPairing = null
+    }
     Connections {
         target: root.heldEventPairing ? root.heldEventPairing.board : null
         ignoreUnknownSignals: true
@@ -1330,6 +1360,7 @@ Rectangle {
     }
 
     function forgetAccountGames() {
+        root.awayEventPairing = null
         root.accountStartsSeen = []
         accountRereadSpacing.stop()
         accountRereadSpacing.queued = false
@@ -1809,6 +1840,7 @@ Rectangle {
                     root.applyAccountGameEvent(msg)
                 }
                 if (msg.type === "GameFinished") {
+                    root.forgetAwayEventPairing(msg.game_id)
                     root.applyFinishToReview(msg)
                     root.refreshRatingsAfterGame(msg)
                     // A held pairing that ended first (aborted for no first
@@ -1841,6 +1873,7 @@ Rectangle {
                     accountScreen.handleMessage(msg, receivedAtMs)
                 }
                 if (newStart) {
+                    root.noteAwayEventPairing(msg)
                     root.openClosedSeekMatch(msg)
                     root.openLostChallengeMatch(msg)
                     root.followEventPairing(msg)
@@ -2738,7 +2771,7 @@ Rectangle {
         connectivityKnown: root.connectivityKnown
         online: root.online
         connectivityText: root.connectivityLabel(actionsShown)
-        actionsShown: challengeShortcut.visible || variationRecovery.visible
+        actionsShown: challengeShortcut.visible || variationRecovery.visible || eventPairingShortcut.visible
         onBackClicked: root.navigateBack()
 
         AppButton {
@@ -2748,9 +2781,11 @@ Rectangle {
             topInset: theme.spacingXs / 2
             bottomInset: theme.spacingXs / 2
             highlighted: true
+            // An event's game waits for no one (its first move is timed),
+            // and the bar has no room for both beside a title on 954 px.
             visible: root.hasToken && (root.openingVariationDraft || !!root.recoverableVariationDraft) &&
                 (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft")) &&
-                !root.screenKeepsPlayer
+                !root.screenKeepsPlayer && !eventPairingShortcut.visible
             enabled: root.canReopenVariationDraft
             text: root.openingVariationDraft ? "Opening draft…"
                 : gameExportCooldown.running ? "Draft retry available shortly"
@@ -2775,6 +2810,27 @@ Rectangle {
             visible: text.length > 0
             text: topBar.challengeShortcutLabel
             onClicked: if (visible) screenLoader.item.showOffscreenChallenge()
+        }
+
+        // An event's game paired while another screen shows (see
+        // noteAwayEventPairing). Home lists it; the event's last board
+        // follows it, at once or once its finish shows (heldEventPairing);
+        // a real-time board still in play keeps the player, as for drafts.
+        // A correspondence board or another game's finished board offers it.
+        AppButton {
+            id: eventPairingShortcut
+            objectName: "eventPairingShortcut"
+            compact: true
+            topInset: theme.spacingXs / 2
+            bottomInset: theme.spacingXs / 2
+            highlighted: true
+            visible: root.hasToken && !!root.awayEventPairing &&
+                !String(screenLoader.source).endsWith("HomeScreen.qml") && !root.screenKeepsPlayer &&
+                !(root.heldEventPairing && root.heldEventPairing.msg.game_id === root.awayEventPairing.gameId)
+            text: root.awayEventPairing && root.awayEventPairing.event === "swiss"
+                ? "Swiss game started · Play" : "Arena game started · Play"
+            // Fresh from a board, as Next game and a followed pairing open theirs.
+            onClicked: if (visible) root.openGame(root.awayEventPairing.gameId, true)
         }
     }
 }

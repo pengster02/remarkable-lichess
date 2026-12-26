@@ -4812,6 +4812,46 @@ had no increment while Opp's had its 5 s. ARENA_NO_BERSERK left Berserk
 out of the menu; as Black Opp's berserk showed as 4:50 on its clock and my
 own berserk at ply 1 worked the same way. No app change was needed.
 
+Round 341 had the stand-in pair an event's next game (NEXT_PAIRING: that
+many seconds after an arena or Swiss game ends, while GAMES leaves one,
+the next game of the same event starts with the colours swapped; its
+gameStart names the event and abort is refused). One stand-in test was
+added (additive only; two of its subtests fail on round 340's stand-in);
+the stand-in suite passes 96 tests and 18 subtests. In the emulator the
+finished arena board followed the pairing to StandIn2 as Black with "Move
+in ~120s", after four seconds and at once. With Review of the finished
+game open when the pairing came, the app showed nothing of the new game,
+though lila pairs a Board API player while the event stream is open
+wherever the app is, and a missed first move loses an arena or Swiss game.
+main.qml now notes a GameStarted of an arena or Swiss game the tablet can
+play, other than the open board's own, and the top bar offers "Arena game
+started · Play" (or "Swiss game started · Play") on Review, History,
+Settings, New game and boards of other games (a correspondence game looked
+at between the event's games, or another game's finished board). Home
+lists the game itself; the event's last board follows it, at once or once
+its finish shows, and is not offered it meanwhile; a real-time board still
+in play keeps the player, as it does for a draft. A tap opens a fresh
+board, as Next game does. Opening its board, its GameFinished, a games
+read requested since the pairing that leaves it out, or the account going
+ends the offer. The unsaved-variations chip steps aside while the offer
+shows: beside both, the 954 px bar put the chip left of the screen over
+Back with "History" 0 px wide, and the 1404 px bar cut "Settings" and "New
+game" short. Screen titles stay whole beside the offer on all six
+canvases; a correspondence board's longest descriptions are cut on one
+line on the 954 px bar, as beside a draft's chip, and are whole on the
+other five. New test file frontend/tests/tst_event_pairing_shortcut.qml
+(28 tests, additive): 26 fail on round 340's main.qml, and removing any
+one of the 15 new guards fails a test. In the emulator, on an rcc built
+from this frontend, Review showed the highlighted offer in the bar, a tap
+on it opened a fresh StandIn2 board as Black with "Move in ~113s", and my
+first move there was played. Full suite on Qt 6.4.2: 4,787 of 4,787
+passed. The first 6.12.1 run failed 8 of the new tests, all at the tap:
+the bar lays its actions row out at the next frame, and Qt 6.11+ drops a
+press outside the row, so a click sent before that frame was lost. A
+finger taps what is drawn, so the test now taps after a frame (the app is
+unchanged); the file then passed 28/28 on both versions, and the other
+4,759 tests had passed in that 6.12.1 run. qmllint is clean.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
