@@ -278,4 +278,76 @@ TestCase {
         mouseClick(e2, e2.width / 2, e2.height / 2)
         compare(screen.item.selectedSquare, "e2")
     }
+
+    // New game waiting, Cancel's seek posted and acknowledged.
+    function waitingSeek() {
+        openApp()
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        seek.submitSeek()
+        endpoint.reply({type: "SeekCreated", request_id: seek.matchRequestId})
+        verify(seek.waiting)
+        var cancel = findChild(seek, "cancelMatchButton")
+        verify(waitForRendering(cancel))
+        return cancel
+    }
+
+    // A finger already down on Cancel as Lichess pairs lifts on the board
+    // (round 324).
+    function test_aFingerDownOnCancelAsTheSeekPairsLiftsOnNothing() {
+        var at = centre(waitingSeek())
+        var touch = touchEvent(app)
+        touch.press(0, app, at.x, at.y).commit()
+        endpoint.reply({type: "GameStarted", game_id: "paired", from_realtime_lobby: true, board_supported: true})
+        drawnBoard("paired")
+        var sent = endpoint.sentMessages.length
+        touch.release(0, app, at.x, at.y).commit()
+        wait(50)
+        compare(sentSince(sent), [], "the lift sends nothing")
+        compare(screen.item.selectedSquare, "")
+        verify(onScreen("BoardScreen.qml"))
+        guardEnds()
+        fingerTap(centre(square("e2")))
+        compare(screen.item.selectedSquare, "e2")
+    }
+
+    // Pressed in the moment, lifted after it: still nothing.
+    function test_aPressHeldPastTheMomentStillDoesNothing() {
+        waitingSeek()
+        endpoint.reply({type: "GameStarted", game_id: "paired", from_realtime_lobby: true, board_supported: true})
+        drawnBoard("paired")
+        var at = centre(square("e2"))
+        var touch = touchEvent(app)
+        touch.press(0, app, at.x, at.y).commit()
+        guardEnds()
+        touch.release(0, app, at.x, at.y).commit()
+        wait(20)
+        compare(screen.item.selectedSquare, "")
+        fingerTap(at)
+        compare(screen.item.selectedSquare, "e2")
+    }
+
+    // The tap held back pressed nothing, so the double-tap guard lets the
+    // same square take the next tap however soon it comes: here, as soon as
+    // the moment is over.
+    function test_aHeldTapLeavesTheNextQuickTapItsOwn() {
+        waitingSeek()
+        endpoint.reply({type: "GameStarted", game_id: "paired", from_realtime_lobby: true, board_supported: true})
+        drawnBoard("paired")
+        var guard = findChild(app, "doubleTapGuard")
+        var swallowed = guard.swallowedCount
+        var at = centre(square("e2"))
+        fingerTap(at)
+        compare(screen.item.selectedSquare, "")
+        findChild(app, "unaskedBoardTimer").stop()
+        fingerTap(at)
+        compare(guard.swallowedCount, swallowed, "the double-tap guard lets the quick tap through")
+        // Qt 6.4 loses a second finger tap inside its double-click time
+        // (round 144); later Qt, the tablet's, delivers it.
+        if (screen.item.selectedSquare === "") {
+            wait(guard.interval + 100)
+            fingerTap(at)
+        }
+        compare(screen.item.selectedSquare, "e2", "the pawn is picked up")
+    }
 }

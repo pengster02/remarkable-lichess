@@ -202,3 +202,7 @@ tablet's own touch timing is still to check.
     board opens, tap where Cancel challenge stood, then tap one of your
     pawns a second later. The first tap should do nothing; the second
     should pick up the pawn.
+32. Repeat step 31, but keep a finger on Cancel challenge as the board
+    opens and lift it a second or two later. Nothing should happen: no
+    Game actions, no piece picked up. The next tap on a pawn should pick
+    it up.

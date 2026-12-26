@@ -4432,6 +4432,60 @@ Built with -Wall -Wextra it compiles clean, and a check under it refused a
 (ENOSPC with `EROFS_ERRNO=28`), took it again once the switch was gone,
 and left other files alone.
 
+Round 324 checked the one-second hold of rounds 321 and 322 against the
+double-tap guard above it. That guard judges each press before the hold
+takes it, so it counts a held tap as a tap on the square under the finger,
+and as that square has not changed, a quick tap there afterwards is not
+swallowed. A probe made a held tap 700, 850 and 930 ms after a board
+opened by itself, each followed by a tap on the same square as soon as the
+hold ended (77 to 281 ms later): the double-tap guard swallowed none, and
+each second tap picked up the pawn on Qt 6.4.2 and 6.12.1, also when the
+game's first BoardState landed between the two taps. A finger already down
+on Cancel as the seek paired, lifted on the board, sent nothing (the
+pairing's own CancelMatch and ResumeGame go with or without it) and picked
+up nothing; a press made during the hold and lifted after it did nothing;
+one slid from e2 to e4 after the hold sent no move.
+
+On Qt 6.4.2 a tap made soon after a held tap was sometimes lost (20 ms
+after it in one run, 200 ms in another, never at 0 or 450 ms) with the
+double-tap guard swallowing nothing: Qt 6.4's own loss of a second finger
+tap within its double-click time (round 144), which the tablet's newer Qt
+does not have. tst_unasked_board.qml has three more tests: a finger down
+on Cancel as the seek pairs, a press held past the moment, and a held tap
+followed at once by a real one, which checks the double-tap guard's count
+and, where Qt 6.4 lost the tap, lets a later tap pick up the pawn. A hold
+whose swallower stays armed after its press and a hold that never ends
+both fail them on both Qt versions. Moving the double-tap guard below the
+hold changes nothing here: it then never sees the held press, which is
+also right. The file passes twice each on Qt 6.5.3, 6.8.3 and 6.9.3 as
+well. TABLET_CHECKLIST.md step 32 repeats step 31 with a finger held
+across the board's opening.
+
+Round 325 put the pen through the hold. QtTest makes no tablet events, so
+round 143's scratch probe, which feeds them in through Qt's tablet-driver
+path, is now scripts/pen-probe.cpp, with its build line and scenarios in
+its header. On Qt 6.4.2, with Qt making the mouse event from the pen as on
+the tablet: a pen tap 0.6 s after a board opened by itself did nothing, a
+pen put down during the hold and lifted 0.1 s after it ended did nothing,
+and a pen tap after that picked up the pawn; with the hold stopped, the
+same first tap picked the pawn up. The double-tap guard swallowed none of
+them. Its other scenario repeats round 143: a pen double tap on Home's
+Settings opens Settings once, one tap swallowed, and a pen tap 0.8 s later
+turns on Dark mode. The probe builds against the system Qt only, as the
+6.12.1 here has no headers.
+
+Round 326 looked at what a board opened by itself leaves behind. A closed
+seek's late match opens the board from any screen but a busy New game or
+another board, Review included; Review writes its unsaved lines to a draft
+after each move added or deleted, even while its saved lines are still
+loading, so leaving it this way loses none. Of the two dialogs that
+outlive a screen change, PGN export closes once another game is selected
+(a probe from History: the dialog went, the board opened and the hold
+ran), and Unsaved variations closes once a playable real-time board shows.
+
+Full suite with rounds 324 to 326: 4,735 passed on Qt 6.4.2 and on 6.12.1;
+qmllint, with the settings under "Run locally", reports nothing.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
