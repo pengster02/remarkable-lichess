@@ -207,12 +207,13 @@ tablet's own touch timing is still to check.
     Game actions, no piece picked up. The next tap on a pawn should pick
     it up.
 
-## Offers in the top bar (rounds 341 and 343)
+## Offers in the top bar (rounds 341, 343 and 346)
 
 An invitation that comes while another screen shows, or an arena or Swiss
-game paired then, is offered in the top bar beside the screen's title. In
-the emulator both offers showed and their taps opened Home or the board;
-how they look on the panel, and Lichess's own timing, are still to check.
+game paired then, is offered in the top bar beside the screen's title, as
+is an opponent's rematch offer once you leave its board. In the emulator
+these offers showed and their taps opened Home or the board; how they look
+on the panel, and Lichess's own timing, are still to check.
 
 33. Open Settings and have the second account challenge you from the
     website. Within a few seconds the bar should show "New challenge ·
@@ -226,3 +227,14 @@ how they look on the panel, and Lichess's own timing, are still to check.
     Review game on the result card. When the arena pairs you again, the
     bar should show "Arena game started · Play"; tap it. The new game's
     board should open with its first-move countdown.
+36. Play a game against the second account and finish it, then have the
+    second account offer a rematch on the website. The result card's
+    Rematch should turn into Accept rematch, with nothing in the bar. Tap
+    Review game: the bar should show "New challenge · View". Tap it: Home
+    should list the rematch. Open Settings: nothing should be offered. Back
+    on Home, tap Accept: the rematch's board should open, sides swapped.
+37. Repeat step 36 up to Review game, then have the second account take
+    its offer back on the website. Note whether the bar's offer goes
+    within a few seconds: lila seldom announces this (round 348). If it
+    stays, tap it, then Accept on Home: Home should say "This rematch offer
+    is no longer available."

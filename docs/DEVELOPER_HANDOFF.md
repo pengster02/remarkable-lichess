@@ -9495,12 +9495,14 @@ second account and, as it accepts, tap where Cancel challenge stood: that
 tap should do nothing, and a tap on a pawn a second later should pick it
 up (step 31, round 321).
 
-Last, the top bar's offers (steps 33-35, rounds 341 and 343): an
+Last, the top bar's offers (steps 33-37, rounds 341, 343 and 346): an
 invitation that comes while Settings shows should be offered as "New
 challenge · View" beside the whole title and open Home; none should show
-while New game waits for an opponent; and an arena game paired while
-Review shows should be offered as "Arena game started · Play" and open its
-board.
+while New game waits for an opponent; an arena game paired while Review
+shows should be offered as "Arena game started · Play" and open its board;
+and an opponent's rematch offer should stay on its board's card and come
+to the bar once Review opens. Note there whether Lichess announces the
+offer's withdrawal, which lila seldom does (round 348).
 
 Eight changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
