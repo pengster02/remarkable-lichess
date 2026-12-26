@@ -4852,6 +4852,20 @@ finger taps what is drawn, so the test now taps after a frame (the app is
 unchanged); the file then passed 28/28 on both versions, and the other
 4,759 tests had passed in that 6.12.1 run. qmllint is clean.
 
+Round 342 ran the monkeys at 661323f with a fresh harvest (90 types, 1,633
+replies, arena and Swiss starts among them), so random play meets round
+341's offer. Stock monkey: seeds 34201-34202 on 6.12.1 and 34203-34206 on
+6.4.2 passed, 2,951-2,973 steps each; two seeds tapped the offer (on
+Settings and on History), and each tap opened the paired game's board.
+Touch monkey (round 220's scratch copy): seeds 34211-34212 on 6.12.1 and
+34213-34214 on 6.4.2 passed, 4,032-4,132 steps each; the offer was tapped
+four times, each opening a board, and no tap went undelivered. The only
+warnings were the app's logs of the backend errors the monkeys inject. The
+challenge shortcut never shares the bar with the offer (it shows on Home
+only, where the offer is hidden), and a held pairing ends with its board,
+so it cannot hide the offer elsewhere. The README's list of board features
+now names the offer.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
