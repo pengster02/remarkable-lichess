@@ -188,10 +188,15 @@ As on Lichess:
 - A seek or challenge asking for a rated game gets one, as on lila; RATED
   (1, or WIN,LOSS,DRAW such as "12,-9,-1") has the first game, Opp's
   invitations and Opp's rematch offers rated too (a computer game never is).
-  A rated game that ends unaborted moves the player's rating in its speed
+  A rated game that ends unaborted moves the player's rating in its perf
   by the step for the result (8, -8 or 0 unless RATED names them), as
   gameFinish's ratingDiff and the export's and history's players tell, and
-  GET /api/account then has the new rating, one game more.
+  GET /api/account then has the new rating, one game more. As lila's
+  PerfKey, a game's perf is its speed's, but Chess960's own at any speed; a
+  perf the account lacks starts as lila's new one (1500, provisional, no
+  games). A challenge keeps the player's rating in its perf when it was made,
+  and a sent challenge names the variant asked for (standard, chess960 or
+  fromPosition), as lila's challenge JSON does.
 
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
@@ -279,6 +284,8 @@ BOARD_STREAM = "board stream"
 PUBLIC_STREAM = "public stream"
 EVENT_STREAM = "/api/stream/event"
 PERF = {"games": 40, "rating": 1500, "rd": 60, "prog": 10, "prov": False}
+# lila's Perf.default: Glicko 1500 with deviation 500, no games yet.
+NEW_PERF = {"games": 0, "rating": 1500, "rd": 500, "prog": 0, "prov": True}
 ROUTES = {
     "GET /api/account": {"id": "me", "username": "Me", "perfs": {
         "bullet": dict(PERF, rating=1410), "blitz": dict(PERF, rating=1532), "rapid": dict(PERF, rating=1605),
@@ -326,7 +333,9 @@ def time_control(form):
 
 
 PERF_NAMES = {"ultraBullet": "UltraBullet", "bullet": "Bullet", "blitz": "Blitz", "rapid": "Rapid",
-              "classical": "Classical", "correspondence": "Correspondence"}
+              "classical": "Classical", "correspondence": "Correspondence", "chess960": "Chess960"}
+# The variants a challenge may ask for, as lila's challenge JSON names them.
+VARIANT_NAMES = {"standard": "Standard", "chess960": "Chess960", "fromPosition": "From Position"}
 # lila's texts for the decline reasons the stand-in names; any other key is
 # sent without one.
 DECLINE_REASONS = {"generic": "I'm not accepting challenges at the moment.",
@@ -814,10 +823,20 @@ class Game:
         daysPerTurn in its place."""
         return {"daysPerTurn": self.days} if self.days else {"clock": clock}
 
+    def perf_key(self, speed=None, chess960=None):
+        """lila's PerfKey: the variant's own perf for Chess960, at any speed,
+        and the speed's for standard and From Position games."""
+        chess960 = self.chess960 if chess960 is None else chess960
+        return "chess960" if chess960 else speed or self.speed
+
+    def rating(self, perf_key):
+        """The player's rating in that perf now (lock held)."""
+        return self.perfs.get(perf_key, NEW_PERF)["rating"]
+
     def my_rating(self):
-        """The player's rating in the game's speed as the game began (lock
+        """The player's rating in the game's perf as the game began (lock
         held)."""
-        return self.perfs.setdefault(self.speed, dict(PERF))["rating"] - (self.rating_diff or 0)
+        return self.rating(self.perf_key()) - (self.rating_diff or 0)
 
     def account(self):
         """GET /api/account, with the ratings rated games have moved."""
@@ -826,7 +845,7 @@ class Game:
 
     def game_full(self):
         return {"type": "gameFull", "id": self.id, "rated": self.rated, "variant": self.variant(),
-                "speed": self.speed, "perf": {"name": PERF_NAMES[self.speed]}, "createdAt": self.created_at,
+                "speed": self.speed, "perf": {"name": PERF_NAMES[self.perf_key()]}, "createdAt": self.created_at,
                 **self.terms(self.limit and {"initial": self.limit * 1000, "increment": self.increment * 1000}),
                 self.side(self.me): {"id": "me", "name": "Me", "rating": self.my_rating()},
                 self.side(self.opp): self.opponent(),
@@ -849,7 +868,7 @@ class Game:
         if self.rating_diff is not None:
             me["ratingDiff"], them["ratingDiff"] = self.rating_diff, -self.rating_diff
         game = {"id": self.id, "rated": self.rated, "variant": self.variant()["key"], "speed": self.speed,
-                "perf": self.speed, "createdAt": self.created_at, "status": self.status, "source": self.source,
+                "perf": self.perf_key(), "createdAt": self.created_at, "status": self.status, "source": self.source,
                 "players": {self.side(self.me): me, self.side(self.opp): them},
                 "moves": " ".join(sans), **self.terms(self.limit and {
                     "initial": self.limit, "increment": self.increment,
@@ -926,7 +945,7 @@ class Game:
 
     def public_game(self):
         return {"id": self.id, "rated": self.rated, "variant": {"key": self.variant()["key"]}, "speed": self.speed,
-                "perf": self.speed,
+                "perf": self.perf_key(),
                 "source": self.source, "status": {"id": 20, "name": "started"}, "rules": self.rules}
 
     def playing(self):
@@ -942,7 +961,7 @@ class Game:
         return {
             "gameId": self.id, "fullId": self.id + "abcd", "color": self.side(self.me), "fen": self.board.fen(),
             "hasMoved": bool(self.moves), "isMyTurn": self.board.turn == self.me,
-            "lastMove": self.moves[-1] if self.moves else "", "perf": self.speed, "speed": self.speed,
+            "lastMove": self.moves[-1] if self.moves else "", "perf": self.perf_key(), "speed": self.speed,
             "rated": self.rated, "secondsLeft": self.time_left(self.me) // 1000, "source": self.source,
             "variant": self.variant(), "opponent": opponent, "rating": self.my_rating(),
             **({"ratingDiff": self.rating_diff} if self.rating_diff is not None else {})}
@@ -983,22 +1002,25 @@ class Game:
         self.challenges_sent += 1
         terms, speed = time_control(form)
         color = asked_color(form)
+        variant = form.get("variant", ["standard"])[0]
+        variant = variant if variant in VARIANT_NAMES else "standard"
+        perf_key = self.perf_key(speed, variant == "chess960")
         return {"id": f"Chal{self.challenges_sent:04d}", "url": "http://127.0.0.1/challenge",
-                "status": "created", "challenger": {"id": "me", "name": "Me", "rating": 1605},
+                "status": "created", "challenger": {"id": "me", "name": "Me", "rating": self.rating(perf_key)},
                 "destUser": {"id": username.lower(), "name": username, "rating": 1580},
-                "variant": {"key": "standard", "name": "Standard"}, "rated": form.get("rated") == ["true"],
+                "variant": {"key": variant, "name": VARIANT_NAMES[variant]}, "rated": form.get("rated") == ["true"],
                 "speed": speed, "timeControl": terms, "color": color, "finalColor": "black" if color == "black" else "white",
-                "perf": {"name": PERF_NAMES[speed]}}
+                "perf": {"name": PERF_NAMES[perf_key]}}
 
     def incoming_challenge(self):
         """Opp's challenge to the player, as lila's challenge JSON, on the
         game's clock, with Opp taking Black."""
         return {"id": "Invite01", "url": "http://127.0.0.1/Invite01", "status": "created",
                 "challenger": {"id": "opp", "name": "Opp", "rating": 1580, "online": True},
-                "destUser": {"id": "me", "name": "Me", "rating": 1605, "online": True},
+                "destUser": {"id": "me", "name": "Me", "rating": self.rating(self.perf_key()), "online": True},
                 "variant": self.variant(), "rated": self.rated_by_default, "speed": self.speed,
                 "timeControl": self.clock_terms, "color": "black", "finalColor": "black",
-                "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in",
+                "perf": {"name": PERF_NAMES[self.perf_key()]}, "direction": "in",
                 **({"initialFen": self.initial_fen} if self.variant()["key"] == "fromPosition" else {})}
 
     def settle_incoming(self, challenge, answer, form):
@@ -1063,10 +1085,10 @@ class Game:
             self.rematch_offer = {
                 "id": offer_id, "url": f"http://127.0.0.1/{offer_id}", "status": "created",
                 "challenger": {"id": "opp", "name": "Opp", "rating": 1580, "online": True},
-                "destUser": {"id": "me", "name": "Me", "rating": 1605, "online": True},
+                "destUser": {"id": "me", "name": "Me", "rating": self.rating(self.perf_key()), "online": True},
                 "variant": self.variant(), "rated": self.rated, "speed": self.speed,
                 "timeControl": self.clock_terms, "color": self.side(self.me), "finalColor": self.side(self.me),
-                "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in", "rematchOf": game_id,
+                "perf": {"name": PERF_NAMES[self.perf_key()]}, "direction": "in", "rematchOf": game_id,
                 **({"initialFen": self.initial_fen} if self.variant()["key"] == "fromPosition" else {})}
             self.push(EVENT_STREAM, {"type": "challenge", "challenge": self.rematch_offer,
                                      "compat": {"bot": False, "board": True}})
@@ -1201,7 +1223,7 @@ class Game:
         if self.rated and status != "aborted":
             result = "draw" if not winner else "win" if winner == self.side(self.me) else "loss"
             self.rating_diff = self.rating_steps[result]
-            perf = self.perfs.setdefault(self.speed, dict(PERF))
+            perf = self.perfs.setdefault(self.perf_key(), dict(NEW_PERF))
             perf["rating"] += self.rating_diff
             perf["games"] += 1
         # lila's FinishGame, on the event stream as gameFinish.
@@ -1743,7 +1765,7 @@ class Handler(BaseHTTPRequestHandler):
             game.start("ai", level, color=asked_color(form))
             return not self.reply(201, {
                 "id": game.id, "fullId": game.id + "abcd", "variant": game.variant(),
-                "speed": game.speed, "perf": game.speed, "rated": False, "fen": game.start_board().fen(), "turns": 0,
+                "speed": game.speed, "perf": game.perf_key(), "rated": False, "fen": game.start_board().fen(), "turns": 0,
                 "source": "ai", "status": {"id": 20, "name": "started"}, "createdAt": game.created_at,
                 "player": game.side(game.me)})
         if user == "open":

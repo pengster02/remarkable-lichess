@@ -4698,6 +4698,20 @@ change, and Home kept 1613. Resigning a rated game said −8 rating (Home
 under RATED=1. Opp's rated invitation read "You play White · 10+0 · Rated
 · Standard" on Home and opened a Rated Rapid board. No app code changed.
 
+Round 336 put the stand-in's rated games on lila's perfs. As lila's
+PerfKey does, a Chess960 game is rated on the Chess960 perf at any speed,
+and a perf the account lacks starts as lila's new one: 1500, provisional,
+no games. A Chess960 game now reports perf chess960 (name Chess960) in
+gameFull, the export, the game list and gameFinish. A challenge carries
+the player's rating in its perf when it was made, as lila's
+Challenger.Registered keeps it, and a sent challenge names the variant
+asked for. Two new tests in scripts/tests/test_standin_lichess.py pin
+this; both fail on the stand-in before the change. In the emulator, a
+rated Chess960 game showed the player at 1500, and the card said +8 when
+Opp resigned. Home then listed Chess960 1508? beside an unchanged Rapid
+1605, and History said Win +8 on a Chess960, Rated row. No app code
+changed.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 

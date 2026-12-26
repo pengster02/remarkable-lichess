@@ -1481,6 +1481,43 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual((finish["rated"], "ratingDiff" in finish), (False, False))
         self.assertEqual(self.request("GET", "/api/account")[1]["perfs"]["rapid"]["rating"], 1605)
 
+    def test_a_rated_chess960_game_moves_its_own_perf_as_lila_does(self):
+        # lila's PerfKey rates Chess960 on its own perf at any speed, and a
+        # perf with no games starts at 1500, provisional.
+        self.start(VARIANT="chess960", RATED="1", GAMES="2", OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
+        events = self.open_stream("/api/stream/event")
+        self.assertNotIn("chess960", self.request("GET", "/api/account")[1]["perfs"])
+        full = json.loads(self.open_stream("/api/board/game/stream/StandIn1").readline())
+        self.assertEqual((full["speed"], full["perf"]["name"], full["white"]["rating"]), ("rapid", "Chess960", 1500))
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        finish = self.read_until(events, lambda line: line.get("type") == "gameFinish")["game"]
+        self.assertEqual((finish["perf"], finish["rating"], finish["ratingDiff"]), ("chess960", 1500, 8))
+        perfs = self.request("GET", "/api/account")[1]["perfs"]
+        self.assertEqual((perfs["chess960"]["rating"], perfs["chess960"]["games"], perfs["chess960"]["prov"]),
+                         (1508, 1, True))
+        self.assertEqual((perfs["rapid"]["rating"], perfs["rapid"]["games"]), (1605, 40))
+        self.assertEqual(self.request("GET", "/game/export/StandIn1")[1]["perf"], "chess960")
+        sent = self.post_stream("/api/challenge/Opp", {"rated": "true", "variant": "chess960", "keepAliveStream": "true"})
+        challenge = json.loads(sent.readline())
+        self.assertEqual((challenge["variant"]["key"], challenge["perf"]["name"], challenge["challenger"]["rating"]),
+                         ("chess960", "Chess960", 1508))
+
+    def test_challenges_name_the_players_rating_when_made_and_the_variant_asked_for(self):
+        self.start(RATED="1", GAMES="2", OPPONENT_RESIGNS="1", INCOMING="stay")
+        events = self.open_stream("/api/stream/event")
+        invite = lambda: self.request("GET", "/api/challenge")[1]["in"][0]
+        self.assertEqual((invite()["destUser"]["rating"], invite()["perf"]["name"]), (1605, "Rapid"))
+        self.open_stream("/api/board/game/stream/StandIn1").readline()
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.read_until(events, lambda line: line.get("type") == "gameFinish")
+        # lila keeps the ratings a challenge was made with (Challenger.Registered).
+        self.assertEqual(invite()["destUser"]["rating"], 1605)
+        sent = self.post_stream("/api/challenge/Opp", {"rated": "true", "clock.limit": "600", "clock.increment": "0",
+                                                       "keepAliveStream": "true"})
+        challenge = json.loads(sent.readline())
+        self.assertEqual((challenge["variant"]["key"], challenge["perf"]["name"], challenge["challenger"]["rating"]),
+                         ("standard", "Rapid", 1613))
+
 
 if __name__ == "__main__":
     unittest.main()
