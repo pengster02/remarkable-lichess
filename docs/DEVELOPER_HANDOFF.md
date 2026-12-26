@@ -5079,6 +5079,11 @@ against df974a6 with Qt 6.7.3; round 307's kill test was not run on it
 here. With the app code still round 346's, the full suite passed 4,823 of
 4,823 on Qt 6.8.3 (at 1c950b8) and on 6.9.3 (at e946868).
 
+Round 350 ran the UI audit (`scripts/ui-audit.sh`) at 68108c9, its first
+run since round 319, over the screens rounds 321 to 346 changed: no
+findings in 51 states on Qt 6.4.2 or on 6.12.1, with its self-test firing
+13 of 13 checks on planted defects both times.
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
