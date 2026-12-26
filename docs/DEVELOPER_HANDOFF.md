@@ -5117,6 +5117,16 @@ behind it on the stream, and the game ended in the same position with
 nothing left waiting. The app logged only the two distance-field glyph
 warnings noted above.
 
+Round 353 made the same order a computer game's, as b23a58e has it on
+lila: with `NO_GAME=1 REPLY_AFTER=0`, New game's Play the computer at
+strength 3, Black, started a game whose Stockfish answered each move at
+once (its moves scripted with `OPPONENT_MOVES`). The board opened on 1. e4
+already played and marked, with "Your move"; 1... e5 2. Nf3 Nc6 3. Bc4 Nf6
+4. d3 Bc5 5. O-O O-O 6. Be3 all reached it, the flipped board marking each
+last move, and nothing was left waiting. (The game ran on the stand-in's
+CLOCK, 10+0, though 3+0 was asked: its notes say it plays every game on
+CLOCK.)
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
