@@ -5047,6 +5047,20 @@ log lines for harvested backend errors ("Backend error: ..."), as in round
 4,588-4,722 steps; besides round 346's change to main.qml, the harvest is
 what changed.
 
+Round 348 put round 346's change through the AppLoad emulator, with an rcc
+built from the head's frontend, the real backend and the stand-in Lichess
+(FEN with a mate in one, OPPONENT_REMATCH and GAMES=2). After the mate,
+Opp's offer turned the card's Rematch into Accept rematch and the top bar
+stayed clear. Review game then showed "New challenge · View", and View
+opened Home with the offer listed ("Rematch · You play Black · 10+0 ·
+Casual · From Position") and the bar gone; Settings then offered nothing,
+and Accept on Home opened the next game as Black. An offer that came 10 s
+after the end, with Review already open, showed in the bar there and on
+History. With OPPONENT_REMATCH=3:6 Opp withdraws the offer with no event,
+as on lila, so leaving the board still offered it, Home listed it, and
+Accept said "This rematch offer is no longer available.", as Home did in
+round 334. The app logged no warnings in the three runs.
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
