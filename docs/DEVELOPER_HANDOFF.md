@@ -5104,6 +5104,19 @@ unchanged since 2026-12-24 (1,691 advisories). AppLoad upstream is as
 round 349 found it: master df974a6, newest tag v0.6.0 (older than master),
 and no pull request after 89.
 
+Round 352 played the order lila's b23a58e allows in the AppLoad emulator
+(Qt 6.7.3 with our AppLoad patch, the real backend, and an rcc built at
+de0a33a, byte for byte round 348's). With `REPLY_AFTER=0` and
+`OPPONENT_MOVES=e7e5,b8c6,g8f6,f8c5,e8g8`, the stand-in pushed each reply
+as soon as it had answered the move: 1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. d3
+Bc5 5. O-O O-O all reached the board, with Black's castling marked as the
+last move, "Your move" shown and no notice left. Run again with
+`MOVE_FAILS=lost,gateway`, the first move's answer was lost and the second
+was answered 504; each was played a second later with the reply right
+behind it on the stream, and the game ended in the same position with
+nothing left waiting. The app logged only the two distance-field glyph
+warnings noted above.
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
