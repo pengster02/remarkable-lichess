@@ -104,8 +104,8 @@ git apply docs/proposed-test-changes/touch-bounds-point-handlers.patch
   a computer game against "A.I. level 3" while its board, named by the
   backend from the game's `aiLevel`, said "Stockfish level 3" (round 310);
   on Lichess both say "Stockfish level 3". The stand-in's test asserts the
-  old name, so the two change together. All 62 stand-in tests pass with
-  it (rechecked after round 315 added two).
+  old name, so the two change together. All 90 stand-in tests pass with
+  it (rechecked in round 349, when its context was brought up to date).
 - `standin-berserk-running-clock.patch`
   (`scripts/tests/test_standin_lichess.py`): the berserk test reads White's
   clock after Opp's reply as at most the penalised time and less than a

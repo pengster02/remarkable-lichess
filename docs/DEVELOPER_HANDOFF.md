@@ -9540,7 +9540,7 @@ All were checked here; none is applied:
   computer opponent "Stockfish level N", as lila's `Namer.playerTextUser`
   does, in place of "A.I. level N", so Home and the board read the same
   name in the emulator. One stand-in test pins the old name; with the
-  patch all 62 stand-in tests pass (rechecked after round 315 added two).
+  patch all 90 stand-in tests pass (rechecked in round 349).
 - `standin-berserk-running-clock.patch`, for a stand-in test flake
   (round 343): the berserk test reads White's clock after Opp's reply as
   at most the penalised time and less than a second under it. That clock

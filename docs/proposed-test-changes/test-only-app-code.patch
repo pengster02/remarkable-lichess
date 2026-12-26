@@ -1,5 +1,5 @@
 diff --git a/frontend/tests/tst_app_message_routing.qml b/frontend/tests/tst_app_message_routing.qml
-index 0b666d7..7e26d64 100644
+index 70eceb0..5d391c8 100644
 --- a/frontend/tests/tst_app_message_routing.qml
 +++ b/frontend/tests/tst_app_message_routing.qml
 @@ -4394,7 +4394,7 @@ TestCase {
@@ -257,7 +257,7 @@ index 1238348..808a474 100644
          // The draft takes focus immediately. Waiting for Apply leaves a
          // window for Review to replace the dialog, and disabling Filters traps the user in the wait.
 diff --git a/frontend/ui/HomeScreen.qml b/frontend/ui/HomeScreen.qml
-index 6ee117e..9f35ab9 100644
+index 48a7984..6e11dce 100644
 --- a/frontend/ui/HomeScreen.qml
 +++ b/frontend/ui/HomeScreen.qml
 @@ -105,10 +105,6 @@ Rectangle {
@@ -271,7 +271,7 @@ index 6ee117e..9f35ab9 100644
      property string loadError: ""
      // A failed read makes the remaining cards stale. A cooldown misses
      // ordinary outages, and a separate flag can outlive a successful refresh.
-@@ -428,7 +424,6 @@ Rectangle {
+@@ -435,7 +431,6 @@ Rectangle {
              request.games_only = true
          } else {
              if (!homeScreen.readState.gamesWait) homeScreen.loadedOnce = false
@@ -279,7 +279,7 @@ index 6ee117e..9f35ab9 100644
              if (!homeScreen.showingLastLoadedGames && !homeScreen.readState.gamesWait) homeScreen.loadError = ""
              homeScreen.beginRatingsRead(homeScreen.homeRequestId)
          }
-@@ -512,13 +507,6 @@ Rectangle {
+@@ -525,13 +520,6 @@ Rectangle {
          return details.join(" · ")
      }
  
@@ -293,10 +293,10 @@ index 6ee117e..9f35ab9 100644
      // A look queued as Home is let go still runs on Qt 6.12, up to its first
      // method call, which fails there (round 218): it returns first
      // (SeekScreen.discarded).
-@@ -1366,13 +1354,6 @@ Rectangle {
-             homeScreen.actionError = msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
+@@ -1389,13 +1377,6 @@ Rectangle {
                  ? ""
                  : msg.message || "Lichess could not complete that action."
+             homeScreen.actionErrorChallengeId = tied && homeScreen.actionError.length > 0 ? msg.challenge_id : ""
 -        } else if (msg.type === "ConnectivityState") {
 -            homeScreen.connectivityKnown = true
 -            homeScreen.online = msg.online || false
