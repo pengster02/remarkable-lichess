@@ -5149,6 +5149,30 @@ limits up to date, and has the router scenario that pinned the old text's
 start read the new one; with it the battery passes as above. The backend
 is the owner's, so the patch waits for them.
 
+Round 355 held the account event stream against lila's limit on it:
+`Limiters.eventStream` lets one account open `/api/stream/event` 30 times
+in 10 minutes from an app (`api.stream.event.api`), across every app it
+signs in to, and refuses the next with 429 "Please don't poll this
+endpoint, it is intended to be streamed" and no Retry-After. lila's
+`RateLimit` counts from the window's first request and charges no refusal,
+so an account over it is shut out until 10 minutes after that first
+request. A scratch copy of the stand-in with that limiter, and with the
+event stream ended by Lichess, ran the packaged app (real backend, AppLoad
+emulator) on Home for 11 minutes each way. With every stream ended as soon
+as it opened, the backend opened it at 0, 1, 3, 7, 15 and 31 s and every
+30 s after: 24 in lila's first window, none refused. With every stream
+ended 31 s in, its quiet lines making the backoff start over, it opened
+one every 32 s: 19 in the window, none refused. So the backend alone stays
+under the limit whatever Lichess does to the stream; only another app
+opening the same account's stream, or a tablet woken again and again while
+Lichess ends each stream at once (a wake starts the backoff over), can use
+it up. With the limit cut to 3 in 120 s, the backend waited its minute
+after each 429 (refused at 7 and 67 s, uncharged), opened the stream again
+at 127 s once the window was over, and a challenge Opp sent after that
+came to Home (Accept and Decline). The top bar kept its filled dot
+throughout, rightly: Lichess answered every other read. The app logs held
+only the two known glyph warnings.
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
