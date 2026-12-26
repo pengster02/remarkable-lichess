@@ -243,6 +243,56 @@ class StandinLichessTest(unittest.TestCase):
         end = self.read_until(stream, lambda line: line.get("status") == "timeout")
         self.assertNotIn("winner", end)
 
+    def test_a_seek_game_names_lilas_first_move_deadline_until_each_side_has_moved(self):
+        for environ, millis in (({"SOURCE": "lobby"}, 30_000), ({"SOURCE": "pool", "CLOCK": "180+2"}, 25_000),
+                                ({"SOURCE": "lobby", "CLOCK": "60+0"}, 20_000),
+                                ({"SOURCE": "lobby", "VARIANT": "chess960"}, 45_000),
+                                ({"SOURCE": "lobby", "CLOCK": "3d"}, None), ({}, None)):
+            with self.subTest(**environ):
+                self.start(**environ)
+                stream = self.open_stream("/api/board/game/stream/StandIn1")
+                expiration = json.loads(stream.readline())["state"].get("expiration")
+                if millis is None:
+                    self.assertIsNone(expiration, "a correspondence or friend game has no deadline")
+                    continue
+                self.assertEqual(expiration["millisToMove"], millis, "lila's timeForFirstMove")
+                self.assertLess(expiration["idleMillis"], 3_000)
+                self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+                after = self.read_until(stream, self.played(1))["expiration"]
+                self.assertLess(after["idleMillis"], 1_000, "counted from the player's move")
+                self.assertNotIn("expiration", self.read_until(stream, self.played(2)), "each side has moved")
+
+    def test_a_missed_first_move_aborts_the_game_with_lilas_line(self):
+        self.start(SOURCE="lobby", FIRST_MOVE="0.5")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        began = time.monotonic()
+        line = self.read_until(stream, lambda line: line.get("type") == "chatLine")
+        self.assertEqual((line["username"], line["text"]), ("lichess", "Game aborted by server"))
+        self.assertGreaterEqual(time.monotonic() - began, 0.5 + 0.9, "a second after the deadline")
+        self.assertEqual(self.read_until(stream, lambda line: line.get("type") == "gameState")["status"], "aborted")
+        self.assertEqual(self.history(), [], "lila's export lists no aborted game")
+
+    def test_opp_missing_its_first_move_loses_under_no_abort(self):
+        self.start(SOURCE="lobby", FIRST_MOVE="0.5", REPLY_AFTER="3", RULES="noAbort")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        end = self.read_until(stream, lambda line: line.get("type") == "gameState" and line["status"] != "started")
+        self.assertEqual((end["status"], end.get("winner"), end["moves"]), ("noStart", "white", "e2e4"),
+                         "lila's Finisher.noStart: the side that did not move loses")
+        self.assertEqual(self.history()[0]["status"], "noStart")
+
+    def test_a_paired_seek_game_has_the_deadline_and_a_computer_game_none(self):
+        self.start(NO_GAME="1", PAIR_AFTER="0.1")
+        events = self.open_stream("/api/stream/event")
+        self.post_stream("/api/board/seek", {"rated": "false", "time": "10", "increment": "0"})
+        self.read_until(events, lambda line: line.get("type") == "gameStart")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["state"]["expiration"]["millisToMove"], 30_000)
+        self.start(NO_GAME="1")
+        self.request("POST", "/api/challenge/ai", b"level=3&clock.limit=600&clock.increment=0")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertNotIn("expiration", json.loads(stream.readline())["state"])
+
     def test_the_game_is_exported_for_review_in_san(self):
         self.start(OPPONENT_LEAVES="1", CLAIM_IN="0")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

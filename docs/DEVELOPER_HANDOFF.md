@@ -4737,6 +4737,31 @@ second, which the old stand-in could not show. Opp coming back cleared the
 notice and played on; a noClaimWin game showed no departure. No app code
 changed.
 
+Round 338 gave the stand-in lila's first-move deadline (Game.expirable,
+timeForFirstMove, Env.scheduleExpiration, Finisher.noStart). A game paired
+by a seek or a pool (SOURCE=lobby or pool for the run's first game; New
+game's seeks were already lobby) carries expiration on each gameState
+until each side has moved: idleMillis since the last move or the start,
+millisToMove 15 to 35 s by speed, half again for Chess960, or FIRST_MOVE
+seconds. A second after the deadline, with the side to move still not
+moved, the game is aborted with lila's "Game aborted by server" in the
+player room; under noAbort, standing in for a tournament game, it ends
+noStart with the other side the winner. Friend, computer and
+correspondence games have none, as on lila. History also leaves aborted
+games out now, as lila's user export lists only finished games
+(Query.finished, from mate on). Before, the stand-in sent no expiration,
+so the app's first-move countdown had never run against the real backend.
+Four new tests in scripts/tests/test_standin_lichess.py pin this; all fail
+on the stand-in before the change, and the suite passes 89 of 89. In the
+emulator the board counted "Move in ~21s" down to the abort and an
+"Aborted" card; as Black, "Opponent to move in ~14s" ended "You won ·
+White didn't move" under noAbort; after the player's first move a slow Opp
+got "Opponent to move in ~13s", counted from that move, then "Aborted".
+Review opened the aborted game at the starting position, Home listed no
+game and History stayed empty. lila's system line is not relayed (only the
+opponent's lines are), so the card says "Aborted" as Lichess's own status
+does. No app code changed.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 

@@ -49,6 +49,18 @@ As on Lichess:
 - RULES (comma-separated lila game rules, such as noEarlyDraw) are served on
   the game's public stream, where the backend reads a friend game's rules.
   Under noEarlyDraw, draw offers and claim-draw are refused before ply 60.
+- A game paired by a seek or a pool (SOURCE=lobby or pool for the game the
+  run starts with, which is otherwise a friend game, as is an accepted
+  challenge's) has lila's first-move deadline until each side has moved:
+  each gameState carries expiration (idleMillis since the last move or the
+  start, millisToMove lila's timeForFirstMove for the speed, half again for
+  Chess960, or FIRST_MOVE seconds). A second after the deadline, with the
+  side to move still not moved, the game is aborted with lila's "Game
+  aborted by server" in the player room, or, under the noAbort rule, ends
+  noStart with the other side the winner (on lila a seek's game has no
+  rules, and only a tournament's ends so; the stand-in has no tournament).
+  Opp misses it when REPLY_AFTER outlasts it. A computer game, a
+  correspondence game and a friend game have none.
 - Giving Opp time (POST /api/round/ID/add-time/SECONDS) is answered as
   lila's apiAddTime answers it, which forces past both players' moretime
   preference and noGiveTime: refused once the game is over, and otherwise
@@ -133,7 +145,8 @@ As on Lichess:
   time runs out loses on time (outoftime).
 - Once the game is over it is the account's history (GET /api/games/user/
   ME, ndjson), with its moves and last position, as lila's export lists
-  it; the rated, color and until filters apply. A game on a clock is
+  it; the rated, color and until filters apply. An aborted game is not
+  listed, as lila lists only finished games unless asked for ongoing ones. A game on a clock is
   exported with each side's time left after each of its moves (clocks, in
   centiseconds), as lila's clocks=true export gives them. Its export
   (GET /game/export/ID) is that JSON, or lila's PGN when the Accept header
@@ -290,7 +303,7 @@ import chess
 GAME = "StandIn1"
 # lila's chess.Status IDs for the ends a game here can have.
 STATUS_IDS = {"aborted": 25, "mate": 30, "resign": 31, "stalemate": 32, "timeout": 33, "draw": 34,
-              "outoftime": 35}
+              "outoftime": 35, "noStart": 37}
 # The streams open to the game, by kind: its board stream
 # (/api/board/game/stream/ID) and its public one (/api/stream/game/ID).
 BOARD_STREAM = "board stream"
@@ -344,6 +357,11 @@ def time_control(form):
         return {"type": "correspondence", "daysPerTurn": int(form["days"][0])}, "correspondence"
     return {"type": "unlimited"}, "correspondence"
 
+
+# lila's Source.expirable, of the sources the stand-in pairs games from, and
+# its timeForFirstMove outside tournaments, in seconds by speed (else 35).
+EXPIRABLE_SOURCES = ("lobby", "pool")
+FIRST_MOVE_SECONDS = {"ultraBullet": 15, "bullet": 20, "blitz": 25, "rapid": 30}
 
 PERF_NAMES = {"ultraBullet": "UltraBullet", "bullet": "Bullet", "blitz": "Blitz", "rapid": "Rapid",
               "classical": "Classical", "correspondence": "Correspondence", "chess960": "Chess960"}
@@ -649,7 +667,11 @@ class Game:
         self.created_at = 1_700_000_000_000
         # An accepted challenge's game takes the challenge's ID, as on lila.
         self.id = GAME
-        self.source = "friend"
+        self.source = environ.get("SOURCE") or "friend"
+        if self.source not in ("friend",) + EXPIRABLE_SOURCES:
+            raise ValueError(f"SOURCE: {self.source} is none of friend, lobby, pool")
+        first_move = environ.get("FIRST_MOVE")
+        self.first_move = float(first_move) if first_move else None
         self.ai_level = None
         self.pair_after = float(environ.get("PAIR_AFTER") or 2)
         # Opp's rematch offer after a game against it ends, as lila's
@@ -715,6 +737,7 @@ class Game:
             withdrawal.start()
         self.seek_withdrawn = threading.Event()
         if self.started:
+            self.schedule_expiry()
             self.opens_as_black()
 
     def fresh(self):
@@ -733,6 +756,11 @@ class Game:
         self.flags = {"wdraw": False, "wtakeback": False, "bdraw": False, "btakeback": False}
         self.status = "started"
         self.winner = None
+        # When the last move was made, or the game began (lila's movedAt),
+        # and whether the clocks have run (lila's clock starts at ply 2 and
+        # runs on through a takeback).
+        self.moved_at = time.monotonic()
+        self.clocks_ran = False
         self.departed = False
         # When Opp left (time.monotonic()), and whether Opp has left this game.
         self.departed_at = None
@@ -834,7 +862,52 @@ class Game:
         line.update({flag: True for flag, on in self.flags.items() if on})
         if self.winner:
             line["winner"] = self.winner
+        if self.expirable():
+            # lila's JsonView.expiration.
+            line["expiration"] = {"idleMillis": round((time.monotonic() - self.moved_at) * 1000),
+                                  "millisToMove": self.first_move_ms()}
         return line
+
+    def expirable(self):
+        """lila's Game.expirable (lock held): before each side has moved, in a
+        game paired by a seek or a pool, against no computer, with a clock
+        that has not started."""
+        return (self.started and self.status == "started" and len(self.moves) < 2 and not self.clocks_ran
+                and self.source in EXPIRABLE_SOURCES and not self.ai_level and self.limit is not None)
+
+    def first_move_ms(self):
+        """lila's timeForFirstMove outside tournaments, or FIRST_MOVE."""
+        if self.first_move is not None:
+            return round(self.first_move * 1000)
+        seconds = FIRST_MOVE_SECONDS.get(self.speed, 35)
+        return (seconds * 3 // 2 if self.chess960 else seconds) * 1000
+
+    def schedule_expiry(self):
+        """lila's ScheduleExpiration: a look a second after the first-move
+        deadline, set at the start and after each move."""
+        if self.expirable():
+            left = self.first_move_ms() / 1000 - (time.monotonic() - self.moved_at)
+            check = threading.Timer(max(0, left) + 1, self.no_start, (self.id, self.moved_at))
+            check.daemon = True
+            check.start()
+
+    def no_start(self, game_id, moved_at):
+        """lila's NoStart: with the deadline passed and the side to move still
+        not moved (lila's playerWhoDidNotMove), the game is aborted, or, under
+        noAbort, lost by that side (Finisher.noStart)."""
+        with self.lock:
+            if game_id != self.id or moved_at != self.moved_at or not self.expirable():
+                return
+            if (time.monotonic() - self.moved_at) * 1000 < self.first_move_ms():
+                return
+            culprit = self.board.turn
+            if "noAbort" in self.rules:
+                self.finish("noStart", self.side(not culprit))
+            else:
+                self.system_says("Game aborted by server")
+                self.finish("aborted")
+            self.push_state()
+            print(f"{self.side(culprit)} missed the first-move deadline: {self.status}", flush=True)
 
     def terms(self, clock):
         """The clock as gameFull or the export writes it, or lila's
@@ -936,6 +1009,10 @@ class Game:
         as lila's ndjson export lists them, its filters applied."""
         rows = [] if not self.started or self.status == "started" else [self.history_row()]
         rows += [past["row"] for past in reversed(list(self.past.values()))]
+        # lila's Query.finished, unless ongoing games are asked for: from
+        # mate on, so no aborted game is listed.
+        if query.get("ongoing", ["false"])[0] != "true":
+            rows = [row for row in rows if STATUS_IDS.get(row["status"], 30) >= STATUS_IDS["mate"]]
         if "rated" in query:
             rows = [row for row in rows if row["rated"] == (query["rated"][0] == "true")]
         if "color" in query:
@@ -1005,6 +1082,8 @@ class Game:
             self.push(EVENT_STREAM, {"type": "gameStart", "game": dict(
                 self.listed(), id=self.id, compat={"board": True, "bot": False},
                 status={"id": 20, "name": "started"})})
+            self.moved_at = time.monotonic()
+            self.schedule_expiry()
         print(f"game starts from {source}" + (f" against level {ai_level}" if ai_level else "") +
               f", the player {self.side(self.me)}", flush=True)
         self.opens_as_black()
@@ -1288,6 +1367,7 @@ class Game:
         side has moved (lila's clock starts at ply 2), a correspondence clock
         from the start, until its flag falls."""
         running = self.status == "started" and (len(self.moves) >= 2 or bool(self.days))
+        self.clocks_ran = self.clocks_ran or len(self.moves) >= 2
         self.turn_began = time.monotonic() if running else None
         if running:
             flag = threading.Timer(self.times[self.board.turn] / 1000, self.flag_falls,
@@ -1351,10 +1431,12 @@ class Game:
         self.clock_log.append(round(self.times[self.board.turn] / 10))
         self.board.push(move)
         self.moves.append(move.uci())
+        self.moved_at = time.monotonic()
         # A move declines what Opp offered.
         self.flags[self.flag(self.opp, "draw")] = self.flags[self.flag(self.opp, "takeback")] = False
         self.finish_if_over()
         self.start_turn()
+        self.schedule_expiry()
         return self.after_player_move if self.status == "started" else None
 
     def play_late(self, move):
@@ -1504,9 +1586,11 @@ class Game:
             self.clock_log.append(round(self.times[self.board.turn] / 10))
             self.board.push(move)
             self.moves.append(move.uci())
+            self.moved_at = time.monotonic()
             self.flags[self.flag(self.me, "draw")] = False
             self.finish_if_over()
             self.start_turn()
+            self.schedule_expiry()
             offer = self.offers.pop(len(self.moves), None) if self.status == "started" else None
             if offer:
                 self.flags[self.flag(self.opp, offer)] = True
