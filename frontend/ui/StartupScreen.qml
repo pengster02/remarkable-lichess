@@ -32,6 +32,30 @@ Rectangle {
     readonly property bool checkFailed: checkError.length > 0
     readonly property string statusMessage: checkError || "Checking your saved sign-in…"
 
+    // A check that failed without naming a wait is tried again by itself
+    // while this screen shows: a tablet opened straight after waking asks
+    // before its Wi-Fi is back, and that fails at once (round 318). Quietly:
+    // the reason and both ways on stay where they are, so nothing moves under
+    // a finger, and a check that fails again for the same reason redraws
+    // nothing. The gaps double from 5 s to a minute; a new check (Try again)
+    // starts them over. A failure that named a wait is left to Try again once
+    // the wait is over, and nothing is tried while one runs.
+    property int quietRetries: 0
+    onCheckErrorChanged: if (!startupScreen.checkFailed) startupScreen.quietRetries = 0
+
+    Timer {
+        id: quietRetry
+        objectName: "startupQuietRetry"
+        interval: Math.min(60000, 5000 * Math.pow(2, startupScreen.quietRetries))
+        repeat: true
+        running: startupScreen.checkFailed && !startupScreen.checkWaited && !startupScreen.signInCoolingDown &&
+                 typeof startupScreen.backendSender === "function"
+        onTriggered: {
+            if (startupScreen.quietRetries < 4) startupScreen.quietRetries += 1
+            startupScreen.backendSender({type: "RetryAuthentication"})
+        }
+    }
+
     // main.qml holds its top bar back until the check has a result, so this
     // screen has the whole canvas. Placing the column against the canvas,
     // not the Loader, still keeps the mark and name where they are if a bar

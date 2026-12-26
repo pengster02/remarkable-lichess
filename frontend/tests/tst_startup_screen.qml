@@ -232,6 +232,86 @@ TestCase {
                 : "Lichess limited sign-in requests.")
     }
 
+    // A failure that named no wait is tried again by itself, quietly: the
+    // reason and both buttons stay put, and a check that fails again for the
+    // same reason changes nothing on screen (round 318).
+    function test_aFailureWithoutAWaitIsTriedAgainQuietly() {
+        var column = findChild(startup, "startupColumn")
+        var retry = findChild(startup, "retryAuthenticationButton")
+        var other = findChild(startup, "differentSignInButton")
+        var quiet = findChild(startup, "startupQuietRetry")
+        var reason = "Could not verify your saved Lichess sign-in. Check your connection and try again."
+        verify(!quiet.running)
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: reason})
+        waitForItemPolished(column)
+        var retryTop = retry.y
+        verify(quiet.running)
+        compare(quiet.interval, 5000)
+        compare(sent.length, 0)
+
+        var gaps = [10000, 20000, 40000, 60000, 60000]
+        for (var i = 0; i < gaps.length; ++i) {
+            quiet.triggered()
+            compare(sent.length, i + 1)
+            compare(sent[i].type, "RetryAuthentication")
+            compare(quiet.interval, gaps[i])
+            verify(quiet.running)
+            compare(startup.checkError, reason)
+            verify(retry.visible && retry.enabled && other.visible)
+            compare(retry.y, retryTop)
+            verify(!findChild(startup, "startupWaitHint").visible)
+        }
+        // The same reason again keeps the gap it had reached.
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: reason})
+        verify(quiet.running)
+        compare(quiet.interval, 60000)
+
+        // Try again checks at once and starts the gaps over.
+        retry.clicked()
+        compare(sent.length, gaps.length + 1)
+        verify(!quiet.running)
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: reason})
+        verify(quiet.running)
+        compare(quiet.interval, 5000)
+    }
+
+    // The timer itself sends the check once its first gap is over.
+    function test_theQuietRetryRunsOnItsOwn() {
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess could not be reached."})
+        wait(4500)
+        compare(sent.length, 0)
+        tryVerify(function() { return sent.length === 1 }, 5000)
+        compare(sent[0].type, "RetryAuthentication")
+        compare(startup.checkError, "Lichess could not be reached.")
+    }
+
+    // A failure that named a wait is not tried quietly, during the wait or
+    // after it: Try again is the way on once the wait is over.
+    function test_aNamedWaitIsLeftToTryAgain() {
+        var quiet = findChild(startup, "startupQuietRetry")
+        startup.signInCoolingDown = true
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess limited sign-in requests.",
+                               retry_after_ms: 60000})
+        verify(!quiet.running)
+        startup.signInCoolingDown = false
+        compare(startup.statusMessage, "The wait is over. Try again to check your saved sign-in.")
+        verify(!quiet.running)
+        compare(sent.length, 0)
+    }
+
+    // A wait still running from before holds the quiet retry, as it holds
+    // Try again; once it is over the check is tried from the first gap.
+    function test_aRunningWaitHoldsTheQuietRetry() {
+        var quiet = findChild(startup, "startupQuietRetry")
+        startup.signInCoolingDown = true
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess could not be reached."})
+        verify(!quiet.running)
+        startup.signInCoolingDown = false
+        verify(quiet.running)
+        compare(quiet.interval, 5000)
+        compare(sent.length, 0)
+    }
+
     Theme {
         id: theme
     }

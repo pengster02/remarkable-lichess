@@ -172,3 +172,16 @@ both. These steps check that the tablet's AppLoad does the same.
     ```
 
     Reopened, the app is still signed in, with the same settings.
+
+## Starting without Wi-Fi (round 318)
+
+A start-up check that got no answer is tried again by itself while the
+start-up screen shows (5 s, then 10, 20 and 40 s, then every minute). In
+the emulator, a start with Lichess refusing connections showed the reason
+at once and reached Home by itself once Lichess was back.
+
+29. Turn Wi-Fi off, press and hold X, and open the app again. The start-up
+    screen should read "Could not verify your saved Lichess sign-in. Check
+    your connection and try again." with Try again and Sign in again. Turn
+    Wi-Fi on and tap nothing: Home should open by itself within about a
+    minute of the tablet being back online.

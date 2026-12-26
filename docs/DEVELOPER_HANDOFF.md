@@ -4249,6 +4249,55 @@ Stockfish-name patch all 62 stand-in tests pass. The tablet checklist
 gained steps 25 to 28 for closing the app with AppLoad's X, and the README
 now says what such a close does.
 
+Round 318 ran more closes and outages in the AppLoad emulator and made the
+start-up screen check a failed saved sign-in again by itself. A seek
+answered 429 held Find an opponent with "Lichess is limiting seeks and
+computer games. Try again shortly."; reopened after a tap on X, New game
+kept that hold, a tap during it sent nothing, and after about a minute
+Find posted the seek and a board opened (two seek requests in all). A move
+answered 429 read "Lichess is limiting moves"; the reopened board kept it
+and sent nothing for a move tried meanwhile, and once the minute was over
+e4 went through and Opp replied. With Lichess gone quiet (the stand-in
+stopped with `kill -STOP`) across a tap on X, the reopened Home read
+"Offline — Lichess unreachable", "Can't reach Lichess. Check your
+connection and retry." and "Couldn't load challenges. Retry when
+connected.", keeping the last games and ratings; resumed, it read
+everything again by itself and the bar read Online.
+
+A start after a press and hold on X, with Lichess quiet, read "Checking
+your saved sign-in…" and, at the 20 s deadline, "Could not verify your
+saved Lichess sign-in. Check your connection and try again." with Try
+again and Sign in again; with Lichess refusing connections, as a tablet
+whose Wi-Fi is not back yet does, the same reason showed within 2 s. The
+screen then stayed so after Lichess came back: only Try again reached
+Home, and the backend checks the saved sign-in once per request.
+`StartupScreen` now sends `RetryAuthentication` by itself while a failure
+that named no wait shows: after 5 s, then 10, 20 and 40 s, then every
+minute, the gaps starting over with each new check. It does so quietly, as
+a line saying so would move Try again under a finger (and
+`test_identityAndActionsLook` pins the gap above it): a check that fails
+again for the same reason changes nothing on screen. A failure that named
+a wait is left to Try again, as before, and nothing is sent while a wait
+runs. "Sign in again" opens the sign-in screen, whose first QR request
+stops a check still on its way (`stop_sign_in`), so a quiet check cannot
+sign the player in behind it on the tablet; the emulator's token-only
+screen sends no such request, and a saved sign-in that answered then would
+open Home. Four tests were added to `tst_startup_screen.qml` (only added);
+all four fail against the screen without the change. In the emulator, with
+the rebuilt package, Home opened with no tap when Lichess refused
+connections for 3 s and for 25 s after the open, and when it stayed quiet
+past the deadline and came back at 30 s.
+
+The QML suite passed 4,708 of 4,708 on Qt 6.4.2 (1,372 s) and on 6.12.1
+offscreen (1,222 s), with no script errors or binding loops, and qmllint
+was clean. The UI audit found nothing in 51 states (its self-test fired 13
+of 13), and the stock monkey, with a fresh harvest of 1,607 messages of 90
+types, passed seeds 1 to 4 at about 2,960 steps each without a warning; it
+sends a failed check only while another screen shows, so it did not reach
+the new retry. The README says what the start-up screen now does, and the
+tablet checklist gained step 29: open the app with Wi-Fi off, then turn
+Wi-Fi on and tap nothing.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -8671,6 +8720,10 @@ is closed should be on the board when it reopens, a seek should be
 withdrawn as the app closes, a correspondence challenge should stay on
 Home under "Sent challenges", and after a press and hold the backend
 should be gone while the sign-in and settings stay.
+
+Then open the app with Wi-Fi off (step 29, round 318): the start-up check
+fails at once, and once Wi-Fi is back Home should open by itself within
+about a minute, with no tap.
 
 Five changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
