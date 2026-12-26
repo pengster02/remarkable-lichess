@@ -4712,6 +4712,31 @@ Opp resigned. Home then listed Chess960 1508? beside an unchanged Rapid
 1605, and History said Win +8 on a Chess960, Rated row. No app code
 changed.
 
+Round 337 put the stand-in's departing opponent on lila's round
+(RoundAsyncActor, RoundGame, BotPlayer). The countdown is the whole
+seconds left of the wait, cut down, so a notice of 0 comes up to a second
+before lila takes the claim (isLongGone wants the wait over). Notices and
+claims come only in a game with a clock, against no computer and without
+noClaimWin; before the claim, a notice is sent only while the gone side's
+clock outlasts the wait by over 3 s. Claims are refused with BotPlayer's
+texts: on the player's turn, "This is not the time to claim victory";
+before the wait runs out, "You cannot claim victory in this game". A
+victory claimed without mating material ends the game with no winner and
+is refused. OPPONENT_BACK brings Opp back with opponentGone gone false,
+and Opp plays on. Before, the stand-in sent 0 only once a claim could
+succeed and took claims anywhere. Five new tests in
+scripts/tests/test_standin_lichess.py pin this; all five fail on the
+stand-in before the change, and the suite passes 85 of 85. In the emulator
+the board counted down ("Opponent left · claim in ~8s", Opp marked
+Disconnected), Game actions showed "Claim victory (~5s)" greyed with no
+Claim draw, and the claim ended "You won · Black left the game"; a draw
+claim ended "Draw · Black left the game". Claims tapped 0.02, 0.3 and
+0.5 s after an early 0 all reached the stand-in 1.004 s after it and won,
+never refused: the backend's claim_wait (session.rs) holds them out that
+second, which the old stand-in could not show. Opp coming back cleared the
+notice and played on; a noClaimWin game showed no departure. No app code
+changed.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 

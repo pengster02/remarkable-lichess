@@ -27,12 +27,25 @@ As on Lichess:
   as OPPONENT_OFFERS below says.
 - With OPPONENT_LEAVES set to a ply count, Opp leaves once that many plies are
   played: the game stream sends opponentGone every GONE_EVERY seconds
-  (default 3), with claimWinInSeconds counting down from CLAIM_IN (default 6)
-  to 0. lila's round ticks every 5 s, but a test-endpoint backend drops a
-  notice not refreshed within 4 s, so the default resends sooner. Opp makes no
-  more moves. claim-victory and claim-draw end the game as lila's rageQuit
-  does: status timeout, with the claimer winning or no winner. lila refuses a
-  claim on the player's own turn, and so does this stand-in.
+  (default 3), with claimWinInSeconds the whole seconds left of CLAIM_IN
+  (default 6), down to 0. lila's round ticks every 5 s, but a test-endpoint
+  backend drops a notice not refreshed within 4 s, so the default resends
+  sooner. Opp makes no more moves unless OPPONENT_BACK (seconds after
+  leaving) brings Opp back: lila's setOnline then sends opponentGone with
+  gone false, and Opp plays on and does not leave again. claim-victory and
+  claim-draw end the game as lila's rageQuit does: status timeout, with the
+  claimer winning or no winner. lila allows a claim only in a game with a
+  clock, against no computer and without the noClaimWin rule (a computer
+  never leaves here), and sends opponentGone only in such a game, and before
+  the claim only while the gone side's clock outlasts the wait by over 3 s.
+  Claims are refused with lila's BotPlayer texts: a victory on the player's
+  own turn or outside such a game "This is not the time to claim victory",
+  before CLAIM_IN has run out "You cannot claim victory in this game"; a
+  draw under noEarlyDraw before ply 60 "This is not the time to claim draw",
+  otherwise "You cannot claim draw in this game". A victory claimed by a
+  player left without mating material ends the game with no winner and is
+  refused all the same, as lila's ResignForce does. Unlike lila, Opp may
+  leave, and be claimed against, before each side has moved.
 - RULES (comma-separated lila game rules, such as noEarlyDraw) are served on
   the game's public stream, where the backend reads a friend game's rules.
   Under noEarlyDraw, draw offers and claim-draw are refused before ply 60.
@@ -601,6 +614,8 @@ class Game:
         self.leaves_after = int(leaves) if leaves else None
         self.claim_in = int(environ.get("CLAIM_IN") or 6)
         self.gone_every = float(environ.get("GONE_EVERY") or 3)
+        back = environ.get("OPPONENT_BACK")
+        self.back_after = float(back) if back else None
         self.rules = [rule for rule in (environ.get("RULES") or "").split(",") if rule]
         self.move_failures = failures(environ, "MOVE_FAILS")
         self.action_failures = failures(environ, "ACTION_FAILS")
@@ -719,6 +734,9 @@ class Game:
         self.status = "started"
         self.winner = None
         self.departed = False
+        # When Opp left (time.monotonic()), and whether Opp has left this game.
+        self.departed_at = None
+        self.left = False
         self.answers = [answer.strip() for answer in (environ.get("TAKEBACK_ANSWERS") or "no,yes").split(",")]
         self.offers = {}
         for offer in (environ.get("OPPONENT_OFFERS") or "").split(","):
@@ -1211,6 +1229,11 @@ class Game:
         else:
             print(f"player's {text!r} is dropped as a flood, as lila drops it", flush=True)
 
+    def claimable(self):
+        """lila's Game.forceResignable and RoundGame.forceDrawable, the abort
+        window aside: a clock, no computer, no noClaimWin rule."""
+        return self.limit is not None and not self.ai_level and "noClaimWin" not in self.rules
+
     def early_draw_refused(self):
         return "noEarlyDraw" in self.rules and len(self.moves) < EARLY_DRAW_PLIES
 
@@ -1407,14 +1430,30 @@ class Game:
         if command == "resign":
             self.finish("resign", self.side(self.opp))
             return None, None
-        # claim-victory or claim-draw.
+        # claim-victory or claim-draw, as lila's BotPlayer and round take
+        # them: Game.forceResignable needs a clock and no computer, and the
+        # opponent must be on move and gone past CLAIM_IN.
         victory = command == "claim-victory"
-        # lila: the opponent long gone and on move; Game.drawable for a draw.
-        if not self.departed or self.board.turn == self.me:
-            return REFUSED, None
-        if not victory and self.early_draw_refused():
-            print("claim-draw refused: noEarlyDraw before ply 60", flush=True)
-            return REFUSED, None
+        claimable = self.claimable()
+        long_gone = self.departed and time.monotonic() - self.departed_at >= self.claim_in
+        if victory:
+            if not claimable or self.board.turn == self.me:
+                return "This is not the time to claim victory", None
+            if not long_gone:
+                return "You cannot claim victory in this game", None
+            if self.board.has_insufficient_material(self.me):
+                # ResignForce: no winner when the claimer cannot mate; the
+                # game ends all the same and the claim is refused.
+                self.finish("timeout")
+                self.push_state()
+                print("claimed victory ends the game drawn: the claimer cannot mate", flush=True)
+                return "You cannot claim victory in this game", None
+        else:
+            if self.early_draw_refused():
+                print("claim-draw refused: noEarlyDraw before ply 60", flush=True)
+                return "This is not the time to claim draw", None
+            if not claimable or self.board.turn == self.me or not long_gone:
+                return "You cannot claim draw in this game", None
         self.finish("timeout", self.side(self.me) if victory else None)
         print(f"game ends by {'claimed victory' if victory else 'claimed draw'}", flush=True)
         return None, None
@@ -1434,7 +1473,9 @@ class Game:
 
     # The opponent.
     def after_player_move(self):
-        if self.leaves_after is not None and len(self.moves) >= self.leaves_after:
+        if self.departed:
+            return
+        if self.leaves_after is not None and len(self.moves) >= self.leaves_after and not self.left:
             self.leave()
         else:
             threading.Thread(target=self.opponent_reply, daemon=True).start()
@@ -1479,7 +1520,7 @@ class Game:
             self.push_state()
             if saying and self.status == "started":
                 self.opp_says(saying)
-            leaving = self.leaves_after is not None and len(self.moves) >= self.leaves_after
+            leaving = self.leaves_after is not None and len(self.moves) >= self.leaves_after and not self.left
         print(f"opponent plays {move.uci()}" + (f" and offers a {offer}" if offer else "") +
               (f" and says {saying!r}" if saying else ""), flush=True)
         if leaving:
@@ -1487,21 +1528,46 @@ class Game:
 
     def leave(self):
         with self.lock:
-            if self.departed or self.status != "started":
+            if self.departed or self.left or self.status != "started" or self.ai_level:
                 return
-            self.departed = True
-        threading.Thread(target=self.send_departures, daemon=True).start()
+            self.departed, self.left, self.departed_at = True, True, time.monotonic()
+            game_id = self.id
+        threading.Thread(target=self.send_departures, args=(game_id,), daemon=True).start()
+        if self.back_after is not None:
+            back = threading.Timer(self.back_after, self.come_back, (game_id,))
+            back.daemon = True
+            back.start()
 
-    def send_departures(self):
-        left = self.claim_in
+    def send_departures(self, game_id):
         while True:
             with self.lock:
-                if self.status != "started":
+                if self.id != game_id or self.status != "started" or not self.departed:
                     return
-                self.push(BOARD_STREAM, {"type": "opponentGone", "gone": True, "claimWinInSeconds": left})
-            print(f"opponent gone, claim in {left}", flush=True)
+                # lila's round tick: the whole seconds left until the claim
+                # (BoardGone), sent only while a claim could come
+                # (forceResignableNow), and before then only while Opp's
+                # clock outlasts the wait by over 3 s.
+                millis = (self.departed_at + self.claim_in - time.monotonic()) * 1000
+                left = max(0, int(millis / 1000))
+                sent = self.claimable() and (millis <= 0 or self.time_left(self.opp) > millis + 3000)
+                if sent:
+                    self.push(BOARD_STREAM, {"type": "opponentGone", "gone": True, "claimWinInSeconds": left})
+            print(f"opponent gone, claim in {left}" + ("" if sent else " (not sent)"), flush=True)
             time.sleep(self.gone_every)
-            left = max(0, round(left - self.gone_every))
+
+    def come_back(self, game_id):
+        """Opp back (OPPONENT_BACK): lila's setOnline publishes BoardGone with
+        no seconds, opponentGone with gone false on the board stream, and Opp
+        plays on."""
+        with self.lock:
+            if self.id != game_id or self.status != "started" or not self.departed:
+                return
+            self.departed = False
+            self.push(BOARD_STREAM, {"type": "opponentGone", "gone": False})
+            replying = self.board.turn == self.opp
+        print("opponent is back", flush=True)
+        if replying:
+            threading.Thread(target=self.opponent_reply, daemon=True).start()
 
     def take_back(self):
         """Back to before the player's last move, Opp's reply included."""

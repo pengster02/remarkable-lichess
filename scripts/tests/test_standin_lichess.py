@@ -161,6 +161,88 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/claim-draw")[0], 400)
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/claim-victory")[0], 200)
 
+    def test_a_gone_opponent_is_claimed_against_once_the_wait_runs_out(self):
+        self.start(OPPONENT_LEAVES="2", CLAIM_IN="3")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        gone = self.read_until(stream, lambda line: line.get("type") == "opponentGone")
+        self.assertEqual((gone["gone"], gone["claimWinInSeconds"]), (True, 2),
+                         "lila's whole seconds left of the wait, cut down")
+        status, refusal = self.request("POST", "/api/board/game/StandIn1/claim-victory")
+        self.assertEqual((status, refusal["error"]), (400, "This is not the time to claim victory"),
+                         "on the player's turn, as lila's BotPlayer says it")
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        self.read_until(stream, self.played(3))
+        status, refusal = self.request("POST", "/api/board/game/StandIn1/claim-victory")
+        self.assertEqual((status, refusal["error"]), (400, "You cannot claim victory in this game"),
+                         "before the wait runs out: lila's round reloads and the game goes on")
+        status, refusal = self.request("POST", "/api/board/game/StandIn1/claim-draw")
+        self.assertEqual((status, refusal["error"]), (400, "You cannot claim draw in this game"))
+        self.assertTrue(self.read_until(stream, lambda line: line.get("claimWinInSeconds") == 0)["gone"])
+        # lila cuts the seconds left down, so 0 comes up to a second before
+        # the claim can succeed (isLongGone wants the whole wait over).
+        time.sleep(1.1)
+        self.assertEqual(len(self.game.moves), 3, "a gone opponent makes no move")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/claim-victory")[0], 200)
+        end = self.read_until(stream, lambda line: line.get("status") == "timeout")
+        self.assertEqual(end.get("winner"), "white")
+
+    def test_a_gone_opponent_who_comes_back_plays_on(self):
+        self.start(OPPONENT_LEAVES="1", CLAIM_IN="5", OPPONENT_BACK="0.5")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertTrue(self.read_until(stream, lambda line: line.get("type") == "opponentGone")["gone"])
+        back = self.read_until(stream, lambda line: line.get("type") == "opponentGone" and not line["gone"])
+        self.assertEqual(back, {"type": "opponentGone", "gone": False}, "lila's setOnline: no seconds")
+        self.read_until(stream, self.played(2))
+        status, refusal = self.request("POST", "/api/board/game/StandIn1/claim-draw")
+        self.assertEqual((status, refusal["error"]), (400, "You cannot claim draw in this game"))
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        after = self.read_until(stream, lambda line: line.get("type") == "opponentGone" or self.played(4)(line))
+        self.assertEqual(after.get("type"), "gameState", "Opp plays on and does not leave again")
+
+    def test_no_departure_is_told_or_claimed_where_lila_allows_no_claim(self):
+        for environ, why in (({"RULES": "noClaimWin"}, "noClaimWin"), ({"CLOCK": "3d"}, "no clock")):
+            with self.subTest(why):
+                self.start(OPPONENT_LEAVES="2", CLAIM_IN="0", **environ)
+                stream = self.open_stream("/api/board/game/stream/StandIn1")
+                self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+                self.read_until(stream, self.played(2))
+                self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+                self.read_until(stream, self.played(3))
+                time.sleep(0.4)
+                self.assertEqual(len(self.game.moves), 3, "Opp is gone all the same")
+                status, refusal = self.request("POST", "/api/board/game/StandIn1/claim-victory")
+                self.assertEqual((status, refusal["error"]), (400, "This is not the time to claim victory"))
+                status, refusal = self.request("POST", "/api/board/game/StandIn1/claim-draw")
+                self.assertEqual((status, refusal["error"]), (400, "You cannot claim draw in this game"))
+                self.request("POST", "/api/board/game/StandIn1/resign")
+                told = []
+                self.read_until(stream, lambda line: told.append(line.get("type")) or line.get("status") == "resign")
+                self.assertNotIn("opponentGone", told, "lila's tick tells a departure only while a claim could come")
+
+    def test_a_gone_opponent_short_of_time_is_told_only_once_claimable(self):
+        self.start(OPPONENT_LEAVES="1", CLAIM_IN="2", CLOCK="0+1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        left = time.monotonic()
+        gone = self.read_until(stream, lambda line: line.get("type") == "opponentGone")
+        self.assertEqual((gone["gone"], gone["claimWinInSeconds"]), (True, 0),
+                         "lila counts down only while the gone side's clock outlasts the wait by over 3 s")
+        self.assertGreater(time.monotonic() - left, 1.5)
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/claim-victory")[0], 200)
+
+    def test_a_victory_claimed_without_mating_material_ends_the_game_drawn(self):
+        self.start(FEN="r3k3/8/8/8/8/8/8/4K3 w - - 0 1", OPPONENT_LEAVES="1", CLAIM_IN="0")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.request("POST", "/api/board/game/StandIn1/move/e1e2")
+        self.read_until(stream, lambda line: line.get("type") == "opponentGone")
+        status, refusal = self.request("POST", "/api/board/game/StandIn1/claim-victory")
+        self.assertEqual((status, refusal["error"]), (400, "You cannot claim victory in this game"),
+                         "lila's ResignForce ends it with no winner, and the claim fails")
+        end = self.read_until(stream, lambda line: line.get("status") == "timeout")
+        self.assertNotIn("winner", end)
+
     def test_the_game_is_exported_for_review_in_san(self):
         self.start(OPPONENT_LEAVES="1", CLAIM_IN="0")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
