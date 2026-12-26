@@ -4762,6 +4762,32 @@ game and History stayed empty. lila's system line is not relayed (only the
 opponent's lines are), so the card says "Aborted" as Lichess's own status
 does. No app code changed.
 
+Round 339 lets the stand-in Lichess play a Swiss tournament's game
+(SOURCE=swiss), so round 38's first-move clock runs end to end. As lila
+pairs it, the game is listed with source swiss and a swissId, and keeps
+lila's rules for a mandatory game: its first-move time is a seek game's
+(only an arena's game is Game.isTournament); at the deadline the side to
+move's clock starts, a second late as lila's check runs, with nothing on
+the stream; abort is refused ("This game can no longer be aborted", also
+under noAbort), so resigning before each side has moved loses; takeback
+requests and draw offers before ply 60 get 200 and are ignored, as lila's
+setTakeback and setDraw ignore them; claims and giving time are refused
+with lila's texts; Opp's departure is never told; and Opp offers no
+rematch. Two tests were added to scripts/tests/test_standin_lichess.py
+(additive, no line changed); both fail on the round 338 stand-in, and a
+copy that told Opp's departure in a Swiss game fails the second. Full
+stand-in suite: 91 passed, 11 subtests. In the AppLoad emulator (round-332
+rcc, real backend): as White with a 15 s deadline the board read "Move in
+~5s", then "Your move" with the clock running from the deadline and no
+frame; Game actions offered only Resign; after e2e4 Opp's clock ran from
+the move; resigning gave "You lost · White resigned" with Review game, New
+game, Show board and Home, and no Rematch. As Black with Opp silent for
+30 s, Opp's clock ran from its 12 s deadline ("Waiting for opponent"), and
+its late move left 9:32, as the stand-in charged it. The clock's 10 s
+steps over a minute are the board's e-ink cadence. The backend starts a
+Swiss clock at the deadline itself, a second before lila does; the next
+frame puts that right, so it is left as it is. No app change.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 

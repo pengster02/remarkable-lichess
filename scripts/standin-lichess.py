@@ -61,6 +61,19 @@ As on Lichess:
   rules, and only a tournament's ends so; the stand-in has no tournament).
   Opp misses it when REPLY_AFTER outlasts it. A computer game, a
   correspondence game and a friend game have none.
+- SOURCE=swiss makes the run's first game a Swiss tournament's, as lila
+  pairs it (source swiss and a swissId wherever the game is listed), with
+  lila's rules for one: its first-move time is a seek game's (only an
+  arena's game is Game.isTournament); at the deadline the side to move's clock
+  starts instead, a second late as lila's check runs, with nothing on the
+  stream (RoundAsyncActor NoStart: startClock); it cannot be aborted
+  ("This game can no longer be aborted"), so resigning before each side
+  has moved loses it; takeback requests and draw offers before ply 60 are
+  answered 200 and ignored, as lila's setTakeback and setDraw ignore them
+  (Opp offers neither then); claims are refused ("This is not the time to
+  claim victory", and "This is not the time to claim draw" before ply 60)
+  and Opp's departure is never told; giving time is refused ("This game
+  doesn't allow giving time"); and Opp offers no rematch.
 - Giving Opp time (POST /api/round/ID/add-time/SECONDS) is answered as
   lila's apiAddTime answers it, which forces past both players' moretime
   preference and noGiveTime: refused once the game is over, and otherwise
@@ -360,7 +373,9 @@ def time_control(form):
 
 # lila's Source.expirable, of the sources the stand-in pairs games from, and
 # its timeForFirstMove outside tournaments, in seconds by speed (else 35).
-EXPIRABLE_SOURCES = ("lobby", "pool")
+EXPIRABLE_SOURCES = ("lobby", "pool", "swiss")
+# lila's Game.swissPreventsDraw: no draw before this ply in a Swiss game.
+SWISS_DRAW_PLIES = 60
 FIRST_MOVE_SECONDS = {"ultraBullet": 15, "bullet": 20, "blitz": 25, "rapid": 30}
 
 PERF_NAMES = {"ultraBullet": "UltraBullet", "bullet": "Bullet", "blitz": "Blitz", "rapid": "Rapid",
@@ -372,6 +387,8 @@ VARIANT_NAMES = {"standard": "Standard", "chess960": "Chess960", "fromPosition":
 DECLINE_REASONS = {"generic": "I'm not accepting challenges at the moment.",
                    "later": "This is not the right time for me, please ask again later."}
 REFUSED = "This action is not allowed"
+# The Swiss tournament a SOURCE=swiss game belongs to.
+SWISS_ID = "StandSw1"
 # The game actions besides moves, which ACTION_FAILS takes.
 ACTIONS = ("draw/yes", "draw/true", "draw/no", "draw/false", "takeback/yes", "takeback/true",
            "takeback/no", "takeback/false", "abort", "resign", "claim-victory", "claim-draw")
@@ -669,7 +686,7 @@ class Game:
         self.id = GAME
         self.source = environ.get("SOURCE") or "friend"
         if self.source not in ("friend",) + EXPIRABLE_SOURCES:
-            raise ValueError(f"SOURCE: {self.source} is none of friend, lobby, pool")
+            raise ValueError(f"SOURCE: {self.source} is none of friend, lobby, pool, swiss")
         first_move = environ.get("FIRST_MOVE")
         self.first_move = float(first_move) if first_move else None
         self.ai_level = None
@@ -901,6 +918,12 @@ class Game:
             if (time.monotonic() - self.moved_at) * 1000 < self.first_move_ms():
                 return
             culprit = self.board.turn
+            if self.source == "swiss":
+                # lila starts the clock instead, and tells the stream nothing.
+                self.clocks_ran = True
+                self.start_turn()
+                print(f"{self.side(culprit)} missed the first-move deadline: the clock starts", flush=True)
+                return
             if "noAbort" in self.rules:
                 self.finish("noStart", self.side(not culprit))
             else:
@@ -1059,7 +1082,9 @@ class Game:
             "lastMove": self.moves[-1] if self.moves else "", "perf": self.perf_key(), "speed": self.speed,
             "rated": self.rated, "secondsLeft": self.time_left(self.me) // 1000, "source": self.source,
             "variant": self.variant(), "opponent": opponent, "rating": self.my_rating(),
-            **({"ratingDiff": self.rating_diff} if self.rating_diff is not None else {})}
+            **({"ratingDiff": self.rating_diff} if self.rating_diff is not None else {}),
+            # lila's ownerPreview names a Swiss game's tournament.
+            **({"swissId": SWISS_ID} if self.source == "swiss" else {})}
 
     def start(self, source, ai_level=None, game_id=None, color="white", rated=False):
         """Starts the game as New game asked, announced on the event stream:
@@ -1311,10 +1336,15 @@ class Game:
     def claimable(self):
         """lila's Game.forceResignable and RoundGame.forceDrawable, the abort
         window aside: a clock, no computer, no noClaimWin rule."""
-        return self.limit is not None and not self.ai_level and "noClaimWin" not in self.rules
+        return (self.limit is not None and not self.ai_level and "noClaimWin" not in self.rules
+                and self.source != "swiss")
 
     def early_draw_refused(self):
         return "noEarlyDraw" in self.rules and len(self.moves) < EARLY_DRAW_PLIES
+
+    def swiss_prevents_draw(self):
+        """lila's Game.swissPreventsDraw."""
+        return self.source == "swiss" and len(self.moves) < SWISS_DRAW_PLIES
 
     def finish(self, status, winner=None):
         # lila's Game.finish keeps a standing offer on the final frame: the
@@ -1332,7 +1362,7 @@ class Game:
         self.push(EVENT_STREAM, {"type": "gameFinish", "game": dict(
             self.listed(), id=self.id, compat={"board": True, "bot": False}, isMyTurn=False,
             status={"id": STATUS_IDS.get(status, 30), "name": status}, **({"winner": winner} if winner else {}))})
-        if self.rematch_after is not None and not self.ai_level:
+        if self.rematch_after is not None and not self.ai_level and self.source != "swiss":
             offer = threading.Timer(self.rematch_after, self.offer_rematch, (self.id,))
             offer.daemon = True
             offer.start()
@@ -1364,10 +1394,11 @@ class Game:
 
     def start_turn(self):
         """After a move or takeback: the side to move's clock runs once each
-        side has moved (lila's clock starts at ply 2), a correspondence clock
-        from the start, until its flag falls."""
-        running = self.status == "started" and (len(self.moves) >= 2 or bool(self.days))
+        side has moved (lila's clock starts at ply 2, or at a Swiss game's
+        first-move deadline, and runs on through a takeback), a
+        correspondence clock from the start, until its flag falls."""
         self.clocks_ran = self.clocks_ran or len(self.moves) >= 2
+        running = self.status == "started" and (self.clocks_ran or bool(self.days))
         self.turn_began = time.monotonic() if running else None
         if running:
             flag = threading.Timer(self.times[self.board.turn] / 1000, self.flag_falls,
@@ -1384,7 +1415,9 @@ class Game:
         (BoardMoretime). On a correspondence clock lila says "Black gets more
         time" and restarts the turn's clock, with no new state on the stream.
         Returns the refusal, or None."""
-        if self.status != "started" or not (self.limit or self.days):
+        if self.status != "started" or not (self.limit or self.days) or self.source == "swiss":
+            # Moretimer.isAllowedIn: canTakebackOrAddTime, which a Swiss
+            # game is not.
             return "This game doesn't allow giving time"
         name = self.side(self.opp).title()
         if self.days:
@@ -1458,6 +1491,11 @@ class Game:
             print("player accepts the draw", flush=True)
             return None, None
         if command in ("draw/yes", "draw/true"):
+            if self.swiss_prevents_draw():
+                # lila's setDraw offers nothing while the game is not
+                # drawable, and the route answers ok all the same.
+                print("draw offer ignored: a Swiss game before ply 60", flush=True)
+                return None, None
             if self.early_draw_refused():
                 return REFUSED, None
             if self.board.is_repetition(3):
@@ -1486,6 +1524,10 @@ class Game:
             self.start_turn()
             print(f"player accepts the takeback; moves now {' '.join(self.moves) or '-'}", flush=True)
             return None, self.after_player_move
+        if command in ("takeback/yes", "takeback/true") and self.source == "swiss":
+            # lila's setTakeback asks nothing in a mandatory game; ok all the same.
+            print("takeback request ignored: a Swiss game", flush=True)
+            return None, None
         if command in ("takeback/yes", "takeback/true"):
             if not self.player_moves():
                 return "No move to take back", None
@@ -1504,9 +1546,10 @@ class Game:
             self.flags[mine("takeback")] = self.flags[theirs("takeback")] = False
             return None, None
         if command == "abort":
-            # lila Game.abortable: before each side has moved.
-            if len(self.moves) >= 2:
-                return REFUSED, None
+            # lila Game.abortableByUser: before each side has moved, outside
+            # a tournament, without noAbort.
+            if len(self.moves) >= 2 or self.source == "swiss" or "noAbort" in self.rules:
+                return "This game can no longer be aborted", None
             self.finish("aborted")
             return None, None
         if command == "resign":
@@ -1531,8 +1574,8 @@ class Game:
                 print("claimed victory ends the game drawn: the claimer cannot mate", flush=True)
                 return "You cannot claim victory in this game", None
         else:
-            if self.early_draw_refused():
-                print("claim-draw refused: noEarlyDraw before ply 60", flush=True)
+            if self.early_draw_refused() or self.swiss_prevents_draw():
+                print("claim-draw refused: no draw before ply 60", flush=True)
                 return "This is not the time to claim draw", None
             if not claimable or self.board.turn == self.me or not long_gone:
                 return "You cannot claim draw in this game", None
@@ -1592,6 +1635,8 @@ class Game:
             self.start_turn()
             self.schedule_expiry()
             offer = self.offers.pop(len(self.moves), None) if self.status == "started" else None
+            if offer and self.source == "swiss" and (offer == "takeback" or self.swiss_prevents_draw()):
+                offer = None
             if offer:
                 self.flags[self.flag(self.opp, offer)] = True
                 if offer == "draw":

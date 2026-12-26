@@ -293,6 +293,49 @@ class StandinLichessTest(unittest.TestCase):
         stream = self.open_stream("/api/board/game/stream/StandIn1")
         self.assertNotIn("expiration", json.loads(stream.readline())["state"])
 
+    def test_a_swiss_game_starts_the_clock_at_the_first_move_deadline(self):
+        self.start(SOURCE="swiss", FIRST_MOVE="0.5")
+        listed = self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]
+        self.assertEqual((listed["source"], listed["swissId"]), ("swiss", "StandSw1"))
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertIn("expiration", json.loads(stream.readline())["state"])
+        time.sleep(1.8)
+        self.assertEqual(self.game.status, "started", "lila starts the clock instead of aborting")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        moved = self.read_until(stream, self.played(1))
+        self.assertNotIn("expiration", moved, "a running clock is no longer expirable")
+        self.assertLess(moved["wtime"], self.game.start_ms, "White's clock ran from a second after the deadline")
+        self.assertGreater(moved["wtime"], self.game.start_ms - 1_000)
+        self.assertLess(self.read_until(stream, self.played(2))["btime"], self.game.start_ms,
+                        "and Black's runs from White's move on")
+
+    def test_a_swiss_game_keeps_lilas_tournament_rules(self):
+        self.start(SOURCE="swiss", OPPONENT_LEAVES="1", CLAIM_IN="0", OPPONENT_OFFERS="1:draw")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        self.assertEqual(json.loads(stream.readline())["state"]["expiration"]["millisToMove"], 30_000,
+                         "a Swiss game is no arena's (Game.isTournament): a rapid game's 30 s")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/abort"),
+                         (400, {"error": "This game can no longer be aborted"}))
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/draw/yes")[0], 200)
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/takeback/yes")[0], 200)
+        self.assertEqual((self.game.flags["wdraw"], self.game.flags["wtakeback"]), (False, False),
+                         "lila's setDraw and setTakeback ignore them, and the route answers ok")
+        status, refusal = self.request("POST", "/api/board/game/StandIn1/claim-victory")
+        self.assertEqual((status, refusal["error"]), (400, "This is not the time to claim victory"))
+        status, refusal = self.request("POST", "/api/board/game/StandIn1/claim-draw")
+        self.assertEqual((status, refusal["error"]), (400, "This is not the time to claim draw"))
+        status, refusal = self.request("POST", "/api/round/StandIn1/add-time/15")
+        self.assertEqual((status, refusal["error"]), (400, "This game doesn't allow giving time"))
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/resign")[0], 200)
+        end = self.read_until(stream, lambda line: line.get("type") == "opponentGone"
+                              or line.get("type") == "gameState" and line["status"] != "started")
+        self.assertEqual((end.get("status"), end.get("winner"), "bdraw" in end), ("resign", "black", False),
+                         "no departure notice, no draw offer from Opp before ply 60, and resigning loses")
+        self.start(RULES="noAbort")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/abort"),
+                         (400, {"error": "This game can no longer be aborted"}))
+
     def test_the_game_is_exported_for_review_in_san(self):
         self.start(OPPONENT_LEAVES="1", CLAIM_IN="0")
         stream = self.open_stream("/api/board/game/stream/StandIn1")
