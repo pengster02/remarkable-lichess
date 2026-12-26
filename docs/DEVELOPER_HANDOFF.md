@@ -5035,6 +5035,18 @@ that offer back from the bar. Eleven rows in
 345's main.qml, and taking out any one of the ten new guards fails at
 least one. The file passes 36 of 36 on Qt 6.4.2 and 6.12.1.
 
+Round 347 ran both monkeys at 0674b30. The touch copy, with a fresh
+harvest that round 346's new rows join (90 message types, 1,635 messages),
+passed seeds 34601-34604 on Qt 6.12.1 and 34605-34608 on 6.4.2,
+3,463-3,575 steps and 1,558-1,724 finger taps each. The stock monkey, with
+both of its patches applied to a copy of the head and the harvest round
+345 used, passed seeds 34611-34612 on 6.12.1 and 34613-34616 on 6.4.2,
+2,935-2,969 steps each. The only warnings in the 14 runs were the app's
+log lines for harvested backend errors ("Backend error: ..."), as in round
+345. With the same STEPS, round 345's touch runs on the older harvest took
+4,588-4,722 steps; besides round 346's change to main.qml, the harvest is
+what changed.
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
