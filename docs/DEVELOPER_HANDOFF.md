@@ -4675,6 +4675,29 @@ cannot take its ID. Before this change, a correspondence game Opp resigned
 while Home showed kept its row as Their move for 25 s; with gameFinish the
 row left within seconds, as it does against Lichess. No app code changed.
 
+Round 335 gave the stand-in rated games, so the app's rating paths can be
+tried without Lichess. As on lila, a seek or challenge that asks for a
+rated game gets one. RATED makes the first game, Opp's invitations and
+Opp's rematch offers rated too; a computer game never is. A rated game
+that ends unaborted moves the player's rating in its speed by a step for
+the result: 8, -8 or 0 by default, or the steps RATED names, such as
+"12,-9,-1". gameFinish carries the rating and ratingDiff as lila's
+ownerPreview does. The export, History and the game list carry the change,
+and GET /api/account then has the new rating, one game more. History's
+rated filter now tells rated games from casual ones. Two new tests in
+scripts/tests/test_standin_lichess.py pin this. The rated-game test fails
+on the stand-in before the change. The computer-game test passes on both,
+guarding the new code. In the emulator, a rated game Opp resigned showed
+"Rated Rapid" and the card said "You won · Black resigned · +8 rating".
+Home's Rapid rating went from 1605 to 1613, History showed Win +8 on a
+Rated row, and Review said Win +8. History's Casual filter found no games,
+and Rated found this one. Rematch asked for a rated game and the next
+board showed the player at 1613. Aborting that game showed Aborted with no
+change, and Home kept 1613. Resigning a rated game said −8 rating (Home
+1597). Accepting Opp's draw offer said −1 under RATED="12,-9,-1" and ±0
+under RATED=1. Opp's rated invitation read "You play White · 10+0 · Rated
+· Standard" on Home and opened a Rated Rapid board. No app code changed.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 

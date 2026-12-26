@@ -185,6 +185,13 @@ As on Lichess:
   lila's Rematcher.no drops the offer before EventStream looks it up, and
   an accept after either answers 404. Any game begun otherwise takes the
   offer away too, here only: the offer's ID is the next game's.
+- A seek or challenge asking for a rated game gets one, as on lila; RATED
+  (1, or WIN,LOSS,DRAW such as "12,-9,-1") has the first game, Opp's
+  invitations and Opp's rematch offers rated too (a computer game never is).
+  A rated game that ends unaborted moves the player's rating in its speed
+  by the step for the result (8, -8 or 0 unless RATED names them), as
+  gameFinish's ratingDiff and the export's and history's players tell, and
+  GET /api/account then has the new rating, one game more.
 
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
@@ -627,6 +634,16 @@ class Game:
         self.rematch_after = float(rematch[0]) if rematch[0] else None
         self.rematch_withdraw = float(rematch[1]) if len(rematch) > 1 and rematch[1] else None
         self.rematch_offer = None
+        # RATED: the rating steps for a win, a loss and a draw, and the
+        # player's ratings, which rated games move.
+        rated = environ.get("RATED")
+        steps = [int(step) for step in rated.split(",")] if rated and "," in rated else [8, -8, 0]
+        if len(steps) != 3:
+            raise ValueError(f"RATED: {rated} is not WIN,LOSS,DRAW")
+        self.rating_steps = dict(zip(("win", "loss", "draw"), steps))
+        self.rated_by_default = bool(rated)
+        self.rated = self.rated_by_default
+        self.perfs = json.loads(json.dumps(ROUTES["GET /api/account"]["perfs"]))
         cut = environ.get("CHALLENGE_CUT_AFTER")
         self.challenge_cut_after = float(cut) if cut else None
         # The game's clock in seconds, start+increment as Lichess writes it,
@@ -685,6 +702,8 @@ class Game:
         self.me = chess.WHITE
         self.board = self.start_board()
         self.moves = []
+        # The player's rating change once a rated game is over.
+        self.rating_diff = None
         # Each move's side's time left after it, in centiseconds (the export's clocks).
         self.clock_log = []
         self.flags = {"wdraw": False, "wtakeback": False, "bdraw": False, "btakeback": False}
@@ -795,11 +814,22 @@ class Game:
         daysPerTurn in its place."""
         return {"daysPerTurn": self.days} if self.days else {"clock": clock}
 
+    def my_rating(self):
+        """The player's rating in the game's speed as the game began (lock
+        held)."""
+        return self.perfs.setdefault(self.speed, dict(PERF))["rating"] - (self.rating_diff or 0)
+
+    def account(self):
+        """GET /api/account, with the ratings rated games have moved."""
+        with self.lock:
+            return dict(ROUTES["GET /api/account"], perfs=json.loads(json.dumps(self.perfs)))
+
     def game_full(self):
-        return {"type": "gameFull", "id": self.id, "rated": False, "variant": self.variant(),
+        return {"type": "gameFull", "id": self.id, "rated": self.rated, "variant": self.variant(),
                 "speed": self.speed, "perf": {"name": PERF_NAMES[self.speed]}, "createdAt": self.created_at,
                 **self.terms(self.limit and {"initial": self.limit * 1000, "increment": self.increment * 1000}),
-                self.side(self.me): {"id": "me", "name": "Me", "rating": 1605}, self.side(self.opp): self.opponent(),
+                self.side(self.me): {"id": "me", "name": "Me", "rating": self.my_rating()},
+                self.side(self.opp): self.opponent(),
                 "initialFen": self.initial_fen or "startpos", "state": self.state_line()}
 
     def opponent(self):
@@ -815,10 +845,12 @@ class Game:
             board.push(move)
         them = ({"aiLevel": self.ai_level} if self.ai_level
                 else {"user": {"name": "Opp", "id": "opp"}, "rating": 1580})
-        game = {"id": self.id, "rated": False, "variant": self.variant()["key"], "speed": self.speed, "perf": self.speed,
-                "createdAt": self.created_at, "status": self.status, "source": self.source,
-                "players": {self.side(self.me): {"user": {"name": "Me", "id": "me"}, "rating": 1605},
-                            self.side(self.opp): them},
+        me = {"user": {"name": "Me", "id": "me"}, "rating": self.my_rating()}
+        if self.rating_diff is not None:
+            me["ratingDiff"], them["ratingDiff"] = self.rating_diff, -self.rating_diff
+        game = {"id": self.id, "rated": self.rated, "variant": self.variant()["key"], "speed": self.speed,
+                "perf": self.speed, "createdAt": self.created_at, "status": self.status, "source": self.source,
+                "players": {self.side(self.me): me, self.side(self.opp): them},
                 "moves": " ".join(sans), **self.terms(self.limit and {
                     "initial": self.limit, "increment": self.increment,
                     "totalTime": self.limit + 40 * self.increment})}
@@ -867,8 +899,8 @@ class Game:
         as lila's ndjson export lists them, its filters applied."""
         rows = [] if not self.started or self.status == "started" else [self.history_row()]
         rows += [past["row"] for past in reversed(list(self.past.values()))]
-        if "rated" in query and query["rated"][0] != "false":
-            return []
+        if "rated" in query:
+            rows = [row for row in rows if row["rated"] == (query["rated"][0] == "true")]
         if "color" in query:
             rows = [row for row in rows
                     if row["players"].get(query["color"][0], {}).get("user", {}).get("id") == "me"]
@@ -893,7 +925,7 @@ class Game:
                     lastFen=self.board.fen())
 
     def public_game(self):
-        return {"id": self.id, "rated": False, "variant": {"key": self.variant()["key"]}, "speed": self.speed,
+        return {"id": self.id, "rated": self.rated, "variant": {"key": self.variant()["key"]}, "speed": self.speed,
                 "perf": self.speed,
                 "source": self.source, "status": {"id": 20, "name": "started"}, "rules": self.rules}
 
@@ -905,15 +937,17 @@ class Game:
     def listed(self):
         """The game as nowPlaying and gameStart list it."""
         opponent = ({"id": None, "username": f"A.I. level {self.ai_level}", "ai": self.ai_level} if self.ai_level
-                    else {"id": "opp", "username": "Opp", "rating": 1580})
+                    else {"id": "opp", "username": "Opp", "rating": 1580,
+                          **({"ratingDiff": -self.rating_diff} if self.rating_diff is not None else {})})
         return {
             "gameId": self.id, "fullId": self.id + "abcd", "color": self.side(self.me), "fen": self.board.fen(),
             "hasMoved": bool(self.moves), "isMyTurn": self.board.turn == self.me,
-            "lastMove": self.moves[-1] if self.moves else "", "perf": self.speed, "speed": self.speed, "rated": False,
-            "secondsLeft": self.time_left(self.me) // 1000, "source": self.source, "variant": self.variant(),
-            "opponent": opponent}
+            "lastMove": self.moves[-1] if self.moves else "", "perf": self.speed, "speed": self.speed,
+            "rated": self.rated, "secondsLeft": self.time_left(self.me) // 1000, "source": self.source,
+            "variant": self.variant(), "opponent": opponent, "rating": self.my_rating(),
+            **({"ratingDiff": self.rating_diff} if self.rating_diff is not None else {})}
 
-    def start(self, source, ai_level=None, game_id=None, color="white"):
+    def start(self, source, ai_level=None, game_id=None, color="white", rated=False):
         """Starts the game as New game asked, announced on the event stream:
         on the ID given (an accepted challenge's), or StandIn and its number
         in the run, so no two games share one; with the player on the side
@@ -924,6 +958,7 @@ class Game:
                 self.roll_over()
             game_id = game_id or f"StandIn{len(self.past) + 1}"
             self.started, self.source, self.ai_level, self.id = True, source, ai_level, game_id
+            self.rated = bool(rated) and not ai_level
             # Opp's rematch offer goes with any game begun otherwise (its ID
             # would be the next game's).
             self.rematch_offer = None
@@ -951,8 +986,8 @@ class Game:
         return {"id": f"Chal{self.challenges_sent:04d}", "url": "http://127.0.0.1/challenge",
                 "status": "created", "challenger": {"id": "me", "name": "Me", "rating": 1605},
                 "destUser": {"id": username.lower(), "name": username, "rating": 1580},
-                "variant": {"key": "standard", "name": "Standard"}, "rated": False, "speed": speed,
-                "timeControl": terms, "color": color, "finalColor": "black" if color == "black" else "white",
+                "variant": {"key": "standard", "name": "Standard"}, "rated": form.get("rated") == ["true"],
+                "speed": speed, "timeControl": terms, "color": color, "finalColor": "black" if color == "black" else "white",
                 "perf": {"name": PERF_NAMES[speed]}}
 
     def incoming_challenge(self):
@@ -961,7 +996,7 @@ class Game:
         return {"id": "Invite01", "url": "http://127.0.0.1/Invite01", "status": "created",
                 "challenger": {"id": "opp", "name": "Opp", "rating": 1580, "online": True},
                 "destUser": {"id": "me", "name": "Me", "rating": 1605, "online": True},
-                "variant": self.variant(), "rated": False, "speed": self.speed,
+                "variant": self.variant(), "rated": self.rated_by_default, "speed": self.speed,
                 "timeControl": self.clock_terms, "color": "black", "finalColor": "black",
                 "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in",
                 **({"initialFen": self.initial_fen} if self.variant()["key"] == "fromPosition" else {})}
@@ -986,7 +1021,7 @@ class Game:
             print(f"challenge {challenge_id} declined: {form.get('reason', ['generic'])[0]}", flush=True)
         else:
             print(f"challenge {challenge_id} accepted", flush=True)
-            self.start("friend", game_id=challenge_id)
+            self.start("friend", game_id=challenge_id, rated=self.rated_by_default)
 
     def answer_late(self, challenge_id, answer, form):
         """A lost answer carried out, if Opp's challenge still waits."""
@@ -1029,7 +1064,7 @@ class Game:
                 "id": offer_id, "url": f"http://127.0.0.1/{offer_id}", "status": "created",
                 "challenger": {"id": "opp", "name": "Opp", "rating": 1580, "online": True},
                 "destUser": {"id": "me", "name": "Me", "rating": 1605, "online": True},
-                "variant": self.variant(), "rated": False, "speed": self.speed,
+                "variant": self.variant(), "rated": self.rated, "speed": self.speed,
                 "timeControl": self.clock_terms, "color": self.side(self.me), "finalColor": self.side(self.me),
                 "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in", "rematchOf": game_id,
                 **({"initialFen": self.initial_fen} if self.variant()["key"] == "fromPosition" else {})}
@@ -1059,11 +1094,11 @@ class Game:
                 return None
             if answer == "accept" and not self.can_start():
                 return False
-            self.rematch_offer = None
+            rated, self.rematch_offer = self.rematch_offer["rated"], None
             color = self.side(not self.me)
         print(f"rematch {offer_id} {'accepted' if answer == 'accept' else 'declined'}", flush=True)
         if answer == "accept":
-            self.start(self.source, game_id=offer_id, color=color)
+            self.start(self.source, game_id=offer_id, color=color, rated=rated)
         return True
 
     def withdraw_incoming(self):
@@ -1163,6 +1198,12 @@ class Game:
         self.status = status
         self.winner = winner
         self.charge(increment=False)
+        if self.rated and status != "aborted":
+            result = "draw" if not winner else "win" if winner == self.side(self.me) else "loss"
+            self.rating_diff = self.rating_steps[result]
+            perf = self.perfs.setdefault(self.speed, dict(PERF))
+            perf["rating"] += self.rating_diff
+            perf["games"] += 1
         # lila's FinishGame, on the event stream as gameFinish.
         self.push(EVENT_STREAM, {"type": "gameFinish", "game": dict(
             self.listed(), id=self.id, compat={"board": True, "bot": False}, isMyTurn=False,
@@ -1682,7 +1723,7 @@ class Handler(BaseHTTPRequestHandler):
                 return not self.reply(200, {"id": "Seek0001"})
             if game.create_failures:
                 return not self.fail(game.create_failures.pop(0), "seek",
-                                     lambda: game.start("lobby", color=asked_color(form)))
+                                     lambda: game.start("lobby", color=asked_color(form), rated=form.get("rated") == ["true"]))
             game.seek_withdrawn.clear()
             print(f"seek posted for {form.get('time', ['?'])[0]}+{form.get('increment', ['?'])[0]}", flush=True)
 
@@ -1690,7 +1731,7 @@ class Handler(BaseHTTPRequestHandler):
                 if withdrawn:
                     print("seek withdrawn", flush=True)
                 else:
-                    game.start("lobby", color=asked_color(form))
+                    game.start("lobby", color=asked_color(form), rated=form.get("rated") == ["true"])
                 return []
             return not self.hold(None, game.seek_withdrawn.is_set, pair, lambda: None)
         if user == "ai":
@@ -1731,7 +1772,7 @@ class Handler(BaseHTTPRequestHandler):
             if game.challenge_answer == "accept":
                 with game.lock:
                     game.settled[challenge["id"]] = dict(challenge, status="accepted")
-                game.start("friend", game_id=challenge["id"], color=challenge["finalColor"])
+                game.start("friend", game_id=challenge["id"], color=challenge["finalColor"], rated=challenge["rated"])
                 return [{"done": "accepted"}]
             with game.lock:
                 game.settled[challenge["id"]] = dict(challenge, status="declined")
@@ -1838,6 +1879,8 @@ class Handler(BaseHTTPRequestHandler):
             token = body.decode().strip()
             return self.reply(200, {token: {"userId": "me", "scopes":
                                             "board:play,challenge:read,challenge:write,preference:read"}})
+        if key == "GET /api/account":
+            return self.reply(200, game.account())
         if key == "DELETE /api/token":
             # Sign out: lila revokes the token and answers 204, no body.
             self.send_response(204)

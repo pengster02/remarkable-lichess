@@ -1431,5 +1431,56 @@ class StandinLichessTest(unittest.TestCase):
                     self.assertEqual((status, started["id"]), (201, "StandIn2"), "the next game is still to play")
 
 
+    def test_a_rated_game_moves_the_players_rating_as_lila_tells_it(self):
+        # lila's ownerPreview (gameFinish) and its exports carry the rating
+        # change of a rated game; the account then has the new rating.
+        self.start(RATED="12,-9,-1", GAMES="3", OPPONENT_RESIGNS="1", PAIR_AFTER="0.1")
+        events = self.open_stream("/api/stream/event")
+        full = json.loads(self.open_stream("/api/board/game/stream/StandIn1").readline())
+        self.assertEqual((full["rated"], full["white"]["rating"]), (True, 1605))
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        finish = self.read_until(events, lambda line: line.get("type") == "gameFinish")["game"]
+        self.assertEqual((finish["rated"], finish["rating"], finish["ratingDiff"], finish["opponent"]["ratingDiff"]),
+                         (True, 1605, 12, -12))
+        rapid = self.request("GET", "/api/account")[1]["perfs"]["rapid"]
+        self.assertEqual((rapid["rating"], rapid["games"]), (1617, 41))
+        export = self.request("GET", "/game/export/StandIn1")[1]
+        self.assertEqual((export["rated"], export["players"]["white"]["rating"],
+                          export["players"]["white"]["ratingDiff"], export["players"]["black"]["ratingDiff"]),
+                         (True, 1605, 12, -12))
+        self.assertEqual([row["id"] for row in self.history("&rated=true")], ["StandIn1"])
+        self.assertEqual(self.history("&rated=false"), [])
+
+        # A casual challenge stays casual and moves nothing; the next rated
+        # game begins from the new rating.
+        sent = self.post_stream("/api/challenge/Opp", {"rated": "false", "keepAliveStream": "true"})
+        casual = json.loads(sent.readline())
+        self.assertFalse(casual["rated"])
+        self.assertEqual(self.lines(sent), [{"done": "accepted"}])
+        board = self.open_stream(f"/api/board/game/stream/{casual['id']}")
+        self.assertFalse(json.loads(board.readline())["rated"])
+        self.request("POST", f"/api/board/game/{casual['id']}/move/e2e4")
+        finish = self.read_until(events, lambda line: line.get("type") == "gameFinish")["game"]
+        self.assertNotIn("ratingDiff", finish)
+        self.assertEqual(self.request("GET", "/api/account")[1]["perfs"]["rapid"]["rating"], 1617)
+        sent = self.post_stream("/api/challenge/Opp", {"rated": "true", "keepAliveStream": "true"})
+        rated = json.loads(sent.readline())
+        self.assertTrue(rated["rated"])
+        self.assertEqual(self.lines(sent), [{"done": "accepted"}])
+        board = self.open_stream(f"/api/board/game/stream/{rated['id']}")
+        self.assertEqual(json.loads(board.readline())["white"]["rating"], 1617)
+
+    def test_a_computer_game_is_never_rated(self):
+        self.start(RATED="1", NO_GAME="1", OPPONENT_RESIGNS="1")
+        events = self.open_stream("/api/stream/event")
+        status, game = self.request("POST", "/api/challenge/ai", b"level=1&rated=true")
+        self.assertEqual((status, game["rated"]), (201, False))
+        self.assertFalse(json.loads(self.open_stream("/api/board/game/stream/StandIn1").readline())["rated"])
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        finish = self.read_until(events, lambda line: line.get("type") == "gameFinish")["game"]
+        self.assertEqual((finish["rated"], "ratingDiff" in finish), (False, False))
+        self.assertEqual(self.request("GET", "/api/account")[1]["perfs"]["rapid"]["rating"], 1605)
+
+
 if __name__ == "__main__":
     unittest.main()
