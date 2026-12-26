@@ -4551,7 +4551,7 @@ link whose answer is lost needs nothing: nobody has its link, so no game
 can start from it. The stand-in has no open links, so the emulator did not
 run one.
 
-Full suite with round 327: 4,739 passed on Qt 6.4.2 and on 6.12.1;
+Full suite with round 328: 4,751 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally
