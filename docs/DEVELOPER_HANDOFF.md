@@ -5190,16 +5190,38 @@ lila's window was over; Try again then signed in. Home's openings now read
 the ratings at most 10 times in 5 minutes
 (`HomeReadState.openingRatingsReads`); past that an opening reads the
 games alone and keeps the ratings last read, unless none are shown, their
-read failed or a rated finish is due. Refresh all still reads them. With
+read failed or a rated finish is due. Refresh all still reads them. The
+games list (`Account.apiNowPlaying`) and the challenge list
+(`Challenge.apiList`) an opening still reads have no limiter in lila. With
 the fix the same 32 round trips made 11 reads, none refused, a restart
 inside the window signed in straight to Home (13), and Refresh all made
 the 14th. tst_home_return.qml gains
 `test_quickReturnsKeepWithinLilasProfileReads` (an added test; it fails on
-the round 355 Home). The full suite passes on Qt 6.4.2 (4,824 tests),
-qmllint gives the same warnings as before, and the app logs held only the
-two known glyph warnings.
+the round 355 Home). The full suite passes on Qt 6.4.2 and 6.12.1 (4,824
+tests), qmllint is clean, and the app logs held only the two known glyph
+warnings.
 
-Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
+Round 357 read lila's other limits on starting a game. `setupPost` lets an
+IP post 5 real-time seeks or computer games (`/api/board/seek`,
+`/api/challenge/ai`) a minute; `setupBotAi`'s 20 a day charges BOT
+accounts only, and correspondence seeks are outside both. lila also
+refuses a board seek whose chosen side (New game offers one only for
+real-time seeks) goes against the account's colour balance
+(`BoardApiHookStream.mustPlayAsColor`: `colorIt` past 2 either way, about
+three games more as one side) with 400 "You must also play some games as
+black". New game showed that sentence as it came, its colour in lower case
+and with no way on, and keeps the chosen side for the next try. It now
+says "Lichess asks you to play some games as Black too. Choose Black or
+Random.", and the notice goes once Black or Random is chosen. A scratch
+copy of the stand-in that refuses a seek against `MUST_PLAY_AS` ran it in
+the emulator (packaged app, real backend): White was refused with that
+line, Random cleared it, and Find an opponent then posted the seek and the
+board opened. tst_seek_screen.qml gains
+`test_colorBalanceRefusalNamesTheWayOn` (an added test; it fails on the
+round 356 New game). The full suite passes on Qt 6.4.2 (4,825 tests),
+qmllint is clean, and the app log held only the two known glyph warnings.
+
+Full suite with round 356: 4,824 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally

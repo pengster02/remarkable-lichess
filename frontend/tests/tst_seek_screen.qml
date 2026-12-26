@@ -4017,4 +4017,36 @@ TestCase {
             screenArea.height = 1600
         }
     }
+
+    // lila refuses a real-time seek whose side goes against the account's
+    // colour balance; New game says what Lichess asks and the way on, and
+    // the refusal goes once that side or Random is chosen.
+    function test_colorBalanceRefusalNamesTheWayOn() {
+        seek.selectedColor = "white"
+        seek.submitSeek()
+        compare(sentMessages[0].color, "white")
+        seek.handleMessage({type: "SeekFailed", request_id: sentMessages[0].request_id,
+                            message: "You must also play some games as black"})
+        compare(seek.pendingAction, "")
+        compare(seek.formError, "Lichess asks you to play some games as Black too. Choose Black or Random.")
+        verify(findChild(seek, "findOpponentButton").enabled)
+        seek.selectedColor = "random"
+        compare(seek.formError, "")
+
+        seek.selectedColor = "black"
+        seek.submitSeek()
+        seek.handleMessage({type: "SeekFailed", request_id: lastSent().request_id,
+                            message: "You must also play some games as white."})
+        compare(seek.formError, "Lichess asks you to play some games as White too. Choose White or Random.")
+        seek.selectedColor = "black"
+        compare(seek.formError, "Lichess asks you to play some games as White too. Choose White or Random.")
+        seek.selectedColor = "white"
+        compare(seek.formError, "")
+
+        // Any other refusal is shown as Lichess gave it.
+        seek.submitSeek()
+        seek.handleMessage({type: "SeekFailed", request_id: lastSent().request_id,
+                            message: "You must also play some games as purple"})
+        compare(seek.formError, "You must also play some games as purple")
+    }
 }

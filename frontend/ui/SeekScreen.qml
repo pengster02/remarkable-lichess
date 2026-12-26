@@ -357,7 +357,12 @@ Rectangle {
         rememberChoices()
         startFen = ""
     }
-    onSelectedColorChanged: rememberChoices()
+    onSelectedColorChanged: {
+        rememberChoices()
+        // The colour refusal goes once its side or Random is chosen.
+        if ((formError === colorBalanceText("white") && selectedColor !== "black") ||
+                (formError === colorBalanceText("black") && selectedColor !== "white")) formError = ""
+    }
     onComputerLevelChanged: rememberChoices()
     onCustomClockChanged: rememberChoices()
     onClockMinutesChanged: rememberChoices()
@@ -887,6 +892,19 @@ Rectangle {
     }
 
     readonly property string chess960RatedMessage: "Lichess rates a Chess960 challenge only with a clock."
+    // lila refuses a real-time seek whose side goes against the account's
+    // colour balance (BoardApiHookStream.mustPlayAsColor, three games more
+    // as one side) with "You must also play some games as black": said
+    // here with the way on.
+    function colorBalanceSide(message) {
+        var match = /^You must also play some games as (white|black)\.?$/i.exec(message || "")
+        return match ? match[1].toLowerCase() : ""
+    }
+
+    function colorBalanceText(side) {
+        var name = side === "white" ? "White" : "Black"
+        return "Lichess asks you to play some games as " + name + " too. Choose " + name + " or Random."
+    }
 
     // Rematch and New opponent on a result card: the form takes the
     // finished game's terms and its own action sends them, so the status,
@@ -1698,7 +1716,10 @@ Rectangle {
             seekScreen.pendingAction = ""
             seekScreen.clearWaiting()
             seekScreen.seekEnded = false
-            seekScreen.showSetupError(msg.retry_after_ms > 0 ? "" : msg.message || "Lichess could not find an opponent.",
+            var balanceSide = seekScreen.colorBalanceSide(msg.message)
+            seekScreen.showSetupError(msg.retry_after_ms > 0 ? ""
+                                      : balanceSide ? seekScreen.colorBalanceText(balanceSide)
+                                      : msg.message || "Lichess could not find an opponent.",
                                       findOpponentButton, true)
         } else if (msg.type === "CorrespondenceSeekPosted") {
             if (seekScreen.postingSeekDays === 0 || msg.request_id !== seekScreen.matchRequestId) {
