@@ -206,3 +206,23 @@ tablet's own touch timing is still to check.
     opens and lift it a second or two later. Nothing should happen: no
     Game actions, no piece picked up. The next tap on a pawn should pick
     it up.
+
+## Offers in the top bar (rounds 341 and 343)
+
+An invitation that comes while another screen shows, or an arena or Swiss
+game paired then, is offered in the top bar beside the screen's title. In
+the emulator both offers showed and their taps opened Home or the board;
+how they look on the panel, and Lichess's own timing, are still to check.
+
+33. Open Settings and have the second account challenge you from the
+    website. Within a few seconds the bar should show "New challenge ·
+    View" beside "Settings", with "Settings" whole. Tap it: Home should
+    open with the invitation first. Go back to Settings: nothing should
+    be offered now.
+34. On New game, tap Find an opponent and have the second account
+    challenge you. Nothing should show in the bar while New game waits.
+    Tap Cancel: "New challenge · View" should show.
+35. Join a Lichess arena with both accounts. As your first game ends, tap
+    Review game on the result card. When the arena pairs you again, the
+    bar should show "Arena game started · Play"; tap it. The new game's
+    board should open with its first-move countdown.

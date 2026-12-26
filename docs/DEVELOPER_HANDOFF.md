@@ -4859,7 +4859,9 @@ replies, arena and Swiss starts among them), so random play meets round
 Settings and on History), and each tap opened the paired game's board.
 Touch monkey (round 220's scratch copy): seeds 34211-34212 on 6.12.1 and
 34213-34214 on 6.4.2 passed, 4,032-4,132 steps each; the offer was tapped
-four times, each opening a board, and no tap went undelivered. The only
+four times, each opening a board, and no tap went undelivered (round 344:
+that check could not fire then; round 344's seeds, with it working, found
+none). The only
 warnings were the app's logs of the backend errors the monkeys inject. The
 challenge shortcut never shares the bar with the offer (it shows on Home
 only, where the offer is hidden), and a held pairing ends with its board,
@@ -4903,6 +4905,53 @@ fails so on round 342's stand-in too, as the side to move's clock is read
 as the line is made, as lila's is, so the fix is to the test's exact
 check, which waits for the owner as
 docs/proposed-test-changes/standin-berserk-running-clock.patch.
+
+Round 344 backtested the top bar's offers (rounds 341 and 343) with the
+monkeys at 0438ce5 and a fresh harvest (90 types, 1,633 messages). The
+stock monkey passed seeds 34401-34402 on Qt 6.12.1 and 34403-34406 on
+6.4.2, 2,947-2,971 steps each; it tapped the offer 30 times, each opening
+Home, and warned of nothing but the backend errors it injects. One tap
+came just after Cancel on New game: New game's teardown withdraws an open
+seek anyway, and the offer is hidden while New game waits, so it skips
+nothing.
+
+The touch monkey (the scratch copy that taps by finger; see Round 144)
+then turned out to have been blind since round 321. Its model of where a
+press lands counted any enabled pointer handler as taking the press, and
+main.qml's `unaskedScreenGuard`, a `MovedPressGuard` over the whole
+window, watches with three `PointHandler`s, which take only a passive grab
+and let the press go on. So every control read as covered: in four seeds
+all 421 Back taps and all 28 offer taps did, the taps went unchecked, and
+no probe of a shown text reached its check. Round 342's touch run was as
+blind, so its "no tap went undelivered" was unchecked. The stock monkey
+has the same model and so the same blind spot; with a Back button that
+takes no press (an empty `containmentMask`) it tapped it 59 times in 1,481
+steps and passed. `docs/proposed-test-changes/monkey-point-handlers.patch`
+leaves `PointHandler`s out of the model; patched, the monkey stopped on
+that Back button's first tap, and on the unchanged app passed the same six
+seeds (2,945-2,966 steps, 501 turns) with no warning. With round 148's
+monkey patch as well, seeds 34401-34402 passed, and the two give the same
+file in either order.
+
+With the same change, the touch copy also had to count the moved-row
+guards' voids, which drop a finger's press by design, and leave out the
+screen refresh's tap blocker, which goes as the refresh ends (Round 220).
+Seeds 34411-34412 on 6.12.1 and 34413-34414 on 6.4.2 then passed,
+3,419-3,582 steps and 5,051 finger taps in all; 827 taps were truly
+covered (a dialog's scrim, the result card's guard, the refresh blocker),
+and all 27 taps not delivered were Qt 6.4's lost quick re-tap, each taken
+on the retry. The guards voided 137 taps and 105 probes. Each voided tap
+came within six steps of a change the reader did not make (a backend
+message, a timer, a screen turn or a clock step), most on Settings after
+an injected save failure had brought the notice and moved rows and the
+page bar, and one run of six in the second after a screen turn, as rounds
+214-216 meant. Round 220 counted one void in 8,892 taps; its copy is not
+kept, so the difference cannot be traced.
+
+A sent correspondence challenge that is declined simply leaves Home's Sent
+list, with no reason shown. Lila sends no notice of a decline either: the
+challenge drops from the challenger's list, so nothing changes.
+TABLET_CHECKLIST.md has steps 33-35 for the offers.
 
 Full suite with round 343: 4,812 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
@@ -9338,7 +9387,14 @@ second account and, as it accepts, tap where Cancel challenge stood: that
 tap should do nothing, and a tap on a pawn a second later should pick it
 up (step 31, round 321).
 
-Six changes to files that judge the work wait for the owner, as patches
+Last, the top bar's offers (steps 33-35, rounds 341 and 343): an
+invitation that comes while Settings shows should be offered as "New
+challenge · View" beside the whole title and open Home; none should show
+while New game waits for an opponent; and an arena game paired while
+Review shows should be offered as "Arena game started · Play" and open its
+board.
+
+Seven changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
 All were checked here; none is applied:
 - `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
@@ -9381,6 +9437,13 @@ All were checked here; none is applied:
   runs from the reply and is read as the line is made, as lila reads it,
   so under load it read 79,999 for 80,000 in 2 of 8 runs; patched, 20 of
   20 passed, and a stand-in that takes the penalty twice still fails.
+- `monkey-point-handlers.patch`, for the stock monkey (round 344): its
+  model of where a press lands stops counting a `PointHandler` as taking
+  it. Since round 321 put a window-wide guard of three `PointHandler`s in
+  `main.qml`, the model read every control as covered and clicked it
+  unchecked, so neither "tap not delivered" nor "shown but not drawn"
+  could fire; a Back button that takes no press passed 59 taps, and
+  patched, the monkey stops on the first.
 
 Three fixes found here belong outside this app's frontend (rounds 307
 and 313).

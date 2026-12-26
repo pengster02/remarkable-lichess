@@ -1,0 +1,20 @@
+--- a/frontend/stress/tst_monkey.qml
++++ b/frontend/stress/tst_monkey.qml
+@@ -309,10 +309,15 @@
+         if ((item.down !== undefined && item.autoRepeat !== undefined) // buttons
+             || item.cursorPosition !== undefined || item.flicking !== undefined) return true
+         // An enabled pointer handler, such as a pager's swipe on its blank
+-        // space, has the press before anything under its item.
++        // space, has the press before anything under its item. Not a
++        // PointHandler: it only watches, with a passive grab, and the press
++        // goes on to what is under it. The window-wide watch of main.qml's
++        // unaskedScreenGuard is three, and counting them made every control
++        // read as covered, so no tap was checked.
+         var data = item.data
+         for (var i = 0; data && i < data.length; i++) {
+-            if (data[i] && data[i].grabPermissions !== undefined && data[i].enabled) return true
++            if (data[i] && data[i].grabPermissions !== undefined && data[i].enabled &&
++                    String(data[i]).indexOf("QQuickPointHandler") !== 0) return true
+         }
+         return false
+     }

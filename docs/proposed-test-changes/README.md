@@ -3,8 +3,9 @@
 These patches change files that judge the work, so they wait for the
 owner's approval rather than going in directly. Each applies to the branch
 as it stands, and any or all of them can go in, in any order. Two of them
-change `tst_home_moved_cards.qml`, in different places; they were applied
-both ways round and give the same file:
+change `tst_home_moved_cards.qml`, and two `tst_monkey.qml`, each pair in
+different places; each pair was applied both ways round and gives the same
+file:
 
 ```bash
 git apply docs/proposed-test-changes/qr-code-retry-grabs.patch
@@ -28,6 +29,10 @@ git apply docs/proposed-test-changes/standin-stockfish-name.patch
 
 ```bash
 git apply docs/proposed-test-changes/standin-berserk-running-clock.patch
+```
+
+```bash
+git apply docs/proposed-test-changes/monkey-point-handlers.patch
 ```
 
 - `qr-code-retry-grabs.patch` (`frontend/tests/tst_qr_code.qml`): the
@@ -107,5 +112,18 @@ git apply docs/proposed-test-changes/standin-berserk-running-clock.patch
   Qt 6.12.1 suite, the current check failed 2 of 8 runs with "79999 !=
   80000", on round 342's stand-in and on round 343's alike; the patched one
   passed 20 of 20, and still fails a stand-in that takes the penalty twice.
+- `monkey-point-handlers.patch` (`frontend/stress/tst_monkey.qml`): the
+  monkey's model of where a press lands no longer counts a `PointHandler`
+  as taking it. A `PointHandler` only watches, with a passive grab, and
+  the press goes on to what is under it. Round 321 put a guard over the
+  whole window in `main.qml` (`unaskedScreenGuard`) whose watch is three
+  `PointHandler`s, so since then the model read every control as covered
+  and clicked it unchecked, and a probe over a shown text never reached
+  the check: neither "tap not delivered" nor "shown but not drawn" could
+  fire. With a mutant Back button that takes no press (an empty
+  `containmentMask`), the current monkey tapped it 59 times in 1,481
+  steps and passed; the patched one stopped on its first tap. On the
+  unchanged app the patched monkey passed seeds 34401-34402 on Qt 6.12.1
+  and 34403-34406 on 6.4.2 (2,945 to 2,966 steps, 501 turns, no warning).
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.
