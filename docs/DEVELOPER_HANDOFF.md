@@ -5127,6 +5127,28 @@ last move, and nothing was left waiting. (The game ran on the stand-in's
 CLOCK, 10+0, though 3+0 was asked: its notes say it plays every game on
 CLOCK.)
 
+Round 354 ran the backend battery at head, its code unchanged since
+87b378c (Rust 1.97): with `transport,test-endpoint` 658 library tests pass
+(6 ignored) and so does the router harness; plain `cargo test` passes 532
+(5 ignored); clippy with `-D warnings` is clean both ways, and the device
+build's `transport,production` checks. lila has no commit after e24fdcc.
+Reading its limiter rework again (199482d8, 6b1f17e) found one backend
+text that is now wrong: when every game download the account may run is in
+use, History says "Lichess runs two game downloads at a time per account,
+and two are running. Try again shortly.", but lila now runs three for an
+account, eight if verified, counted by the account alone (before, an
+address was counted too). The backend knows the refusal by its start,
+"Please only run ", so it still catches it at any count; only the words
+are wrong. Only History's read gets this refusal: round 197 tried the text
+in the board's review error as the longest the backend sends, but no
+review request can return it.
+`docs/proposed-backend-changes/download-limit-wording.patch` words it
+"This account runs as many game downloads as Lichess allows. Try again
+shortly.", true at any count, brings the backend comments on lila's old
+limits up to date, and has the router scenario that pinned the old text's
+start read the new one; with it the battery passes as above. The backend
+is the owner's, so the patch waits for them.
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
@@ -9667,6 +9689,12 @@ and tries again, but its row looks like any challenge the account sent
 (round 333). A field on such a row (withdrawing, say) would let New game
 say the challenge is still being withdrawn and may yet be accepted, and
 let Home show Withdrawing… in place of Withdraw.
+
+The backend's, too: History's refusal when every game download the account
+may run is in use still says Lichess runs two at a time, where lila now
+runs three, eight for a verified account (round 354).
+`docs/proposed-backend-changes/download-limit-wording.patch` words it with
+no count.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.

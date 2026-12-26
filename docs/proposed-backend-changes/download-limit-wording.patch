@@ -1,0 +1,66 @@
+diff --git a/backend/src/backend_app.rs b/backend/src/backend_app.rs
+index 0368a26..85620ae 100644
+--- a/backend/src/backend_app.rs
++++ b/backend/src/backend_app.rs
+@@ -2703,8 +2703,8 @@ pub struct LichessBackend {
+     account_profile: Arc<AccountProfile>,
+     history_load: Option<GameRequest>,
+     // A screen-local timer loses the History wait on reentry, while an
+-    // API-wide gate would also block independent game reads. Lichess limits
+-    // these downloads by address (api.ip.download) as well as by user, so
++    // API-wide gate would also block independent game reads. Lichess's API
++    // docs ask a client to wait after any 429 (a minute, in most cases), so
+     // this wait, and the export one, outlast a switch of account.
+     history_retry_after: Arc<Mutex<Option<RetryWait>>>,
+     pgn_export: Option<GameRequest>,
+diff --git a/backend/src/lichess/client.rs b/backend/src/lichess/client.rs
+index 47d7e56..7f73cb8 100644
+--- a/backend/src/lichess/client.rs
++++ b/backend/src/lichess/client.rs
+@@ -148,7 +148,7 @@ const HTTP_ERROR_BODY_LIMIT: usize = 4 * 1024;
+ const HTTP_ERROR_REASON_LIMIT: usize = 240;
+ #[cfg(any(feature = "transport", test))]
+ pub(crate) const TOO_MANY_DOWNLOADS_MESSAGE: &str =
+-    "Lichess runs two game downloads at a time per account, and two are running. Try again shortly.";
++    "This account runs as many game downloads as Lichess allows. Try again shortly.";
+ /// Long enough for an aborted load to end at Lichess too.
+ #[cfg(feature = "transport")]
+ pub(crate) const TOO_MANY_DOWNLOADS_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+@@ -286,11 +286,12 @@ pub(crate) fn is_seek_already_open(error: &anyhow::Error) -> bool {
+     error.downcast_ref::<SeekAlreadyOpen>().is_some()
+ }
+ 
+-/// lila runs two game downloads per account at a time, across every app
+-/// (GlobalConcurrencyLimitUser, around the export in Game.apiExportByUser),
+-/// and refuses another with 429 "Please only run 2 request(s) at a time".
++/// lila runs three game downloads per account at a time, eight for a
++/// verified account, across every app (Limiters.download around the export
++/// in Game.handleExport, since 199482d8 and 6b1f17e), and refuses another
++/// with 429 "Please only run 3 request(s) at a time".
+ /// /api/games/user has no rate limit of its own, so that is no wait to keep:
+-/// the next read can go once either download ends, as an aborted load does.
++/// the next read can go once one of them ends, as an aborted load does.
+ #[derive(Debug)]
+ struct TooManyDownloads;
+ 
+diff --git a/backend/tests/appload_router.rs b/backend/tests/appload_router.rs
+index 77ada74..cdc7958 100644
+--- a/backend/tests/appload_router.rs
++++ b/backend/tests/appload_router.rs
+@@ -6039,12 +6039,12 @@ fn history_and_exports_recheck_filters_and_wait_out_limits() {
+     assert_eq!(reply["message"], "Could not load games from Lichess. Try again.", "no HTTP details: {reply}");
+     assert!(reply["retry_after_ms"].is_null(), "a plain failure can be retried at once: {reply}");
+ 
+-    // Two downloads already running for the account is no rate limit: the
+-    // next read goes to Lichess.
+-    lichess.route(HISTORY, 429, json!({"error": "Please only run 2 request(s) at a time"}));
++    // As many downloads running for the account as lila allows is no rate
++    // limit: the next read goes to Lichess.
++    lichess.route(HISTORY, 429, json!({"error": "Please only run 3 request(s) at a time"}));
+     let reply = history_reply(&mut frontend, 3011);
+     assert_eq!(reply["type"], "GameHistoryFailed", "{reply}");
+-    assert!(reply["message"].as_str().is_some_and(|message| message.starts_with("Lichess runs two game downloads")), "{reply}");
++    assert!(reply["message"].as_str().is_some_and(|message| message.starts_with("This account runs as many game downloads")), "{reply}");
+     assert_eq!(reply["retry_after_ms"], 5_000, "{reply}");
+     let reads = history_reads();
+     lichess.route_raw(HISTORY, 200, row(Some("hist0001"), true, "white"), &ndjson);
