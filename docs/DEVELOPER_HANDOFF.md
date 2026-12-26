@@ -4504,17 +4504,21 @@ player's first move, never opened. New game remembered a real-time seek as
 closed after Cancel, Back or an ended search, but not after a failure. Now
 a failure that names no wait does too, so a matching lobby game that
 starts within 20 s opens, as after a cancel; in the emulator it opened
-1.15 s after Find an opponent, with the hold. A failure that names a wait
-was refused before it was sent and remembers nothing, and a game announced
-before the failure is still not taken for the seek's
-(test_seekMatchBeforeTheAckWaitsForSuccess); Home lists it.
-tst_app_message_routing.qml gains
+1.15 s after Find an opponent, with the hold, and a seek answered 504 by
+the gateway (CREATE_FAILS=gateway), which names no wait either, opened its
+game in 1.16 s. A failure that names a wait was refused before it was sent
+and remembers nothing, and a game announced before the failure is still
+not taken for the seek's (test_seekMatchBeforeTheAckWaitsForSuccess); Home
+lists it. tst_app_message_routing.qml gains
 test_aSeekWhoseAnswerWasLostOpensItsMatch, whose row for a match after the
 failure fails before the fix; dropping the wait check, or remembering the
 seek after New game clears it, each fails a row. The backend withdraws a
 seek with DELETE /api/board/seek only once Lichess has answered it, so one
 whose answer was lost stays in lila's pool until lila sees the hang-up;
 withdrawing that one too is a backend change.
+
+Full suite with round 327: 4,739 passed on Qt 6.4.2 and on 6.12.1;
+qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally
 
