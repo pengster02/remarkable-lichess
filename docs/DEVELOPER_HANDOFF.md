@@ -4592,6 +4592,23 @@ test_a_challenge_cut_off_stays_and_is_answered_unless_withdrawn
 (additive); the first fails on the old stand-in with the 404, and the 71
 script tests pass.
 
+Round 331 put the player's answers to an invitation through faults in the
+emulator. The stand-in gains ANSWER_FAILS, MOVE_FAILS-style entries for
+the first accepts and declines of Opp's challenge (INCOMING); a "lost" or
+"gateway" answer is carried out a second later, if the challenge still
+waits. A lost accept showed "Accepting…" and opened the board about 2 s
+after the tap, once Lichess announced the game; a 504 from the gateway did
+the same. A dropped accept, which Lichess never took, showed "Accepting…"
+through the backend's 5 s wait for the game; its status read then said
+"created", Home said "The connection to Lichess failed. Try again." and
+kept the invitation, and a second Accept opened the board. A lost decline
+gives that message too, and the invitation stays on Home though Lichess
+declined it; a second Decline finds it gone, reads "declined" and clears
+the row and the message. No app code changed.
+scripts/tests/test_standin_lichess.py gains
+test_an_incoming_challenges_answer_fails_as_actions_do (additive); the 72
+script tests pass.
+
 Full suite with round 328: 4,751 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
@@ -9092,6 +9109,13 @@ shown (bd3bf15), so the line never reaches the status strip. The backend
 outlives the frontend here, so it could keep, per game, the last line a
 frontend was there to receive, and count a reopened board's lines after
 that one as new.
+
+The backend's, too: a decline of an invitation whose answer is lost
+(Lichess took it, but the connection dropped) is reported as "The
+connection to Lichess failed. Try again.", and the invitation stays on
+Home until the player declines it again (round 331). Reading the
+challenge's status after a decline whose outcome is unknown, as
+accept_went_through does for an accept, would settle it on the first tap.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.

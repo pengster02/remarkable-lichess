@@ -803,6 +803,31 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(status, 400, "one game per run")
         self.assertIn("NO_GAME", refused["error"])
 
+    def test_an_incoming_challenges_answer_fails_as_actions_do(self):
+        self.start(NO_GAME="1", INCOMING="stay", ANSWER_FAILS="429,lost")
+        events = self.open_stream("/api/stream/event")
+        challenge = self.request("GET", "/api/challenge")[1]["in"][0]
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept")[0], 429)
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [challenge], "a refused accept leaves it")
+        with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+            self.request("POST", f"/api/challenge/{challenge['id']}/accept")
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual(start["id"], challenge["id"], "a lost accept starts the game all the same")
+        self.assertEqual(self.request("GET", f"/api/challenge/{challenge['id']}/show")[1]["status"], "accepted")
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept")[0], 404)
+
+        self.start(NO_GAME="1", INCOMING="stay", ANSWER_FAILS="gateway")
+        challenge = self.request("GET", "/api/challenge")[1]["in"][0]
+        with self.assertRaises(urllib.error.HTTPError) as answered:
+            urllib.request.urlopen(urllib.request.Request(
+                self.base + f"/api/challenge/{challenge['id']}/decline", data=b"", method="POST"), timeout=WAIT)
+        self.assertEqual(answered.exception.code, 504)
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [challenge], "declined only after the 504")
+        time.sleep(1.5)
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [])
+        self.assertEqual(self.request("GET", f"/api/challenge/{challenge['id']}/show")[1]["status"], "declined")
+        self.assertFalse(self.game.started)
+
     def test_the_game_runs_on_the_clock_asked(self):
         self.start(CLOCK="90+3")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

@@ -196,6 +196,10 @@ Faults, to see how the app takes them:
   computer game starts the game a second after the hang-up or 504; such a
   challenge is still listed as sent, and answered as CHALLENGE_ANSWER says
   after PAIR_AFTER.
+- ANSWER_FAILS does the same to the player's first answers (accept or
+  decline) to Opp's challenge (INCOMING); a "lost" or "gateway" one is
+  carried out a second after the hang-up or 504, if the challenge still
+  waits, and any other leaves it waiting.
 - CHALLENGE_CUT_AFTER (seconds) cuts the connection of the first challenge
   the player sends that long after Lichess sent its JSON, as a dropped
   Wi-Fi ends the wait; lila keeps the challenge, as for any it was hung up
@@ -566,6 +570,7 @@ class Game:
         self.chat_failures = failures(environ, "CHAT_FAILS")
         self.flood = Flood()
         self.create_failures = failures(environ, "CREATE_FAILS")
+        self.answer_failures = failures(environ, "ANSWER_FAILS")
         self.lookup_failures = failures(environ, "LOOKUP_FAILS")
         self.chat_read_failures = failures(environ, "CHAT_READ_FAILS")
         self.playing_failures = failures(environ, "PLAYING_FAILS")
@@ -929,6 +934,29 @@ class Game:
                 "timeControl": self.clock_terms, "color": "black", "finalColor": "black",
                 "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in",
                 **({"initialFen": self.initial_fen} if self.variant()["key"] == "fromPosition" else {})}
+
+    def settle_incoming(self, challenge, answer):
+        """Opp's challenge answered (lock held): no longer waiting."""
+        self.incoming = None
+        self.settled[challenge["id"]] = dict(challenge, status="accepted" if answer == "accept" else "declined")
+
+    def carry_answer(self, challenge_id, answer, form):
+        """The game an accept starts, or the decline's log line."""
+        if answer == "decline":
+            print(f"challenge {challenge_id} declined: {form.get('reason', ['generic'])[0]}", flush=True)
+        else:
+            print(f"challenge {challenge_id} accepted", flush=True)
+            self.start("friend", game_id=challenge_id)
+
+    def answer_late(self, challenge_id, answer, form):
+        """A lost answer carried out, if Opp's challenge still waits."""
+        with self.lock:
+            challenge = self.incoming if self.incoming and self.incoming["id"] == challenge_id else None
+            if challenge is None or (answer == "accept" and not self.can_start()):
+                print(f"lost {answer} of challenge {challenge_id} found nothing to answer", flush=True)
+                return
+            self.settle_incoming(challenge, answer)
+        self.carry_answer(challenge_id, answer, form)
 
     def withdraw_incoming(self):
         with self.lock:
@@ -1627,19 +1655,19 @@ class Handler(BaseHTTPRequestHandler):
         with game.lock:
             challenge = game.incoming if game.incoming and game.incoming["id"] == challenge_id else None
             refused = challenge is not None and answer == "accept" and not game.can_start()
-            if challenge is not None and not refused:
-                game.incoming = None
-                game.settled[challenge_id] = dict(challenge, status="accepted" if answer == "accept" else "declined")
+            failure = (game.answer_failures.pop(0) if challenge is not None and not refused and game.answer_failures
+                       else None)
+            if challenge is not None and not refused and failure is None:
+                game.settle_incoming(challenge, answer)
         if challenge is None:
             return self.reply(404, {"error": "Not found"})
         if refused:
             print(f"accepting {challenge_id} refused, one game at a time and GAMES per run", flush=True)
             return self.refuse("This stand-in plays one game at a time, GAMES per run; start it again with NO_GAME or more GAMES")
-        if answer == "decline":
-            print(f"challenge {challenge_id} declined: {form.get('reason', ['generic'])[0]}", flush=True)
-        else:
-            print(f"challenge {challenge_id} accepted", flush=True)
-            game.start("friend", game_id=challenge_id)
+        if failure is not None:
+            return self.fail(failure, f"{answer} of challenge {challenge_id}",
+                             lambda: game.answer_late(challenge_id, answer, form))
+        game.carry_answer(challenge_id, answer, form)
         return self.reply(200, {"ok": True})
 
     def past_game(self, key, path, body):
