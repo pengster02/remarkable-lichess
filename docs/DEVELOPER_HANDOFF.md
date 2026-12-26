@@ -5061,6 +5061,24 @@ as on lila, so leaving the board still offered it, Home listed it, and
 Accept said "This rematch offer is no longer available.", as Home did in
 round 334. The app logged no warnings in the three runs.
 
+Round 349 checked the owner patches and AppLoad upstream. Two patches no
+longer applied, `standin-stockfish-name.patch` and
+`test-only-app-code.patch`, as later changes had moved their context; both
+were made again from a fuzzed apply at the head, with the same changed
+lines. All eight now apply in sequence, and with all eight applied the 90
+stand-in tests pass, the six test files the test-only patch touches pass
+on Qt 6.4.2, and qmllint reports nothing. Upstream rm-appload's master is
+still df974a6, but an open pull request there
+(https://github.com/asivery/rm-appload/pull/84, "Run the listener's
+teardown on the GUI thread (fixes #82)", 2026-11-06) makes the change
+`docs/upstream/rm-appload-terminate-on-gui-thread.patch` makes: the socket
+thread hands `terminate` to the GUI thread. It queues the call rather than
+waiting on it, closes the pipe's read end in that call, and skips
+`terminate` when the GUI thread has already ended the backend. It builds
+against df974a6 with Qt 6.7.3; round 307's kill test was not run on it
+here. The full suite at 1c950b8, whose app code is round 346's, passed
+4,823 of 4,823 on Qt 6.8.3.
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
@@ -9571,7 +9589,10 @@ which took AppLoad down in 5 of 30 backend kills in the emulator, and on a
 tablet would take xochitl with it.
 `docs/upstream/rm-appload-terminate-on-gui-thread.patch` (0 of 40 with it)
 is ready to offer to asivery/rm-appload; AppLoad is installed apart from
-this app, so only an AppLoad release fixes it on a tablet.
+this app, so only an AppLoad release fixes it on a tablet. An open pull
+request there, https://github.com/asivery/rm-appload/pull/84, makes the
+same change with a queued call (round 349, read and built, not run), so
+backing it would serve as well as offering the patch.
 
 The backend's: `lost-challenges.json` is written only once a real-time
 challenge's connection has dropped while the backend runs (or a withdrawal
