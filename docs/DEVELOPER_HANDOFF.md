@@ -4551,6 +4551,16 @@ link whose answer is lost needs nothing: nobody has its link, so no game
 can start from it. The stand-in has no open links, so the emulator did not
 run one.
 
+Round 329 put round 328's fix through two more paths in the emulator, with
+no code change. Rematch sends its challenge through New game: with GAMES=2
+and CREATE_FAILS=lost the player resigned the first game and pressed
+Rematch, the challenge's answer was lost, Opp accepted, and the second
+game, with the sides swapped, opened 2.25 s after Rematch, with a 1,027 ms
+hold. A player who goes Home after the failure finds the challenge under
+Sent challenges, with Withdraw, as the backend reads it from Lichess's
+list of challenges; with PAIR_AFTER=18 the friend's accept, 18.2 s after
+Send challenge, opened its board over Home with a 1,008 ms hold.
+
 Full suite with round 328: 4,751 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
