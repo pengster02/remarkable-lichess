@@ -4415,6 +4415,23 @@ no live board meets it. Review opens on the reply to the reader's own tap
 (History's cards and Load older wait meanwhile), so it is not held. Full
 suite: 4,732 passed on Qt 6.4.2 and on 6.12.1; qmllint is clean.
 
+Round 323 checked the docs against the repo. Every relative link in
+README.md and docs/ resolves, and every path they name under scripts/,
+frontend/, backend/ or docs/ exists. Of the 882 code names they quote,
+those missing from the code belong to other software (Qt, JavaScript,
+fontconfig, rm-appload, lila and the apps the UI audit compares), or are
+names that later rounds took out of the code (`GameOver`, `pillRadius`,
+`sectionRailGap`, `voidedCount`, `visibleFraction`, `pageOverlayOpen`,
+`detailIsLiteral`, `layoutSlack`, `accountRevealedTop`, `revealedTop`).
+One tool the handoff describes was not in the repo: the LD_PRELOAD shim
+that made the backend's saves fail in rounds 202 to 205 lived only in a
+scratch folder. It is now scripts/write-fault-shim.c, with how to build it
+and how to put it in front of the backend in the emulator in its header.
+Built with -Wall -Wextra it compiles clean, and a check under it refused a
+`.remarkable-lichess-*.tmp` file with EROFS while the switch file existed
+(ENOSPC with `EROFS_ERRNO=28`), took it again once the switch was gone,
+and left other files alone.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
