@@ -5084,6 +5084,26 @@ run since round 319, over the screens rounds 321 to 346 changed: no
 findings in 51 states on Qt 6.4.2 or on 6.12.1, with its self-test firing
 13 of 13 checks on planted defects both times.
 
+Round 351 read lila's commits from 2026-11-21 to 2026-12-26 (e24fdcc) that
+touch the routes the backend calls; none needs a change. The rate limit
+rework of December 20 to 24 lets an account export its own games (History)
+three at a time, eight if verified, where it allowed two; the 429 bodies
+are worded as before, the public game stream keeps eight per address, and
+the seek limit (one per account, "Please only run 1 request(s) at a time")
+and the five-a-minute game creation limit are unchanged. Since b23a58e,
+Board API moves against the computer no longer wait 500 ms, so the
+computer's reply can reach the stream before the move's answer; the
+backend's test
+`stream_releases_only_the_pending_move_after_a_valid_board_change` plays
+that order. A new challenge now takes a game ID no game holds (d7b4145),
+still the challenge's own; `/api/stream/game` carries chat lines only when
+asked with `withChat` (f5e4ae0), which the backend doesn't; `abortedBy` in
+exported games is a field the backend's parsers pass over. `cargo audit`
+found nothing in `Cargo.lock` with the RustSec database at its head,
+unchanged since 2026-12-24 (1,691 advisories). AppLoad upstream is as
+round 349 found it: master df974a6, newest tag v0.6.0 (older than master),
+and no pull request after 89.
+
 Full suite with round 346: 4,823 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
