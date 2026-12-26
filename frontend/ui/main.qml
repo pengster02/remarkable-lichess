@@ -1309,6 +1309,43 @@ Rectangle {
     function forgetAwayEventPairing(gameId) {
         if (root.awayEventPairing && root.awayEventPairing.gameId === gameId) root.awayEventPairing = null
     }
+
+    // Invitations that came while another screen showed, which Home has not
+    // shown since: Lichess shows a challenge on every page, and a friend's
+    // challenge waits only while its sender does. The bar offers them; Home
+    // lists invitations first. knownChallengeIds is the last incoming list,
+    // so a list replayed or trimmed adds none.
+    property var knownChallengeIds: []
+    property var awayChallengeIds: []
+
+    function noteIncomingChallenges(challenges) {
+        var listed = challenges.filter(function(challenge) {
+            return typeof challenge.id === "string" && challenge.id.length > 0
+        })
+        var ids = listed.map(function(challenge) { return challenge.id })
+        var known = root.knownChallengeIds
+        root.knownChallengeIds = ids
+        if (String(screenLoader.source).endsWith("HomeScreen.qml")) {
+            root.awayChallengeIds = []
+            return
+        }
+        var away = root.awayChallengeIds.filter(function(id) { return ids.indexOf(id) !== -1 })
+        listed.forEach(function(challenge) {
+            if (known.indexOf(challenge.id) !== -1 || away.indexOf(challenge.id) !== -1) return
+            // The open board shows its own game's rematch offer.
+            if (challenge.rematch_of && challenge.rematch_of === root.selectedGameId) return
+            away.push(challenge.id)
+        })
+        root.awayChallengeIds = away
+    }
+
+    // New game waiting on its own seek, challenge or link, which leaving
+    // would withdraw.
+    readonly property bool newGameBusy: {
+        var item = screenLoader.item
+        return !!item && item.hasOwnProperty("seekPreferences") &&
+            (item.waiting || item.pendingAction.length > 0 || item.showingShare)
+    }
     Connections {
         target: root.heldEventPairing ? root.heldEventPairing.board : null
         ignoreUnknownSignals: true
@@ -1361,6 +1398,8 @@ Rectangle {
 
     function forgetAccountGames() {
         root.awayEventPairing = null
+        root.knownChallengeIds = []
+        root.awayChallengeIds = []
         root.accountStartsSeen = []
         accountRereadSpacing.stop()
         accountRereadSpacing.queued = false
@@ -1977,6 +2016,7 @@ Rectangle {
                 }
                 if (root.hasToken && msg.type === "PendingChallenges") {
                     homeReadState.rememberChallenges(msg)
+                    root.noteIncomingChallenges(msg.challenges || [])
                     var listedOffers = (msg.challenges || []).filter(function(challenge) {
                         return typeof challenge.rematch_of === "string" && challenge.rematch_of.length > 0
                     })
@@ -2470,6 +2510,7 @@ Rectangle {
             root.gameStreamDown = false
             root.cancelPendingReview()
             root.heldEventPairing = null
+            if (String(source).endsWith("HomeScreen.qml")) root.awayChallengeIds = []
             var previousGameId = root.selectedGameId
             root.selectedGameId = ""
             // A match here is the handoff from Board into Review.
@@ -2771,7 +2812,8 @@ Rectangle {
         connectivityKnown: root.connectivityKnown
         online: root.online
         connectivityText: root.connectivityLabel(actionsShown)
-        actionsShown: challengeShortcut.visible || variationRecovery.visible || eventPairingShortcut.visible
+        actionsShown: challengeShortcut.visible || variationRecovery.visible || eventPairingShortcut.visible ||
+            awayChallengeShortcut.visible
         onBackClicked: root.navigateBack()
 
         AppButton {
@@ -2782,10 +2824,11 @@ Rectangle {
             bottomInset: theme.spacingXs / 2
             highlighted: true
             // An event's game waits for no one (its first move is timed),
-            // and the bar has no room for both beside a title on 954 px.
+            // nor a challenger, and the bar has no room for two beside a
+            // title on 954 px.
             visible: root.hasToken && (root.openingVariationDraft || !!root.recoverableVariationDraft) &&
                 (!screenLoader.item || !screenLoader.item.hasOwnProperty("rememberVariationDraft")) &&
-                !root.screenKeepsPlayer && !eventPairingShortcut.visible
+                !root.screenKeepsPlayer && !eventPairingShortcut.visible && !awayChallengeShortcut.visible
             enabled: root.canReopenVariationDraft
             text: root.openingVariationDraft ? "Opening draft…"
                 : gameExportCooldown.running ? "Draft retry available shortly"
@@ -2831,6 +2874,26 @@ Rectangle {
                 ? "Swiss game started · Play" : "Arena game started · Play"
             // Fresh from a board, as Next game and a followed pairing open theirs.
             onClicked: if (visible) root.openGame(root.awayEventPairing.gameId, true)
+        }
+
+        // Invitations that came while another screen showed (see
+        // noteIncomingChallenges), shown by Home. Not on a real-time board
+        // still in play, nor while New game waits on its own; an event's
+        // game, already started, goes first.
+        AppButton {
+            id: awayChallengeShortcut
+            objectName: "awayChallengeShortcut"
+            compact: true
+            topInset: theme.spacingXs / 2
+            bottomInset: theme.spacingXs / 2
+            highlighted: true
+            // Home holds none: opening it, or a list read while it shows,
+            // empties awayChallengeIds.
+            visible: root.hasToken && root.awayChallengeIds.length > 0 && !root.screenKeepsPlayer &&
+                !root.newGameBusy && !eventPairingShortcut.visible
+            text: root.awayChallengeIds.length === 1 ? "New challenge · View"
+                : root.awayChallengeIds.length + " new challenges · View"
+            onClicked: if (visible) root.navigateTo("HomeScreen.qml")
         }
     }
 }

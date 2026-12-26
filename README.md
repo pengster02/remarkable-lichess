@@ -239,7 +239,10 @@ Settings already saved on the tablet are never replaced.
 - Rated and casual games over the Lichess Board API
 - Open seeks with auto-pairing, direct challenges, open challenge links
 - Incoming challenges on Home with the challenger's title and rating, the
-  side you would play, the terms and any rules, as Lichess shows them
+  side you would play, the terms and any rules, as Lichess shows them. One
+  that comes while Review, History, Settings, New game or a board you may
+  leave shows is offered in the top bar ("New challenge · View"), which opens
+  Home; a game in play or a seek waiting keeps you where you are
 - Challenges you sent listed on Home under them, each with Withdraw
 - Opponent rating range (±200 or ±400 of your rating) for open seeks
 - Correspondence games (days per move): create, resume, leave between moves,

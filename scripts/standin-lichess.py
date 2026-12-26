@@ -232,6 +232,10 @@ As on Lichess:
   game is over with GAMES leaving another; otherwise it is refused), and
   declining logs the reason given and sends the player challengeDeclined,
   as lila tells both players of a decline.
+- INCOMING_AFTER holds Opp's challenge (INCOMING) back that many seconds:
+  until then it is neither listed nor sent, and then it comes on the event
+  stream, as lila sends a challenge made while the stream is open. A number
+  of seconds in INCOMING then counts from its coming.
 - Every game's end is sent on the event stream as gameFinish, with its
   status and winner, as lila's FinishGame is.
 - OPPONENT_REMATCH (SECONDS, or SECONDS:WITHDRAW) has Opp offer a rematch
@@ -778,9 +782,14 @@ class Game:
         self.challenges_sent = 0
         # Opp's challenge to the player while it waits for an answer.
         incoming = environ.get("INCOMING") or ""
-        self.incoming = self.incoming_challenge() if incoming else None
+        incoming_after = float(environ.get("INCOMING_AFTER") or 0)
+        self.incoming = self.incoming_challenge() if incoming and incoming_after <= 0 else None
+        if incoming and incoming_after > 0:
+            arrival = threading.Timer(incoming_after, self.send_incoming)
+            arrival.daemon = True
+            arrival.start()
         if incoming and incoming != "stay":
-            withdrawal = threading.Timer(float(incoming), self.withdraw_incoming)
+            withdrawal = threading.Timer(max(incoming_after, 0) + float(incoming), self.withdraw_incoming)
             withdrawal.daemon = True
             withdrawal.start()
         self.seek_withdrawn = threading.Event()
@@ -1282,6 +1291,16 @@ class Game:
         if answer == "accept":
             self.start(self.source, game_id=offer_id, color=color, rated=rated)
         return True
+
+    def send_incoming(self):
+        """Opp challenges the player while the event stream is open."""
+        with self.lock:
+            if self.incoming is not None:
+                return
+            self.incoming = self.incoming_challenge()
+            self.push(EVENT_STREAM, {"type": "challenge", "challenge": self.incoming,
+                                     "compat": {"bot": False, "board": True}})
+        print(f"Opp challenges the player: {self.incoming['id']}", flush=True)
 
     def withdraw_incoming(self):
         with self.lock:

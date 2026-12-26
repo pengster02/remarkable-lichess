@@ -26,6 +26,10 @@ git apply docs/proposed-test-changes/home-moved-cards-frame.patch
 git apply docs/proposed-test-changes/standin-stockfish-name.patch
 ```
 
+```bash
+git apply docs/proposed-test-changes/standin-berserk-running-clock.patch
+```
+
 - `qr-code-retry-grabs.patch` (`frontend/tests/tst_qr_code.qml`): the
   pixel helper grabs the code again until a grab is right, for up to two
   seconds, and reports the last grab's mismatches if none is. Qt 6.12's
@@ -93,5 +97,15 @@ git apply docs/proposed-test-changes/standin-stockfish-name.patch
   on Lichess both say "Stockfish level 3". The stand-in's test asserts the
   old name, so the two change together. All 62 stand-in tests pass with
   it (rechecked after round 315 added two).
+- `standin-berserk-running-clock.patch`
+  (`scripts/tests/test_standin_lichess.py`): the berserk test reads White's
+  clock after Opp's reply as at most the penalised time and less than a
+  second under it, not exactly that time. Both clocks run from that reply,
+  and the stand-in reads the side to move's clock as the line is made, as
+  lila's `Clock.remainingTime` does (less what is pending, in centiseconds),
+  so under load the line can read a millisecond or more under. Beside the
+  Qt 6.12.1 suite, the current check failed 2 of 8 runs with "79999 !=
+  80000", on round 342's stand-in and on round 343's alike; the patched one
+  passed 20 of 20, and still fails a stand-in that takes the penalty twice.
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

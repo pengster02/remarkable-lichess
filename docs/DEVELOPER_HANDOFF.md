@@ -4866,7 +4866,45 @@ only, where the offer is hidden), and a held pairing ends with its board,
 so it cannot hide the offer elsewhere. The README's list of board features
 now names the offer.
 
-Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
+Round 343 looked at invitations that come while another screen shows. An
+account-stream challenge makes the backend send PendingChallenges on any
+screen, but only Home lists them, so a friend's challenge sent from the
+website while Review, History, Settings, New game or another board showed
+went unseen until the player went Home; Lichess shows a challenge on every
+page, and a friend's waits only while its sender does. main.qml now notes,
+from each incoming list, the invitations Home has not shown since they
+came: one listed while Home shows, or in the list before, is not new, and
+one that leaves the list is dropped. The top bar offers them as "New
+challenge · View" ("2 new challenges · View" for more), and a tap opens
+Home, which lists invitations first; opening Home ends the offer, as does
+the account going. A real-time board still in play and New game waiting on
+its own seek, challenge or link keep the player, as for an event's game;
+the open board's own rematch offer shows on that board and is not offered;
+an event's game, whose first move is timed, takes the bar first; the
+unsaved-variations chip steps aside. New test file
+frontend/tests/tst_away_challenge_shortcut.qml (25 tests, additive): 23
+fail on round 342's main.qml, and removing any one of the 18 new guards
+but one fails a test. That one, the bar's own "not on Home" check, could
+not fail, as Home always empties the list, so it was taken out. The
+stand-in gained INCOMING_AFTER, which holds Opp's challenge back that many
+seconds and then sends it on the open event stream, as lila sends a
+challenge made while the stream is open; one stand-in test was added
+(additive). The stand-in suite passes 97 tests and 18 subtests. In the
+emulator, on an rcc built from this frontend with the stand-in holding
+Opp's challenge back 45 seconds, Settings showed the highlighted "New
+challenge · View" in the bar once the challenge came on the event stream
+and the backend read the list again; a tap opened Home with Opp's
+invitation first and the offer gone; Settings then offered nothing; and
+Accept opened Opp's game as White. Full suite: 4,812 of 4,812 passed on Qt
+6.4.2 and on 6.12.1; qmllint is clean. The README's line on incoming
+challenges names the offer. A stand-in run made beside the 6.12.1 suite
+failed the berserk test once (White's clock read 79,999 for 80,000); it
+fails so on round 342's stand-in too, as the side to move's clock is read
+as the line is made, as lila's is, so the fix is to the test's exact
+check, which waits for the owner as
+docs/proposed-test-changes/standin-berserk-running-clock.patch.
+
+Full suite with round 343: 4,812 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally
@@ -9300,7 +9338,7 @@ second account and, as it accepts, tap where Cancel challenge stood: that
 tap should do nothing, and a tap on a pawn a second later should pick it
 up (step 31, round 321).
 
-Five changes to files that judge the work wait for the owner, as patches
+Six changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
 All were checked here; none is applied:
 - `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
@@ -9337,6 +9375,12 @@ All were checked here; none is applied:
   does, in place of "A.I. level N", so Home and the board read the same
   name in the emulator. One stand-in test pins the old name; with the
   patch all 62 stand-in tests pass (rechecked after round 315 added two).
+- `standin-berserk-running-clock.patch`, for a stand-in test flake
+  (round 343): the berserk test reads White's clock after Opp's reply as
+  at most the penalised time and less than a second under it. That clock
+  runs from the reply and is read as the line is made, as lila reads it,
+  so under load it read 79,999 for 80,000 in 2 of 8 runs; patched, 20 of
+  20 passed, and a stand-in that takes the penalty twice still fails.
 
 Three fixes found here belong outside this app's frontend (rounds 307
 and 313).

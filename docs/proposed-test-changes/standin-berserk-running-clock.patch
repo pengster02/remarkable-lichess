@@ -1,0 +1,14 @@
+--- a/scripts/tests/test_standin_lichess.py
++++ b/scripts/tests/test_standin_lichess.py
+@@ -387,7 +387,10 @@
+         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/berserk"), (200, {"ok": True}),
+                          "lila answers by Game.berserkable alone, and takes the penalty once")
+         replied = self.read_until(stream, self.played(2))
+-        self.assertEqual(replied["wtime"], start_ms - 90_000)
++        # Both clocks run from Opp's reply, and White's is read as the line is
++        # made, as lila's Clock.remainingTime reads it: a moment under, no more.
++        self.assertLessEqual(replied["wtime"], start_ms - 90_000)
++        self.assertGreater(replied["wtime"], start_ms - 91_000)
+         status, refusal = self.request("POST", "/api/board/game/StandIn1/berserk")
+         self.assertEqual((status, refusal["error"]), (400, "Cannot berserk"), "each side has moved")
+         self.request("POST", "/api/board/game/StandIn1/move/d2d4")

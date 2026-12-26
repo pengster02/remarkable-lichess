@@ -1108,6 +1108,23 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(status, 400, "one game per run")
         self.assertIn("NO_GAME", refused["error"])
 
+    def test_an_incoming_challenge_held_back_comes_on_the_open_stream(self):
+        self.start(NO_GAME="1", INCOMING="stay", INCOMING_AFTER="1")
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [], "not made yet")
+        events = self.open_stream("/api/stream/event")
+        challenge = self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"]
+        self.assertEqual((challenge["challenger"]["name"], challenge["direction"]), ("Opp", "in"))
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["in"], [challenge], "listed once made")
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept"), (200, {"ok": True}))
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual(start["id"], challenge["id"])
+
+        self.start(NO_GAME="1", INCOMING="0.3", INCOMING_AFTER="0.5")
+        events = self.open_stream("/api/stream/event")
+        challenge = self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"]
+        canceled = self.read_until(events, lambda line: line.get("type") == "challengeCanceled")["challenge"]
+        self.assertEqual(canceled["id"], challenge["id"], "withdrawn counting from its coming")
+
     def test_an_incoming_challenge_declined_is_told_to_the_decliner_as_lila_does(self):
         # lila's EventStream sends challengeDeclined to both players.
         self.start(NO_GAME="1", INCOMING="stay")
