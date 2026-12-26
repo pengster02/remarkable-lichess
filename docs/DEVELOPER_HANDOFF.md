@@ -4298,6 +4298,59 @@ the new retry. The README says what the start-up screen now does, and the
 tablet checklist gained step 29: open the app with Wi-Fi off, then turn
 Wi-Fi on and tap nothing.
 
+Round 319 looked at what round 318's quiet retry does to a finger. When a
+quiet check succeeds, Home replaces the start-up screen while the reader
+may be reaching for Try again or Sign in again, and a tap made while Home
+is built, or before its refresh is on the panel, goes to Home. A probe on
+all six canvases with round 318's code found nothing tappable there on
+Home's first frame, and rows that come in later are held by their own
+moved-card guard. But when Lichess's answer to Home's first read comes in
+before that frame, as it can on a tablet slow to draw it, the rows are
+there from the start with no guard of their own, and a finger tap where
+Try again stood opened a game on five canvases (not on 1696×954, where the
+spot falls below the list). The backend's cached list is no help or harm
+here: it comes from the account's own list in memory, which a failed
+start-up check never filled.
+
+So main.qml now holds back a finger's or the pen's press for a second
+(`theme.liveDecisionArmDelay`) after Home takes over from a start-up
+screen that was offering its two buttons, with the `MovedPressGuard` that
+Home's cards and Settings use. A press held past the second stays void,
+and a mouse's press goes through. Home after Try again, which shows
+"Checking…" with nothing to tap, and Home after the first check are not
+held. `tst_unasked_home.qml` (new, seven tests) pins this; five of its
+tests fail against round 318's code. A quiet check that Lichess refuses
+outright (the token revoked) opens the sign-in page by itself instead;
+that is left unguarded, since a stray tap there can only open the keyboard
+or switch between the QR code and the token page.
+
+The suite passed 4,717 of 4,717 on Qt 6.4.2 (1,414 s) and on 6.12.1
+(1,232 s), qmllint is clean, the UI audit found nothing in 51 states
+(self-test 13 of 13), and the monkey with a fresh harvest (1,609 messages,
+90 types) passed seeds 1–4 at about 2,960 steps each. The touch monkey,
+counting this guard's voids with the others, passed seeds 31901–31904 on
+6.12.1 and 6.4.2 at about 4,090 steps each, with no tap voided or missed.
+Both monkeys sign in before their first step, so neither met the guard; a
+copy of the touch monkey that starts on a failed check armed it in 6 of 32
+short seeds (250 steps), counted the window as covered while it ran, and
+passed them all.
+
+Round 320 swept the code of rounds 318 and 319 with 31 mutants against
+`tst_startup_screen.qml` and `tst_unasked_home.qml`, and 25 were caught.
+Three were real gaps, now pinned: a quiet retry that stopped after its
+first try (`repeat: false`), so a tablet whose Wi-Fi took longer than 5 s
+would never reach Home by itself; gaps that started over whenever the
+check failed for another reason, which would ask Lichess every 5 s while
+it failed two ways by turns; and a guard over only the top half of the
+window. The other three change nothing the app can do: a gap count let
+reach 5 (the minute cap already holds), no check that the screen has a
+sender (main.qml always gives it one), and `start()` for `restart()` (the
+guard cannot still be running when Home opens by itself, since the
+start-up check comes once a start). The three new tests, two in
+`tst_startup_screen.qml` and one in `tst_unasked_home.qml`, pass on Qt
+6.4.2 and 6.12.1, five times each two at a time, and each fails against
+its mutant.
+
 ## Run locally
 
 The AppLoad backend requires Linux `AF_UNIX SOCK_SEQPACKET`, so macOS development
@@ -8723,7 +8776,8 @@ should be gone while the sign-in and settings stay.
 
 Then open the app with Wi-Fi off (step 29, round 318): the start-up check
 fails at once, and once Wi-Fi is back Home should open by itself within
-about a minute, with no tap.
+about a minute, with no tap. A tap made as it opens should do nothing, and
+one a second later should work (step 30, round 319).
 
 Five changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).

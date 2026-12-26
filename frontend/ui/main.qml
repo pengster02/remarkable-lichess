@@ -1616,6 +1616,8 @@ Rectangle {
                 var login = screenLoader.item
                 if (typeof msg.request_id === "number" &&
                         (!login || !login.acceptsCommittedSignIn || !login.acceptsCommittedSignIn(msg))) return
+                // Read before another account's sign-in clears the screen.
+                var cameUnasked = !!login && login.offersWaysOn === true
                 var otherAccount = root.username !== (msg.username || "")
                 // The challenge wait is its account's, through a sign-out too.
                 var verifiedAccount = (msg.username || "").toLowerCase()
@@ -1674,6 +1676,7 @@ Rectangle {
                 // Older backends don't send the startup snapshot. Always requesting duplicates it, while relying on it alone loses legacy settings.
                 if (!root.settingsReceived) root.requestSettings()
                 screenLoader.source = "HomeScreen.qml"
+                if (cameUnasked) unaskedHomeTimer.restart()
                 if (!root.warmScreens.length) screenWarmUp.start()
             } else if (msg.type === "AuthenticationRequired") {
                 root.requireAuthentication()
@@ -2192,6 +2195,30 @@ Rectangle {
         // Above the top bar and the dialogs that cover it.
         z: topBar.z + 2
         darkMode: root.darkMode
+    }
+
+    // Home that opens by itself comes under a finger meant for the start-up
+    // screen: a quiet check of the saved sign-in (StartupScreen) can succeed
+    // just as the reader reaches for Try again or Sign in again, and a tap
+    // made while Home is built, or before its refresh is on the panel,
+    // would land on whatever Home has there: an invitation's Accept, a game,
+    // New game. So for a moment after Home takes over from a start-up screen
+    // offering those, a finger's or the pen's press does nothing, as on a
+    // card that moved (round 319). Not after Try again, which leaves nothing
+    // to tap ("Checking…"), nor after the first check. A mouse's press is
+    // let through: the tablet has none.
+    MovedPressGuard {
+        id: unaskedHomeGuard
+        objectName: "unaskedHomeGuard"
+        anchors.fill: parent
+        z: topBar.z + 2
+        guarded: unaskedHomeTimer.running
+        rects: [Qt.rect(0, 0, unaskedHomeGuard.width, unaskedHomeGuard.height)]
+        Timer {
+            id: unaskedHomeTimer
+            objectName: "unaskedHomeTimer"
+            interval: theme.liveDecisionArmDelay
+        }
     }
 
     // A double tap is one choice: a second tap where the first landed,

@@ -312,6 +312,36 @@ TestCase {
         compare(sent.length, 0)
     }
 
+    // The quiet retry goes on by itself after a check it sent fails again:
+    // a tablet whose Wi-Fi is back only after the first gap still gets to
+    // Home with no tap (round 320).
+    function test_theQuietRetryGoesOnAfterItsFirstTry() {
+        var quiet = findChild(startup, "startupQuietRetry")
+        var reason = "Lichess could not be reached."
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: reason})
+        tryVerify(function() { return sent.length === 1 }, 7000)
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: reason})
+        verify(quiet.running)
+        compare(quiet.interval, 10000)
+    }
+
+    // A check that fails again for another reason keeps the gap it had
+    // reached: only a new check (Try again) starts them over, so a Lichess
+    // failing two ways by turns is not asked every 5 s (round 320).
+    function test_anotherReasonKeepsTheGapReached() {
+        var quiet = findChild(startup, "startupQuietRetry")
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess could not be reached."})
+        quiet.triggered()
+        quiet.triggered()
+        compare(quiet.interval, 20000)
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess answered with an error."})
+        compare(startup.checkError, "Lichess answered with an error.")
+        verify(quiet.running)
+        compare(quiet.interval, 20000)
+        startup.handleMessage({type: "AuthenticationCheckFailed", message: "Lichess could not be reached."})
+        compare(quiet.interval, 20000)
+    }
+
     Theme {
         id: theme
     }

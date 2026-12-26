@@ -372,7 +372,9 @@ Notable properties:
   while the start-up screen shows: after 5 seconds, then after 10, 20 and 40,
   then every minute. A tablet opened before its Wi-Fi is back reaches Home
   once Lichess answers, with no tap. The reason and both buttons stay where
-  they are meanwhile, and Try again still checks at once.
+  they are meanwhile, and Try again still checks at once. When Home opens this
+  way, a finger's or the pen's tap does nothing for a second, so one meant for
+  Try again or Sign in again cannot open a game Home lists there.
 
 ---
 

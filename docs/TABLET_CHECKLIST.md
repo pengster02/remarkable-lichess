@@ -185,3 +185,7 @@ at once and reached Home by itself once Lichess was back.
     your connection and try again." with Try again and Sign in again. Turn
     Wi-Fi on and tap nothing: Home should open by itself within about a
     minute of the tablet being back online.
+30. As Home opens by itself in step 29, tap New game at once and again a
+    second later. The first tap, made within about a second of Home
+    appearing, should do nothing; the second should open New game. A tap
+    where Try again stood should never open a game.

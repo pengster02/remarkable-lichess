@@ -31,6 +31,10 @@ Rectangle {
 
     readonly property bool checkFailed: checkError.length > 0
     readonly property string statusMessage: checkError || "Checking your saved sign-in…"
+    // Whether Try again and Sign in again are on screen. Home that takes
+    // over from them came by itself (a quiet check below that succeeded), so
+    // main.qml holds back the taps that were meant for them (round 319).
+    readonly property bool offersWaysOn: checkFailed
 
     // A check that failed without naming a wait is tried again by itself
     // while this screen shows: a tablet opened straight after waking asks
