@@ -761,6 +761,34 @@ class StandinLichessTest(unittest.TestCase):
         json.loads(sent.readline())
         self.assertEqual(self.lines(sent), [{"done": "accepted"}], "only the first challenge is cut")
 
+    def test_a_sent_challenges_cancel_fails_as_actions_do(self):
+        self.start(NO_GAME="1", PAIR_AFTER="30", CANCEL_FAILS="429,lost")
+        events = self.open_stream("/api/stream/event")
+        sent = self.post_stream("/api/challenge/Pal", {"rated": "false", "days": "3", "keepAliveStream": "true"})
+        days = json.loads(sent.readline())
+        sent.close()
+        self.assertEqual(self.request("POST", f"/api/challenge/{days['id']}/cancel")[0], 429)
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["out"], [days], "a refused cancel leaves it")
+        with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+            self.request("POST", f"/api/challenge/{days['id']}/cancel")
+        canceled = self.read_until(events, lambda line: line.get("type") == "challengeCanceled")["challenge"]
+        self.assertEqual(canceled["id"], days["id"], "a lost cancel withdraws it all the same")
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["out"], [])
+        self.assertEqual(self.request("GET", f"/api/challenge/{days['id']}/show")[1]["status"], "canceled")
+        self.assertEqual(self.request("POST", f"/api/challenge/{days['id']}/cancel")[0], 404)
+
+        self.start(NO_GAME="1", PAIR_AFTER="30", CANCEL_FAILS="gateway")
+        sent = self.post_stream("/api/challenge/Pal", {"rated": "false", "days": "3", "keepAliveStream": "true"})
+        days = json.loads(sent.readline())
+        sent.close()
+        with self.assertRaises(urllib.error.HTTPError) as answered:
+            urllib.request.urlopen(urllib.request.Request(
+                self.base + f"/api/challenge/{days['id']}/cancel", data=b"", method="POST"), timeout=WAIT)
+        self.assertEqual(answered.exception.code, 504)
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["out"], [days], "withdrawn only after the 504")
+        time.sleep(1.5)
+        self.assertEqual(self.request("GET", f"/api/challenge/{days['id']}/show")[1]["status"], "canceled")
+
     def test_an_incoming_challenge_is_listed_then_accepted(self):
         self.start(NO_GAME="1", INCOMING="stay", CLOCK="180+2")
         listed = self.request("GET", "/api/challenge")[1]["in"]
@@ -802,6 +830,28 @@ class StandinLichessTest(unittest.TestCase):
         status, refused = self.request("POST", f"/api/challenge/{challenge['id']}/accept")
         self.assertEqual(status, 400, "one game per run")
         self.assertIn("NO_GAME", refused["error"])
+
+    def test_an_incoming_challenge_declined_is_told_to_the_decliner_as_lila_does(self):
+        # lila's EventStream sends challengeDeclined to both players.
+        self.start(NO_GAME="1", INCOMING="stay")
+        events = self.open_stream("/api/stream/event")
+        challenge = self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"]
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/decline", b"reason=later"),
+                         (200, {"ok": True}))
+        declined = self.read_until(events, lambda line: line.get("type") == "challengeDeclined")["challenge"]
+        self.assertEqual((declined["id"], declined["status"], declined["declineReasonKey"]),
+                         (challenge["id"], "declined", "later"))
+        self.assertEqual(declined["declineReason"], "This is not the right time for me, please ask again later.")
+        self.assertEqual(self.request("GET", f"/api/challenge/{challenge['id']}/show")[1]["status"], "declined")
+
+        self.start(NO_GAME="1", INCOMING="stay", ANSWER_FAILS="lost")
+        events = self.open_stream("/api/stream/event")
+        challenge = self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"]
+        with self.assertRaises((urllib.error.URLError, ConnectionError, http.client.HTTPException)):
+            self.request("POST", f"/api/challenge/{challenge['id']}/decline")
+        declined = self.read_until(events, lambda line: line.get("type") == "challengeDeclined")["challenge"]
+        self.assertEqual((declined["id"], declined["declineReasonKey"]), (challenge["id"], "generic"),
+                         "a lost decline is told all the same")
 
     def test_an_incoming_challenges_answer_fails_as_actions_do(self):
         self.start(NO_GAME="1", INCOMING="stay", ANSWER_FAILS="429,lost")

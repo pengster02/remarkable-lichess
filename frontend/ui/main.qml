@@ -398,6 +398,9 @@ Rectangle {
     property var pendingInvitation: null
     // A refused accept or decline that came back while Home was closed.
     property string invitationFailure: ""
+    // The challenge it was for: Home drops the failure once a list leaves
+    // that challenge out, as Lichess may have carried the answer out.
+    property string invitationFailureId: ""
     // The opponent's Rematch after a finished game, from the invitation
     // list (rematch_of names that game): its board offers to accept it.
     property var rematchOffers: []
@@ -871,8 +874,10 @@ Rectangle {
         }
         if (!home || !home.acceptsHomeReply) {
             // Home names a refusal when it opens again; a wait shows itself.
-            if (msg.type === "ChallengeActionFailed" && !(msg.retry_after_ms > 0) && !(msg.details_retry_after_ms > 0))
+            if (msg.type === "ChallengeActionFailed" && !(msg.retry_after_ms > 0) && !(msg.details_retry_after_ms > 0)) {
                 root.invitationFailure = msg.message || "Lichess could not complete that action."
+                root.invitationFailureId = msg.gone === true ? "" : id
+            }
             return
         }
         home.handleMessage(msg)
@@ -1357,6 +1362,7 @@ Rectangle {
         root.challengeListUnreadable = false
         root.pendingInvitation = null
         root.invitationFailure = ""
+        root.invitationFailureId = ""
         root.rematchOffers = []
         root.listedRematchOffers = []
         root.acceptedRematchId = ""
@@ -1659,6 +1665,7 @@ Rectangle {
                     root.challengeListUnreadable = false
                     root.pendingInvitation = null
                     root.invitationFailure = ""
+                    root.invitationFailureId = ""
                     root.rematchOffers = []
                     root.listedRematchOffers = []
                     root.acceptedRematchId = ""
@@ -2686,7 +2693,9 @@ Rectangle {
             // After backendSender: Home's opening refresh clears its notices.
             if (root.invitationFailure && item.hasOwnProperty("actionError")) {
                 item.actionError = root.invitationFailure
+                item.actionErrorChallengeId = root.invitationFailureId
                 root.invitationFailure = ""
+                root.invitationFailureId = ""
             }
             root.makeDueReread()
         }

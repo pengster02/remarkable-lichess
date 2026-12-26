@@ -13285,6 +13285,88 @@ TestCase {
         if (stays) verify(findChild(home, "homeWithdrawChallenge").enabled)
     }
 
+    // An answer or withdrawal whose reply was lost may still have been
+    // carried out: lila then tells the account stream, and the backend's
+    // list leaves the challenge out. "Try again" then has nothing to try:
+    // the failure shows no card once its challenge has left Home's lists,
+    // whichever comes first. A refusal for one still listed stays, and a
+    // gone one's message says why its row went.
+    function test_aFailedAnswerLichessCarriedOutLeavesNoCard_data() {
+        return [{tag: "decline, event first", action: "decline", eventFirst: true, shown: false},
+                {tag: "decline, failure first", action: "decline", eventFirst: false, shown: false},
+                {tag: "withdraw, event first", action: "withdraw", eventFirst: true, shown: false},
+                {tag: "withdraw, failure first", action: "withdraw", eventFirst: false, shown: false},
+                {tag: "still listed", action: "decline", eventFirst: false, listedAfter: true, shown: true},
+                {tag: "gone", action: "withdraw", eventFirst: false, gone: true, shown: true}]
+    }
+
+    function test_aFailedAnswerLichessCarriedOutLeavesNoCard(data) {
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        var invite = {id: "invite01", challenger: "Player"}
+        var sent = {id: "sent0001", opponent: "Owl", time_control: "correspondence", days_per_turn: 2}
+        endpoint.reply({type: "PendingChallenges", challenges: [invite], outgoing: [sent]})
+        var id = data.action === "withdraw" ? "sent0001" : "invite01"
+        home.submitChallengeAction(data.action, id)
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.id, id)
+        var left = {type: "PendingChallenges", cached: true,
+                    challenges: data.action === "withdraw" ? [invite] : [],
+                    outgoing: data.action === "withdraw" ? [] : [sent]}
+        var card = findChild(home, "homeActionErrorCard")
+        var failure = {type: "ChallengeActionFailed", challenge_id: id, request_id: request.request_id,
+                       message: data.gone ? "That challenge is no longer open on Lichess."
+                                          : "The connection to Lichess failed. Try again."}
+        if (data.gone) failure.gone = true
+        if (data.eventFirst) endpoint.reply(left)
+        endpoint.reply(failure)
+        compare(app.pendingInvitation, null)
+        compare(home.actionError, data.eventFirst ? "" : failure.message)
+        compare(card.visible, !data.eventFirst)
+        endpoint.reply(data.listedAfter ? {type: "PendingChallenges", challenges: [invite], outgoing: [sent]} : left)
+        compare(home.actionError, data.shown ? failure.message : "")
+        compare(card.visible, data.shown)
+        // The other row's list changing ends nothing.
+        if (data.shown) {
+            endpoint.reply({type: "PendingChallenges", challenges: [invite], outgoing: []})
+            compare(home.actionError, failure.message)
+        }
+        // A card dismissed, then a later failure Home raised itself, ties to nothing.
+        findChild(home, "homeDismissActionError").clicked()
+        compare(home.actionErrorChallengeId, "")
+        endpoint.reply({type: "ErrorMsg", message: "Something else failed."})
+        endpoint.reply({type: "PendingChallenges", challenges: [], outgoing: []})
+        compare(home.actionError, "Something else failed.")
+    }
+
+    // A failure that came while another screen showed is named when Home
+    // opens again, tied to its challenge as on Home: a list that leaves the
+    // challenge out, as after Lichess carried the answer out, takes it.
+    function test_aFailureNamedOnReturnGoesWhenItsChallengeLeaves_data() {
+        return [{tag: "carried out", listed: false}, {tag: "still waiting", listed: true}]
+    }
+
+    function test_aFailureNamedOnReturnGoesWhenItsChallengeLeaves(data) {
+        app.navigateTo("HomeScreen.qml")
+        var invite = {id: "invite01", challenger: "Player"}
+        endpoint.reply({type: "PendingChallenges", challenges: [invite], outgoing: []})
+        screen.item.submitChallengeAction("decline", "invite01")
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        app.navigateTo("SeekScreen.qml")
+        endpoint.reply({type: "ChallengeActionFailed", challenge_id: "invite01", request_id: request.request_id,
+                        message: "The connection to Lichess failed. Try again."})
+        compare(app.invitationFailure, "The connection to Lichess failed. Try again.")
+        compare(app.invitationFailureId, "invite01")
+        app.navigateTo("HomeScreen.qml")
+        var home = screen.item
+        compare(home.actionError, "The connection to Lichess failed. Try again.")
+        compare(home.actionErrorChallengeId, "invite01")
+        compare(app.invitationFailureId, "")
+        endpoint.reply({type: "PendingChallenges", cached: true, challenges: data.listed ? [invite] : [], outgoing: []})
+        compare(home.actionError, data.listed ? "The connection to Lichess failed. Try again." : "")
+        verify(findChild(home, "homeActionErrorCard").visible === data.listed)
+    }
+
     // The whole way round: a correspondence challenge sent from New game,
     // left waiting there, is listed on Home as Lichess lists it and
     // withdrawn from there. What New game said it would do, it does.

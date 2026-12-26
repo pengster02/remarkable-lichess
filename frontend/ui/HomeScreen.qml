@@ -155,6 +155,13 @@ Rectangle {
     readonly property bool challengeRefreshPaused: challengesRetryable && challengeListCoolingDown
     readonly property bool challengeRefreshInFlight: challengeRetryPending || challengesLoading
     property string actionError: ""
+    // The challenge a failed answer or withdrawal was for. Lichess may have
+    // carried it out though its reply was lost: its own event then takes the
+    // row, and with it the card's "Try again".
+    property string actionErrorChallengeId: ""
+    onActionErrorChanged: if (actionError.length === 0) actionErrorChallengeId = ""
+    // The challenge answered from a row Home listed, until its reply.
+    property string answeredListedId: ""
     property var pendingInvitation: null
     property bool challengeActionCoolingDown: false
     property bool challengeActionUnavailable: false
@@ -451,10 +458,16 @@ Rectangle {
         return support !== false && (!homeScreen.challengeDetailsCoolingDown || support === true)
     }
 
+    function listsChallenge(id) {
+        var listed = function(challenge) { return challenge && challenge.id === id }
+        return homeScreen.pendingChallenges.some(listed) || homeScreen.sentChallenges.some(listed)
+    }
+
     function submitChallengeAction(action, challengeId) {
         if (!homeScreen.canRespondToChallenge || !homeScreen.respondToChallenge) return
         if (action === "accept" && !homeScreen.canAcceptChallenge(challengeCardIds.rowsById.get(challengeId))) return
         homeScreen.actionError = ""
+        homeScreen.answeredListedId = homeScreen.listsChallenge(challengeId) ? challengeId : ""
         homeScreen.respondToChallenge(action, challengeId)
     }
 
@@ -1346,6 +1359,8 @@ Rectangle {
             homeScreen.sentChallenges = (Array.isArray(msg.outgoing) ? msg.outgoing : []).filter(function(challenge) {
                 return challenge && typeof challenge.id === "string" && challenge.id.length > 0
             })
+            if (homeScreen.actionErrorChallengeId && !homeScreen.listsChallenge(homeScreen.actionErrorChallengeId))
+                homeScreen.actionError = ""
         } else if (msg.type === "ChallengeAccepted" || msg.type === "ChallengeDeclined") {
             var id = msg.game_id || msg.challenge_id
             homeScreen.noteAnsweredInvitation(id)
@@ -1363,9 +1378,17 @@ Rectangle {
                 homeScreen.pendingChallenges = homeScreen.pendingChallenges.filter(keep)
                 homeScreen.sentChallenges = homeScreen.sentChallenges.filter(keep)
             }
-            homeScreen.actionError = msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
+            // A row Lichess's own event has taken since it was answered (an
+            // answer Lichess carried out, its reply lost) leaves nothing to
+            // try again. A gone one's message says why its row went.
+            var tied = msg.gone !== true && typeof msg.challenge_id === "string" && msg.challenge_id.length > 0
+            var settled = tied && homeScreen.answeredListedId === msg.challenge_id &&
+                !homeScreen.listsChallenge(msg.challenge_id)
+            homeScreen.answeredListedId = ""
+            homeScreen.actionError = settled || msg.retry_after_ms > 0 || msg.details_retry_after_ms > 0
                 ? ""
                 : msg.message || "Lichess could not complete that action."
+            homeScreen.actionErrorChallengeId = tied && homeScreen.actionError.length > 0 ? msg.challenge_id : ""
         } else if (msg.type === "ConnectivityState") {
             homeScreen.connectivityKnown = true
             homeScreen.online = msg.online || false
@@ -1408,6 +1431,7 @@ Rectangle {
                 : msg.message || "Couldn't load challenges."
         } else if (msg.type === "ErrorMsg") {
             homeScreen.actionError = msg.message || "Lichess could not complete that action."
+            homeScreen.actionErrorChallengeId = ""
         }
     }
 }

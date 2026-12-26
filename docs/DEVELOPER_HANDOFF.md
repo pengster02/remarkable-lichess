@@ -4602,14 +4602,44 @@ the same. A dropped accept, which Lichess never took, showed "Accepting…"
 through the backend's 5 s wait for the game; its status read then said
 "created", Home said "The connection to Lichess failed. Try again." and
 kept the invitation, and a second Accept opened the board. A lost decline
-gives that message too, and the invitation stays on Home though Lichess
-declined it; a second Decline finds it gone, reads "declined" and clears
-the row and the message. No app code changed.
-scripts/tests/test_standin_lichess.py gains
+gave that message too and kept the invitation on Home, but only because
+the stand-in sent the player no challengeDeclined; round 332 corrects
+that. No app code changed. scripts/tests/test_standin_lichess.py gains
 test_an_incoming_challenges_answer_fails_as_actions_do (additive); the 72
 script tests pass.
 
-Full suite with round 328: 4,751 passed on Qt 6.4.2 and on 6.12.1;
+Round 332 put Withdraw on Home through faults. A correspondence challenge
+sent to the stand-in was listed with Withdraw, which read its status,
+cancelled it and cleared the row. The stand-in gains CANCEL_FAILS,
+ANSWER_FAILS-style entries for the player's first cancels. A lost cancel
+showed "The connection to Lichess failed. Try again." and Lichess withdrew
+the challenge a second later; its challengeCanceled took the row, but the
+card stayed with nothing left to try. lila's EventStream tells both
+players of a decline (isMyChallenge takes the challenged player too),
+which the stand-in did not do for the player's own decline. With that
+fixed, round 331's lost decline went the same way: the invitation left
+Home and the card stayed. The backend change round 331 proposed is not
+needed, and its item is dropped.
+
+Home now ties the card of a failed answer or withdrawal to its challenge
+(actionErrorChallengeId, and main.qml's invitationFailureId for one named
+when Home opens again): a list that leaves the challenge out takes the
+card, and a failure for a row Home listed when it was answered, and has
+since left out, shows none. A failure Lichess calls gone keeps its
+message, and a refusal for a challenge still listed keeps its card. In the
+emulator a lost withdrawal or decline showed the card for about a second,
+then the row and the card went together; a cancel answered 500 kept both,
+and a second Withdraw cleared them. tst_app_message_routing.qml gains
+test_aFailedAnswerLichessCarriedOutLeavesNoCard and
+test_aFailureNamedOnReturnGoesWhenItsChallengeLeaves; their four
+carried-out rows fail on the code before.
+scripts/tests/test_standin_lichess.py gains
+test_a_sent_challenges_cancel_fails_as_actions_do and
+test_an_incoming_challenge_declined_is_told_to_the_decliner_as_lila_does,
+which fail on the stand-in before. All are additive; the 74 script tests
+pass.
+
+Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally
@@ -9109,13 +9139,6 @@ shown (bd3bf15), so the line never reaches the status strip. The backend
 outlives the frontend here, so it could keep, per game, the last line a
 frontend was there to receive, and count a reopened board's lines after
 that one as new.
-
-The backend's, too: a decline of an invitation whose answer is lost
-(Lichess took it, but the connection dropped) is reported as "The
-connection to Lichess failed. Try again.", and the invitation stays on
-Home until the player declines it again (round 331). Reading the
-challenge's status after a decline whose outcome is unknown, as
-accept_went_through does for an accept, would settle it on the first tap.
 
 Do not add a continuously updating engine or dense desktop analysis panel by
 default; both are poor fits for e-ink.

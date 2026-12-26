@@ -170,7 +170,8 @@ As on Lichess:
   As on lila it is listed (GET /api/challenge) and sent as the event stream
   opens. Accepting it starts the game on its ID (under NO_GAME, or once a
   game is over with GAMES leaving another; otherwise it is refused), and
-  declining logs the reason given.
+  declining logs the reason given and sends the player challengeDeclined,
+  as lila tells both players of a decline.
 
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
@@ -200,6 +201,9 @@ Faults, to see how the app takes them:
   decline) to Opp's challenge (INCOMING); a "lost" or "gateway" one is
   carried out a second after the hang-up or 504, if the challenge still
   waits, and any other leaves it waiting.
+- CANCEL_FAILS does the same to the player's first withdrawals of a
+  challenge they sent: a "lost" or "gateway" cancel is carried out a second
+  later, if the challenge still waits, and any other leaves it waiting.
 - CHALLENGE_CUT_AFTER (seconds) cuts the connection of the first challenge
   the player sends that long after Lichess sent its JSON, as a dropped
   Wi-Fi ends the wait; lila keeps the challenge, as for any it was hung up
@@ -303,6 +307,10 @@ def time_control(form):
 
 PERF_NAMES = {"ultraBullet": "UltraBullet", "bullet": "Bullet", "blitz": "Blitz", "rapid": "Rapid",
               "classical": "Classical", "correspondence": "Correspondence"}
+# lila's texts for the decline reasons the stand-in names; any other key is
+# sent without one.
+DECLINE_REASONS = {"generic": "I'm not accepting challenges at the moment.",
+                   "later": "This is not the right time for me, please ask again later."}
 REFUSED = "This action is not allowed"
 # The game actions besides moves, which ACTION_FAILS takes.
 ACTIONS = ("draw/yes", "draw/true", "draw/no", "draw/false", "takeback/yes", "takeback/true",
@@ -571,6 +579,7 @@ class Game:
         self.flood = Flood()
         self.create_failures = failures(environ, "CREATE_FAILS")
         self.answer_failures = failures(environ, "ANSWER_FAILS")
+        self.cancel_failures = failures(environ, "CANCEL_FAILS")
         self.lookup_failures = failures(environ, "LOOKUP_FAILS")
         self.chat_read_failures = failures(environ, "CHAT_READ_FAILS")
         self.playing_failures = failures(environ, "PLAYING_FAILS")
@@ -935,10 +944,19 @@ class Game:
                 "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in",
                 **({"initialFen": self.initial_fen} if self.variant()["key"] == "fromPosition" else {})}
 
-    def settle_incoming(self, challenge, answer):
-        """Opp's challenge answered (lock held): no longer waiting."""
+    def settle_incoming(self, challenge, answer, form):
+        """Opp's challenge answered (lock held): no longer waiting. lila
+        tells both players of a decline on their event streams (EventStream's
+        isMyChallenge takes the challenged player too)."""
         self.incoming = None
-        self.settled[challenge["id"]] = dict(challenge, status="accepted" if answer == "accept" else "declined")
+        if answer == "accept":
+            self.settled[challenge["id"]] = dict(challenge, status="accepted")
+            return
+        key = form.get("reason", ["generic"])[0]
+        declined = dict(challenge, status="declined", declineReasonKey=key,
+                        **({"declineReason": DECLINE_REASONS[key]} if key in DECLINE_REASONS else {}))
+        self.settled[challenge["id"]] = declined
+        self.push(EVENT_STREAM, {"type": "challengeDeclined", "challenge": declined})
 
     def carry_answer(self, challenge_id, answer, form):
         """The game an accept starts, or the decline's log line."""
@@ -955,8 +973,27 @@ class Game:
             if challenge is None or (answer == "accept" and not self.can_start()):
                 print(f"lost {answer} of challenge {challenge_id} found nothing to answer", flush=True)
                 return
-            self.settle_incoming(challenge, answer)
+            self.settle_incoming(challenge, answer, form)
         self.carry_answer(challenge_id, answer, form)
+
+    def cancel_sent(self, challenge_id):
+        """The player's challenge withdrawn (lock held), as lila's cancel:
+        False if it no longer waits."""
+        sent = [challenge for challenge in self.outgoing if challenge["id"] == challenge_id]
+        if not sent:
+            return False
+        self.withdrawn.add(challenge_id)
+        self.outgoing.remove(sent[0])
+        self.settled[challenge_id] = dict(sent[0], status="canceled")
+        self.push(EVENT_STREAM, {"type": "challengeCanceled", "challenge": dict(sent[0], status="canceled")})
+        return True
+
+    def cancel_late(self, challenge_id):
+        """A lost cancel carried out, if the challenge still waits."""
+        with self.lock:
+            canceled = self.cancel_sent(challenge_id)
+        print(f"challenge {challenge_id} canceled" if canceled
+              else f"lost cancel of challenge {challenge_id} found nothing to cancel", flush=True)
 
     def withdraw_incoming(self):
         with self.lock:
@@ -1620,7 +1657,7 @@ class Handler(BaseHTTPRequestHandler):
             with game.lock:
                 game.settled[challenge["id"]] = dict(challenge, status="declined")
                 game.push(EVENT_STREAM, {"type": "challengeDeclined", "challenge": dict(
-                    challenge, status="declined", declineReason="I'm not accepting challenges at the moment.",
+                    challenge, status="declined", declineReason=DECLINE_REASONS["generic"],
                     declineReasonKey="generic")})
             return [{"done": "declined"}]
         if failure in ("lost", "gateway"):
@@ -1658,7 +1695,7 @@ class Handler(BaseHTTPRequestHandler):
             failure = (game.answer_failures.pop(0) if challenge is not None and not refused and game.answer_failures
                        else None)
             if challenge is not None and not refused and failure is None:
-                game.settle_incoming(challenge, answer)
+                game.settle_incoming(challenge, answer, form)
         if challenge is None:
             return self.reply(404, {"error": "Not found"})
         if refused:
@@ -1784,13 +1821,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse(refusal) if refusal else self.reply(200, {"ok": True})
         if self.command == "POST" and len(parts) == 5 and parts[1:3] == ["api", "challenge"] and parts[4] == "cancel":
             with game.lock:
-                sent = [challenge for challenge in game.outgoing if challenge["id"] == parts[3]]
-                if not sent:
+                waiting = any(challenge["id"] == parts[3] for challenge in game.outgoing)
+                failure = game.cancel_failures.pop(0) if waiting and game.cancel_failures else None
+                if failure is None and not game.cancel_sent(parts[3]):
                     return self.reply(404, {"error": "Not found"})
-                game.withdrawn.add(parts[3])
-                game.outgoing.remove(sent[0])
-                game.settled[parts[3]] = dict(sent[0], status="canceled")
-                game.push(EVENT_STREAM, {"type": "challengeCanceled", "challenge": dict(sent[0], status="canceled")})
+            if failure is not None:
+                return self.fail(failure, f"cancel of challenge {parts[3]}", lambda: game.cancel_late(parts[3]))
             print(f"challenge {parts[3]} canceled", flush=True)
             return self.reply(200, {"ok": True})
         if self.command == "GET" and len(parts) == 5 and parts[1:3] == ["api", "challenge"] and parts[4] == "show":
