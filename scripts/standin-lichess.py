@@ -74,6 +74,22 @@ As on Lichess:
   claim victory", and "This is not the time to claim draw" before ply 60)
   and Opp's departure is never told; giving time is refused ("This game
   doesn't allow giving time"); and Opp offers no rematch.
+- SOURCE=arena makes the run's first game an arena tournament's, as lila
+  pairs it (source arena and a tournamentId wherever the game is listed,
+  tournamentId in gameFull; GET /api/tournament/StandAr1 answers with
+  berserkable unless ARENA_NO_BERSERK is set), with lila's rules for one:
+  an arena's first-move time (Game.isTournament: 11, 16, 21, 25 or 30 s by
+  speed, half as much again for Chess960); a missed first move loses the
+  game for that side (status noStart, Finisher.noStart), with no aborted
+  line; abort, takeback requests and giving time as in a Swiss game; draws,
+  claims and departure notices as in any game; no rematch. POST
+  .../berserk answers {"ok": true} while lila's Game.berserkable holds
+  (fewer than 2 plies, a clock with time to halve) and {"error": "Cannot
+  berserk"} otherwise, whatever the arena's own rule, as lila's BotPlayer
+  does; the clock loses Clock.Config.berserkPenalty (half the base time,
+  none when it is under 40 times the increment) and its increment, and
+  nothing goes on the stream, so the clocks show it with the next move.
+  With OPPONENT_BERSERKS set Opp berserks before its first move.
 - Giving Opp time (POST /api/round/ID/add-time/SECONDS) is answered as
   lila's apiAddTime answers it, which forces past both players' moretime
   preference and noGiveTime: refused once the game is over, and otherwise
@@ -373,7 +389,11 @@ def time_control(form):
 
 # lila's Source.expirable, of the sources the stand-in pairs games from, and
 # its timeForFirstMove outside tournaments, in seconds by speed (else 35).
-EXPIRABLE_SOURCES = ("lobby", "pool", "swiss")
+EXPIRABLE_SOURCES = ("lobby", "pool", "swiss", "arena")
+# The sources of a mandatory game (lila's Game.isMandatory, simuls aside).
+MANDATORY_SOURCES = ("swiss", "arena")
+# lila's timeForFirstMove for an arena's game (Game.isTournament), else 30.
+ARENA_FIRST_MOVE_SECONDS = {"ultraBullet": 11, "bullet": 16, "blitz": 21, "rapid": 25}
 # lila's Game.swissPreventsDraw: no draw before this ply in a Swiss game.
 SWISS_DRAW_PLIES = 60
 FIRST_MOVE_SECONDS = {"ultraBullet": 15, "bullet": 20, "blitz": 25, "rapid": 30}
@@ -389,6 +409,8 @@ DECLINE_REASONS = {"generic": "I'm not accepting challenges at the moment.",
 REFUSED = "This action is not allowed"
 # The Swiss tournament a SOURCE=swiss game belongs to.
 SWISS_ID = "StandSw1"
+# The arena a SOURCE=arena game belongs to.
+ARENA_ID = "StandAr1"
 # The game actions besides moves, which ACTION_FAILS takes.
 ACTIONS = ("draw/yes", "draw/true", "draw/no", "draw/false", "takeback/yes", "takeback/true",
            "takeback/no", "takeback/false", "abort", "resign", "claim-victory", "claim-draw")
@@ -686,7 +708,9 @@ class Game:
         self.id = GAME
         self.source = environ.get("SOURCE") or "friend"
         if self.source not in ("friend",) + EXPIRABLE_SOURCES:
-            raise ValueError(f"SOURCE: {self.source} is none of friend, lobby, pool, swiss")
+            raise ValueError(f"SOURCE: {self.source} is none of friend, lobby, pool, swiss, arena")
+        self.arena_berserkable = not environ.get("ARENA_NO_BERSERK")
+        self.opp_berserks = bool(environ.get("OPPONENT_BERSERKS"))
         first_move = environ.get("FIRST_MOVE")
         self.first_move = float(first_move) if first_move else None
         self.ai_level = None
@@ -778,6 +802,8 @@ class Game:
         # runs on through a takeback).
         self.moved_at = time.monotonic()
         self.clocks_ran = False
+        # Which sides went berserk (Clock.Player.berserk).
+        self.berserked = {chess.WHITE: False, chess.BLACK: False}
         self.departed = False
         # When Opp left (time.monotonic()), and whether Opp has left this game.
         self.departed_at = None
@@ -893,10 +919,13 @@ class Game:
                 and self.source in EXPIRABLE_SOURCES and not self.ai_level and self.limit is not None)
 
     def first_move_ms(self):
-        """lila's timeForFirstMove outside tournaments, or FIRST_MOVE."""
+        """lila's timeForFirstMove, or FIRST_MOVE."""
         if self.first_move is not None:
             return round(self.first_move * 1000)
-        seconds = FIRST_MOVE_SECONDS.get(self.speed, 35)
+        if self.source == "arena":
+            seconds = ARENA_FIRST_MOVE_SECONDS.get(self.speed, 30)
+        else:
+            seconds = FIRST_MOVE_SECONDS.get(self.speed, 35)
         return (seconds * 3 // 2 if self.chess960 else seconds) * 1000
 
     def schedule_expiry(self):
@@ -910,8 +939,8 @@ class Game:
 
     def no_start(self, game_id, moved_at):
         """lila's NoStart: with the deadline passed and the side to move still
-        not moved (lila's playerWhoDidNotMove), the game is aborted, or, under
-        noAbort, lost by that side (Finisher.noStart)."""
+        not moved (lila's playerWhoDidNotMove), the game is aborted, or, in an
+        arena or under noAbort, lost by that side (Finisher.noStart)."""
         with self.lock:
             if game_id != self.id or moved_at != self.moved_at or not self.expirable():
                 return
@@ -924,7 +953,7 @@ class Game:
                 self.start_turn()
                 print(f"{self.side(culprit)} missed the first-move deadline: the clock starts", flush=True)
                 return
-            if "noAbort" in self.rules:
+            if "noAbort" in self.rules or self.source == "arena":
                 self.finish("noStart", self.side(not culprit))
             else:
                 self.system_says("Game aborted by server")
@@ -963,7 +992,8 @@ class Game:
                 **self.terms(self.limit and {"initial": self.limit * 1000, "increment": self.increment * 1000}),
                 self.side(self.me): {"id": "me", "name": "Me", "rating": self.my_rating()},
                 self.side(self.opp): self.opponent(),
-                "initialFen": self.initial_fen or "startpos", "state": self.state_line()}
+                "initialFen": self.initial_fen or "startpos", "state": self.state_line(),
+                **({"tournamentId": ARENA_ID} if self.source == "arena" else {})}
 
     def opponent(self):
         """Opp as gameFull names it: Opp, or the computer at its level."""
@@ -1084,7 +1114,8 @@ class Game:
             "variant": self.variant(), "opponent": opponent, "rating": self.my_rating(),
             **({"ratingDiff": self.rating_diff} if self.rating_diff is not None else {}),
             # lila's ownerPreview names a Swiss game's tournament.
-            **({"swissId": SWISS_ID} if self.source == "swiss" else {})}
+            **({"swissId": SWISS_ID} if self.source == "swiss" else {}),
+            **({"tournamentId": ARENA_ID} if self.source == "arena" else {})}
 
     def start(self, source, ai_level=None, game_id=None, color="white", rated=False):
         """Starts the game as New game asked, announced on the event stream:
@@ -1362,7 +1393,7 @@ class Game:
         self.push(EVENT_STREAM, {"type": "gameFinish", "game": dict(
             self.listed(), id=self.id, compat={"board": True, "bot": False}, isMyTurn=False,
             status={"id": STATUS_IDS.get(status, 30), "name": status}, **({"winner": winner} if winner else {}))})
-        if self.rematch_after is not None and not self.ai_level and self.source != "swiss":
+        if self.rematch_after is not None and not self.ai_level and self.source not in MANDATORY_SOURCES:
             offer = threading.Timer(self.rematch_after, self.offer_rematch, (self.id,))
             offer.daemon = True
             offer.start()
@@ -1389,7 +1420,8 @@ class Game:
                 # lila's CorrespondenceClock gives each move the full days.
                 self.times[mover] = self.days * 86_400_000
             else:
-                self.times[mover] = self.time_left(mover) + (self.increment * 1000 if increment else 0)
+                given = self.increment * 1000 if increment and not self.berserked[mover] else 0
+                self.times[mover] = self.time_left(mover) + given
             self.turn_began = None
 
     def start_turn(self):
@@ -1406,6 +1438,26 @@ class Game:
             flag.daemon = True
             flag.start()
 
+    def berserkable(self):
+        """lila's Game.berserkable: an arena's game still in its opening
+        with a clock that has time to halve (Clock.Config.berserkable)."""
+        return (self.source == "arena" and self.status == "started" and len(self.moves) < 2
+                and self.limit is not None and (self.limit > 0 or self.increment == 0))
+
+    def berserk(self, color):
+        """lila's berserk (lock held): BotPlayer answers by Game.berserkable
+        alone, and the round takes the penalty from the side's clock and
+        its increment (Clock.goBerserk) once, streaming nothing. Returns
+        the refusal, or None."""
+        if not self.berserkable():
+            return "Cannot berserk"
+        if not self.berserked[color]:
+            self.berserked[color] = True
+            penalty = 0 if self.limit < 40 * self.increment else self.limit * 1000 // 2
+            self.times[color] -= penalty
+            print(f"{self.side(color)} goes berserk: {penalty} ms off", flush=True)
+        return None
+
     def add_time(self, seconds):
         """lila's apiAddTime (lock held), which forces Moretimer past the
         players' preferences and noGiveTime: refused unless the game is on
@@ -1415,9 +1467,9 @@ class Game:
         (BoardMoretime). On a correspondence clock lila says "Black gets more
         time" and restarts the turn's clock, with no new state on the stream.
         Returns the refusal, or None."""
-        if self.status != "started" or not (self.limit or self.days) or self.source == "swiss":
-            # Moretimer.isAllowedIn: canTakebackOrAddTime, which a Swiss
-            # game is not.
+        if self.status != "started" or not (self.limit or self.days) or self.source in MANDATORY_SOURCES:
+            # Moretimer.isAllowedIn: canTakebackOrAddTime, which a
+            # tournament's game is not.
             return "This game doesn't allow giving time"
         name = self.side(self.opp).title()
         if self.days:
@@ -1524,9 +1576,9 @@ class Game:
             self.start_turn()
             print(f"player accepts the takeback; moves now {' '.join(self.moves) or '-'}", flush=True)
             return None, self.after_player_move
-        if command in ("takeback/yes", "takeback/true") and self.source == "swiss":
+        if command in ("takeback/yes", "takeback/true") and self.source in MANDATORY_SOURCES:
             # lila's setTakeback asks nothing in a mandatory game; ok all the same.
-            print("takeback request ignored: a Swiss game", flush=True)
+            print(f"takeback request ignored: a {self.source} game", flush=True)
             return None, None
         if command in ("takeback/yes", "takeback/true"):
             if not self.player_moves():
@@ -1548,7 +1600,7 @@ class Game:
         if command == "abort":
             # lila Game.abortableByUser: before each side has moved, outside
             # a tournament, without noAbort.
-            if len(self.moves) >= 2 or self.source == "swiss" or "noAbort" in self.rules:
+            if len(self.moves) >= 2 or self.source in MANDATORY_SOURCES or "noAbort" in self.rules:
                 return "This game can no longer be aborted", None
             self.finish("aborted")
             return None, None
@@ -1625,6 +1677,8 @@ class Game:
             move = next((move for move in legal if move.uci() == scripted), None) or self.random.choice(legal)
             if scripted and move.uci() != scripted:
                 print(f"opponent cannot play {scripted} here", flush=True)
+            if self.opp_berserks and len(self.moves) < 2:
+                self.berserk(self.opp)
             self.charge()
             self.clock_log.append(round(self.times[self.board.turn] / 10))
             self.board.push(move)
@@ -1635,7 +1689,7 @@ class Game:
             self.start_turn()
             self.schedule_expiry()
             offer = self.offers.pop(len(self.moves), None) if self.status == "started" else None
-            if offer and self.source == "swiss" and (offer == "takeback" or self.swiss_prevents_draw()):
+            if offer and self.source in MANDATORY_SOURCES and (offer == "takeback" or self.swiss_prevents_draw()):
                 offer = None
             if offer:
                 self.flags[self.flag(self.opp, offer)] = True
@@ -2115,6 +2169,10 @@ class Handler(BaseHTTPRequestHandler):
                 "type": "challenge", "challenge": game.incoming, "compat": {"bot": False, "board": True}})
         if key == f"GET /api/board/game/stream/{game.id}":
             return self.stream(BOARD_STREAM, game.game_full)
+        if key == f"GET /api/tournament/{ARENA_ID}" and game.source == "arena":
+            # lila's tournament JSON names berserkable only when it holds.
+            return self.reply(200, {"id": ARENA_ID, "fullName": "Stand-in Arena", "nbPlayers": 2,
+                                    **({"berserkable": True} if game.arena_berserkable else {})})
         if key == f"GET /api/board/game/{game.id}/chat":
             # lila's PlayApi chat read: the player room's visible lines.
             with game.lock:
@@ -2202,6 +2260,11 @@ class Handler(BaseHTTPRequestHandler):
             game.say(text, room)
             return self.reply(200, {"ok": True})
         with game.lock:
+            if command == "berserk":
+                # lila's BotPlayer asks only Game.berserkable, finished games
+                # included, and streams nothing for a berserk.
+                refusal = game.berserk(game.me)
+                return self.refuse(refusal) if refusal else self.reply(200, {"ok": True})
             if game.status != "started":
                 return self.refuse("Not your turn, or game already over")
             if command.startswith("move/"):

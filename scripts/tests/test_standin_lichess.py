@@ -336,6 +336,83 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/board/game/StandIn1/abort"),
                          (400, {"error": "This game can no longer be aborted"}))
 
+    def test_an_arena_game_names_its_tournament_and_loses_a_missed_first_move(self):
+        self.start(SOURCE="arena")
+        listed = self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"][0]
+        self.assertEqual((listed["source"], listed["tournamentId"]), ("arena", "StandAr1"))
+        full = json.loads(self.open_stream("/api/board/game/stream/StandIn1").readline())
+        self.assertEqual(full["tournamentId"], "StandAr1")
+        self.assertEqual(full["state"]["expiration"]["millisToMove"], 25_000,
+                         "an arena's game is Game.isTournament: a rapid game's 25 s")
+        self.assertEqual(self.request("GET", "/api/tournament/StandAr1")[1]["berserkable"], True)
+        self.start(SOURCE="arena", ARENA_NO_BERSERK="1")
+        self.assertNotIn("berserkable", self.request("GET", "/api/tournament/StandAr1")[1])
+        self.start(SOURCE="arena", FIRST_MOVE="0.5")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        end = self.read_until(stream, lambda line: line.get("type") == "chatLine"
+                              or line.get("type") == "gameState" and line["status"] != "started")
+        self.assertEqual((end.get("status"), end.get("winner")), ("noStart", "black"),
+                         "Finisher.noStart: the side that did not move loses, with no aborted line")
+        self.assertEqual(self.history()[0]["status"], "noStart")
+
+    def test_an_arena_game_keeps_lilas_tournament_rules(self):
+        self.start(SOURCE="arena", OPPONENT_LEAVES="1", CLAIM_IN="0", OPPONENT_REMATCH="0.1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        events = self.open_stream("/api/stream/event")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/abort"),
+                         (400, {"error": "This game can no longer be aborted"}))
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/takeback/yes")[0], 200)
+        self.assertFalse(self.game.flags["wtakeback"], "lila's setTakeback asks nothing in a tournament's game")
+        status, refusal = self.request("POST", "/api/round/StandIn1/add-time/15")
+        self.assertEqual((status, refusal["error"]), (400, "This game doesn't allow giving time"))
+        self.read_until(stream, lambda line: line.get("type") == "opponentGone")
+        time.sleep(1.1)
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/claim-victory")[0], 200,
+                         "an arena's game may be claimed, unlike a Swiss one")
+        finish = self.read_until(events, lambda line: line.get("type") == "gameFinish")["game"]
+        self.assertEqual((finish["status"]["name"], finish["winner"]), ("timeout", "white"))
+        time.sleep(0.5)
+        self.assertIsNone(self.game.rematch_offer, "Rematcher.couldRematch: no rematch in a tournament")
+
+    def test_a_berserk_takes_lilas_penalty_and_increment_and_streams_nothing(self):
+        self.start(SOURCE="arena", CLOCK="180+2")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        start_ms = json.loads(stream.readline())["state"]["wtime"]
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/berserk"), (200, {"ok": True}))
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        moved = self.read_until(stream, lambda line: line.get("type") == "gameState")
+        self.assertEqual((len(moved["moves"].split()), moved["wtime"]), (1, start_ms - 90_000),
+                         "nothing streamed for the berserk; half of 180 s off at the next move")
+        self.assertEqual(self.request("POST", "/api/board/game/StandIn1/berserk"), (200, {"ok": True}),
+                         "lila answers by Game.berserkable alone, and takes the penalty once")
+        replied = self.read_until(stream, self.played(2))
+        self.assertEqual(replied["wtime"], start_ms - 90_000)
+        status, refusal = self.request("POST", "/api/board/game/StandIn1/berserk")
+        self.assertEqual((status, refusal["error"]), (400, "Cannot berserk"), "each side has moved")
+        self.request("POST", "/api/board/game/StandIn1/move/d2d4")
+        self.assertLess(self.read_until(stream, self.played(3))["wtime"], start_ms - 90_000,
+                        "a berserk side gets no increment")
+        self.assertGreater(self.read_until(stream, self.played(4))["btime"], start_ms, "Opp gets its 2 s")
+        for clock, penalty in (("60+2", 0), ("600+0", 300_000)):
+            with self.subTest(clock):
+                self.start(SOURCE="arena", CLOCK=clock)
+                self.request("POST", "/api/board/game/StandIn1/berserk")
+                self.assertEqual(self.game.time_left(chess.WHITE), self.game.start_ms - penalty,
+                                 "no penalty under 40 times the increment")
+        for env in ({"SOURCE": "arena", "CLOCK": "0+3"}, {"SOURCE": "lobby"}, {}):
+            with self.subTest(env):
+                self.start(**env)
+                status, refusal = self.request("POST", "/api/board/game/StandIn1/berserk")
+                self.assertEqual((status, refusal["error"]), (400, "Cannot berserk"))
+
+    def test_opp_berserks_before_its_first_move(self):
+        self.start(SOURCE="arena", PLAYER_COLOR="black", OPPONENT_BERSERKS="1")
+        stream = self.open_stream("/api/board/game/stream/StandIn1")
+        start_ms = json.loads(stream.readline())["state"]["btime"]
+        moved = self.read_until(stream, self.played(1))
+        self.assertEqual((moved["wtime"], moved["btime"]), (start_ms - 300_000, start_ms))
+
     def test_the_game_is_exported_for_review_in_san(self):
         self.start(OPPONENT_LEAVES="1", CLAIM_IN="0")
         stream = self.open_stream("/api/board/game/stream/StandIn1")

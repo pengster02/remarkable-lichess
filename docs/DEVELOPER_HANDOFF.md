@@ -4788,6 +4788,30 @@ steps over a minute are the board's e-ink cadence. The backend starts a
 Swiss clock at the deadline itself, a second before lila does; the next
 frame puts that right, so it is left as it is. No app change.
 
+Round 340 added an arena tournament's game to the stand-in (SOURCE=arena),
+so the app's arena path runs end to end against lila's rules: source arena
+and tournamentId StandAr1 in the lists and gameFull; GET
+/api/tournament/StandAr1 with berserkable unless ARENA_NO_BERSERK; an
+arena's first-move time (Game.isTournament: rapid 25 s); a missed first
+move lost by that side (noStart, no aborted line); abort, takeback
+requests, giving time and rematch as in a Swiss game; draws, claims and
+departure notices as in any game. POST .../berserk answers by
+Game.berserkable alone (fewer than two plies, a clock with time to halve;
+"Cannot berserk" otherwise, a finished game included), takes
+Clock.Config.berserkPenalty once, withholds the side's increment and
+streams nothing; OPPONENT_BERSERKS has Opp berserk before its first move.
+Four stand-in tests were added (additive only; all four fail on round
+339's stand-in); the stand-in suite passes 95 tests and 16 subtests. In
+the emulator a missed first move showed "You lost · White didn't move"
+with no Rematch; Game actions offered Berserk and no Abort; Confirm
+Berserk showed "Berserk activated" with my clock at 5:00 (the backend's
+min(own, initial − penalty), which is lila's value since nothing elapses
+before ply 2; the stand-in's start is ten seconds down, so its next frame
+read 4:50), Berserk then left the menu, and after my second move my clock
+had no increment while Opp's had its 5 s. ARENA_NO_BERSERK left Berserk
+out of the menu; as Black Opp's berserk showed as 4:50 on its clock and my
+own berserk at ply 1 worked the same way. No app change was needed.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
