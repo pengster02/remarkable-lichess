@@ -172,6 +172,19 @@ As on Lichess:
   game is over with GAMES leaving another; otherwise it is refused), and
   declining logs the reason given and sends the player challengeDeclined,
   as lila tells both players of a decline.
+- Every game's end is sent on the event stream as gameFinish, with its
+  status and winner, as lila's FinishGame is.
+- OPPONENT_REMATCH (SECONDS, or SECONDS:WITHDRAW) has Opp offer a rematch
+  that many seconds after a game against Opp ends, as lila's RematchOffer:
+  on the event stream only, as a challenge whose ID is the next game's and
+  whose rematchOf names the game over, with the sides swapped; lila keeps
+  offers in its rematch cache, so GET /api/challenge never lists one, and
+  its show answers 404. Accepting it starts that game (with GAMES leaving
+  one to play), declining it answers ok, and WITHDRAW seconds after the
+  offer Opp takes it back; neither of these last two sends an event, as
+  lila's Rematcher.no drops the offer before EventStream looks it up, and
+  an accept after either answers 404. Any game begun otherwise takes the
+  offer away too, here only: the offer's ID is the next game's.
 
 Faults, to see how the app takes them:
 - MOVE_FAILS (comma-separated, such as "429,500,drop,lost") takes the
@@ -608,6 +621,12 @@ class Game:
         self.source = "friend"
         self.ai_level = None
         self.pair_after = float(environ.get("PAIR_AFTER") or 2)
+        # Opp's rematch offer after a game against it ends, as lila's
+        # RematchOffer, while it stands.
+        rematch = (environ.get("OPPONENT_REMATCH") or "").split(":")
+        self.rematch_after = float(rematch[0]) if rematch[0] else None
+        self.rematch_withdraw = float(rematch[1]) if len(rematch) > 1 and rematch[1] else None
+        self.rematch_offer = None
         cut = environ.get("CHALLENGE_CUT_AFTER")
         self.challenge_cut_after = float(cut) if cut else None
         # The game's clock in seconds, start+increment as Lichess writes it,
@@ -905,6 +924,9 @@ class Game:
                 self.roll_over()
             game_id = game_id or f"StandIn{len(self.past) + 1}"
             self.started, self.source, self.ai_level, self.id = True, source, ai_level, game_id
+            # Opp's rematch offer goes with any game begun otherwise (its ID
+            # would be the next game's).
+            self.rematch_offer = None
             self.me = chess.BLACK if color == "black" else chess.WHITE
             if self.days:
                 self.start_turn()
@@ -994,6 +1016,55 @@ class Game:
             canceled = self.cancel_sent(challenge_id)
         print(f"challenge {challenge_id} canceled" if canceled
               else f"lost cancel of challenge {challenge_id} found nothing to cancel", flush=True)
+
+    def offer_rematch(self, game_id):
+        """Opp's rematch offer for the game over, as lila's EventStream makes
+        one up from its rematch cache: a challenge on the next game's ID,
+        with the sides swapped, sent on the event stream only."""
+        with self.lock:
+            if self.id != game_id or self.status == "started":
+                return
+            offer_id = f"StandIn{len(self.past) + 2}"
+            self.rematch_offer = {
+                "id": offer_id, "url": f"http://127.0.0.1/{offer_id}", "status": "created",
+                "challenger": {"id": "opp", "name": "Opp", "rating": 1580, "online": True},
+                "destUser": {"id": "me", "name": "Me", "rating": 1605, "online": True},
+                "variant": self.variant(), "rated": False, "speed": self.speed,
+                "timeControl": self.clock_terms, "color": self.side(self.me), "finalColor": self.side(self.me),
+                "perf": {"name": PERF_NAMES[self.speed]}, "direction": "in", "rematchOf": game_id,
+                **({"initialFen": self.initial_fen} if self.variant()["key"] == "fromPosition" else {})}
+            self.push(EVENT_STREAM, {"type": "challenge", "challenge": self.rematch_offer,
+                                     "compat": {"bot": False, "board": True}})
+        print(f"Opp offers a rematch of {game_id}: {offer_id}", flush=True)
+        if self.rematch_withdraw is not None:
+            withdrawal = threading.Timer(self.rematch_withdraw, self.withdraw_rematch, (offer_id,))
+            withdrawal.daemon = True
+            withdrawal.start()
+
+    def withdraw_rematch(self, offer_id):
+        """Opp takes its offer back: gone, with no event (lila's Rematcher.no
+        drops it before EventStream looks it up)."""
+        with self.lock:
+            if not self.rematch_offer or self.rematch_offer["id"] != offer_id:
+                return
+            self.rematch_offer = None
+        print(f"Opp withdraws its rematch offer {offer_id}", flush=True)
+
+    def answer_rematch(self, offer_id, answer):
+        """The player's answer to Opp's rematch offer, as lila's
+        rematchAccept and rematchDecline: None if no such offer stands, else
+        whether it was taken (False: one game at a time, GAMES per run)."""
+        with self.lock:
+            if not self.rematch_offer or self.rematch_offer["id"] != offer_id:
+                return None
+            if answer == "accept" and not self.can_start():
+                return False
+            self.rematch_offer = None
+            color = self.side(not self.me)
+        print(f"rematch {offer_id} {'accepted' if answer == 'accept' else 'declined'}", flush=True)
+        if answer == "accept":
+            self.start(self.source, game_id=offer_id, color=color)
+        return True
 
     def withdraw_incoming(self):
         with self.lock:
@@ -1092,6 +1163,14 @@ class Game:
         self.status = status
         self.winner = winner
         self.charge(increment=False)
+        # lila's FinishGame, on the event stream as gameFinish.
+        self.push(EVENT_STREAM, {"type": "gameFinish", "game": dict(
+            self.listed(), id=self.id, compat={"board": True, "bot": False}, isMyTurn=False,
+            status={"id": STATUS_IDS.get(status, 30), "name": status}, **({"winner": winner} if winner else {}))})
+        if self.rematch_after is not None and not self.ai_level:
+            offer = threading.Timer(self.rematch_after, self.offer_rematch, (self.id,))
+            offer.daemon = True
+            offer.start()
         for seconds, text in self.sayings_after:
             later = threading.Timer(seconds, self.say_after, (text, self.id))
             later.daemon = True
@@ -1838,6 +1917,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, shown) if shown else self.reply(404, {"error": "Not found"})
         if (self.command == "POST" and len(parts) == 5 and parts[1:3] == ["api", "challenge"]
                 and parts[4] in ("accept", "decline")):
+            taken = game.answer_rematch(parts[3], parts[4])
+            if taken is not None:
+                return (self.reply(200, {"ok": True}) if taken else
+                        self.refuse("This stand-in plays one game at a time, GAMES per run; start it again with more GAMES"))
             return self.answer_incoming(parts[3], parts[4], urllib.parse.parse_qs(body.decode()))
         if self.command == "POST" and self.new_game(key, urllib.parse.parse_qs(body.decode())):
             return None

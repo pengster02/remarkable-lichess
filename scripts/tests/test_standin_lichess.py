@@ -1382,5 +1382,54 @@ class StandinLichessTest(unittest.TestCase):
         self.read_until(again, self.played(2))
 
 
+    def test_a_games_end_is_sent_as_game_finish_and_opp_offers_a_rematch_as_lila_does(self):
+        # lila's FinishGame reaches the event stream as gameFinish; its
+        # RematchOffer as a challenge on the next game's ID, naming the game
+        # over, which no challenge read lists.
+        self.start(GAMES="2", OPPONENT_RESIGNS="1", OPPONENT_REMATCH="0.2")
+        events = self.open_stream("/api/stream/event")
+        self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+        finish = self.read_until(events, lambda line: line.get("type") == "gameFinish")["game"]
+        self.assertEqual((finish["id"], finish["status"]["name"], finish["winner"]), ("StandIn1", "resign", "white"))
+        offer = self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"]
+        self.assertEqual((offer["id"], offer["rematchOf"], offer["challenger"]["id"], offer["destUser"]["id"]),
+                         ("StandIn2", "StandIn1", "opp", "me"))
+        self.assertEqual(offer["finalColor"], "white", "Opp takes the player's side")
+        self.assertEqual(self.request("GET", "/api/challenge")[1], {"in": [], "out": []})
+        self.assertEqual(self.request("GET", "/api/challenge/StandIn2/show")[0], 404)
+        self.assertEqual(self.request("POST", "/api/challenge/StandIn2/accept"), (200, {"ok": True}))
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual((start["id"], start["color"]), ("StandIn2", "black"))
+        self.assertEqual(self.request("POST", "/api/challenge/StandIn2/accept")[0], 404, "taken")
+
+    def test_opps_rematch_offer_taken_back_or_declined_sends_nothing_and_cannot_be_accepted(self):
+        # lila's Rematcher.no drops the offer before EventStream looks it
+        # up, so neither a decline nor a withdrawal is told; a game begun
+        # otherwise takes it away too (here only: its ID is the next game's).
+        for answer in ("withdraw", "decline", "another game"):
+            with self.subTest(answer):
+                self.start(GAMES="3", OPPONENT_RESIGNS="1",
+                           OPPONENT_REMATCH="0.1:0.3" if answer == "withdraw" else "0.1")
+                events = self.open_stream("/api/stream/event")
+                self.request("POST", "/api/board/game/StandIn1/move/e2e4")
+                offer = self.read_until(events, lambda line: line.get("type") == "challenge")["challenge"]
+                if answer == "decline":
+                    self.assertEqual(self.request("POST", f"/api/challenge/{offer['id']}/decline"),
+                                     (200, {"ok": True}))
+                elif answer == "withdraw":
+                    deadline = time.monotonic() + WAIT
+                    while time.monotonic() < deadline and self.game.rematch_offer is not None:
+                        time.sleep(0.05)
+                else:
+                    status, started = self.request("POST", "/api/challenge/ai", b"level=1")
+                    self.assertEqual((status, started["id"]), (201, "StandIn2"))
+                self.assertIsNone(self.game.rematch_offer)
+                self.assertEqual(self.request("POST", f"/api/challenge/{offer['id']}/accept")[0], 404)
+                if answer != "another game":
+                    self.assertEqual(self.request("GET", "/api/account/playing?nb=50")[1]["nowPlaying"], [])
+                    status, started = self.request("POST", "/api/challenge/ai", b"level=1")
+                    self.assertEqual((status, started["id"]), (201, "StandIn2"), "the next game is still to play")
+
+
 if __name__ == "__main__":
     unittest.main()

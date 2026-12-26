@@ -4653,6 +4653,28 @@ withdrawal: no field tells a row the backend is still withdrawing from one
 the account sent, so a backend item under "Highest-value remaining work"
 proposes one. No app code changed.
 
+Round 334 closed two gaps between the stand-in and lila's event stream.
+The stand-in now sends gameFinish at every game's end, as lila's
+FinishGame does, and OPPONENT_REMATCH has Opp offer a rematch as lila's
+RematchOffer does: a challenge on the next game's ID, naming the game
+over, with the sides swapped, on the event stream only. GET /api/challenge
+never lists it, a decline or Opp's withdrawal sends no event, and an
+accept after either answers 404. Two new tests in
+scripts/tests/test_standin_lichess.py pin this; they fail on the stand-in
+before the change. In the emulator, the offer turned the result card's
+Rematch into Accept rematch, and accepting it opened the next game on the
+offer's ID with the sides swapped. After Opp withdrew, Accept rematch said
+"This rematch offer is no longer available." and the button went back to
+Rematch, and Home was clean. Home also listed an offer withdrawn before
+the player looked, as the handoff says it would, until Accept was tapped;
+then the row left and the card said the same. Decline took the row away
+with no card. With the player's own Rematch waiting on New game, Opp's
+offer arrived, Opp accepted the challenge, and the board opened. The
+stand-in drops Opp's offer when any other game begins, so a later seek
+cannot take its ID. Before this change, a correspondence game Opp resigned
+while Home showed kept its row as Their move for 25 s; with gameFinish the
+row left within seconds, as it does against Lichess. No app code changed.
+
 Full suite with round 332: 4,759 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
