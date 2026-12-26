@@ -4561,6 +4561,37 @@ Sent challenges, with Withdraw, as the backend reads it from Lichess's
 list of challenges; with PAIR_AFTER=18 the friend's accept, 18.2 s after
 Send challenge, opened its board over Home with a 1,008 ms hold.
 
+Round 330 found a stand-in gap that hid three backend paths from the
+emulator. The backend reads a sent challenge's status (GET
+/api/challenge/ID/show) before Withdraw on Home, before its own withdrawal
+of a challenge whose connection dropped, and every 60 s while New game
+waits, since a cancel would abort the game of a challenge just accepted.
+The stand-in had no such route, and its 404 reads as a challenge Lichess
+no longer holds. So after a lost challenge (CREATE_FAILS=lost) Withdraw on
+Home dropped the row and sent no cancel, and the friend's accept 18 s
+later still started the game; a challenge waiting over 60 s would have
+been called canceled. The app was right: lila shows an open challenge as
+"created". The stand-in now answers the route with each challenge's status
+(created, then accepted, declined or canceled), and Withdraw read it and
+sent POST …/cancel; nothing opened when the friend's answer came due.
+
+Round 330 also added CHALLENGE_CUT_AFTER, which cuts a challenge's
+connection after Lichess sent its JSON, as a dropped Wi-Fi ends the wait;
+lila keeps the challenge. Cut 3 s in, New game showed "Checking if the
+game started…" and the backend read the status and withdrew it at once;
+Home showed no sent challenge, and no game started at the friend's 12 s.
+With the stand-in frozen 3 s after Send challenge and resumed at 110 s,
+New game gave up at the backend's 75 s idle limit and said "Lost the
+challenge connection. It is withdrawn once Lichess can be reached, unless
+the game started." Home listed the challenge with Withdraw while Lichess
+was silent; within 8 s of the resume the backend's retry read the status
+and cancelled it, and the friend's answer due at 150 s never came. No app
+code changed. scripts/tests/test_standin_lichess.py gains
+test_a_challenges_status_is_shown_as_lila_shows_it and
+test_a_challenge_cut_off_stays_and_is_answered_unless_withdrawn
+(additive); the first fails on the old stand-in with the 404, and the 71
+script tests pass.
+
 Full suite with round 328: 4,751 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 

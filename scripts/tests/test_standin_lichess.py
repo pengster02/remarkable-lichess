@@ -706,6 +706,61 @@ class StandinLichessTest(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/challenge")[1]["out"], [])
         self.assertFalse(self.game.started, "a withdrawn challenge is never answered")
 
+    def test_a_challenges_status_is_shown_as_lila_shows_it(self):
+        # The app reads a sent challenge's status before withdrawing it
+        # (a cancel would abort the game of one just accepted), so an open
+        # one must show "created", or the withdrawal is never sent.
+        self.start(NO_GAME="1", PAIR_AFTER="5")
+        sent = self.post_stream("/api/challenge/Friend", {"rated": "false", "keepAliveStream": "true"})
+        challenge = json.loads(sent.readline())
+        self.assertEqual(self.request("GET", f"/api/challenge/{challenge['id']}/show"), (200, challenge))
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/cancel")[0], 200)
+        shown = self.request("GET", f"/api/challenge/{challenge['id']}/show")[1]
+        self.assertEqual((shown["id"], shown["status"]), (challenge["id"], "canceled"))
+        self.assertEqual(self.request("GET", "/api/challenge/Nothing1/show")[0], 404)
+
+        self.game.pair_after = 0.3
+        for answer, status in (("decline", "declined"), ("accept", "accepted")):
+            self.game.challenge_answer = answer
+            sent = self.post_stream("/api/challenge/Friend", {"rated": "false", "keepAliveStream": "true"})
+            challenge = json.loads(sent.readline())
+            self.assertEqual(self.lines(sent), [{"done": status}])
+            self.assertEqual(self.request("GET", f"/api/challenge/{challenge['id']}/show")[1]["status"], status)
+
+        self.start(NO_GAME="1", INCOMING="stay")
+        challenge = self.request("GET", "/api/challenge")[1]["in"][0]
+        self.assertEqual(self.request("GET", f"/api/challenge/{challenge['id']}/show"), (200, challenge))
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/accept")[0], 200)
+        self.assertEqual(self.request("GET", f"/api/challenge/{challenge['id']}/show")[1]["status"], "accepted")
+
+    def test_a_challenge_cut_off_stays_and_is_answered_unless_withdrawn(self):
+        # A dropped connection ends the wait without a done line; lila keeps
+        # the challenge, as for any it was hung up on. Only the first is cut.
+        self.start(NO_GAME="1", PAIR_AFTER="1.5", CHALLENGE_CUT_AFTER="0.5")
+        events = self.open_stream("/api/stream/event")
+        sent = self.post_stream("/api/challenge/Friend", {"rated": "false", "keepAliveStream": "true"})
+        challenge = json.loads(sent.readline())
+        with self.assertRaises((ConnectionError, http.client.HTTPException, ValueError, OSError)):
+            self.lines(sent)
+        self.assertEqual(self.request("GET", "/api/challenge")[1]["out"], [challenge], "Lichess still holds it")
+        self.assertEqual(self.request("GET", f"/api/challenge/{challenge['id']}/show")[1]["status"], "created")
+        start = self.read_until(events, lambda line: line.get("type") == "gameStart")["game"]
+        self.assertEqual(start["id"], challenge["id"])
+
+        self.start(NO_GAME="1", PAIR_AFTER="1.5", CHALLENGE_CUT_AFTER="0.5")
+        sent = self.post_stream("/api/challenge/Friend", {"rated": "false", "keepAliveStream": "true"})
+        challenge = json.loads(sent.readline())
+        with self.assertRaises((ConnectionError, http.client.HTTPException, ValueError, OSError)):
+            self.lines(sent)
+        self.assertEqual(self.request("POST", f"/api/challenge/{challenge['id']}/cancel")[0], 200)
+        time.sleep(1.5)
+        self.assertFalse(self.game.started, "a withdrawn challenge is never answered")
+        self.assertEqual(self.request("GET", f"/api/challenge/{challenge['id']}/show")[1]["status"], "canceled")
+        self.game.pair_after = 0.3
+        sent = self.post_stream("/api/challenge/Friend", {"rated": "false", "keepAliveStream": "true"})
+        json.loads(sent.readline())
+        self.assertEqual(self.lines(sent), [{"done": "accepted"}], "only the first challenge is cut")
+
     def test_an_incoming_challenge_is_listed_then_accepted(self):
         self.start(NO_GAME="1", INCOMING="stay", CLOCK="180+2")
         listed = self.request("GET", "/api/challenge")[1]["in"]

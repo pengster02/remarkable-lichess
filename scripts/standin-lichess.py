@@ -90,6 +90,10 @@ As on Lichess:
   (accept, the default, or decline), unless the app cancels it first; one
   the app hangs up on stays listed and is answered all the same, as lila
   keeps it (a correspondence one for two weeks).
+  GET /api/challenge/ID/show answers a challenge's JSON as lila does, with
+  its status: "created" while it waits, then "accepted", "declined" or
+  "canceled" (the app reads it before a withdrawal, since a cancel would
+  abort the game of a challenge just accepted); an id never sent is 404.
   A sent challenge is listed with the terms asked, as lila lists it (its
   timeControl, "show" such as "1.5+3", and speed). Whatever else was asked,
   the game is unrated, on the CLOCK below, with the player on the side the
@@ -192,6 +196,10 @@ Faults, to see how the app takes them:
   computer game starts the game a second after the hang-up or 504; such a
   challenge is still listed as sent, and answered as CHALLENGE_ANSWER says
   after PAIR_AFTER.
+- CHALLENGE_CUT_AFTER (seconds) cuts the connection of the first challenge
+  the player sends that long after Lichess sent its JSON, as a dropped
+  Wi-Fi ends the wait; lila keeps the challenge, as for any it was hung up
+  on, and answers it after PAIR_AFTER unless the app cancels it.
 - LOOKUP_FAILS does the same to the first cloud evaluations and opening
   explorer reads; a "lost" or "gateway" one is a read, so nothing follows.
 - CHAT_READ_FAILS does the same to the first chat reads (GET .../chat),
@@ -586,6 +594,8 @@ class Game:
         self.source = "friend"
         self.ai_level = None
         self.pair_after = float(environ.get("PAIR_AFTER") or 2)
+        cut = environ.get("CHALLENGE_CUT_AFTER")
+        self.challenge_cut_after = float(cut) if cut else None
         # The game's clock in seconds, start+increment as Lichess writes it,
         # or days per move.
         clock = environ.get("CLOCK") or "600+0"
@@ -619,6 +629,8 @@ class Game:
         # the player withdrew (by id), and whether the seek was withdrawn.
         self.outgoing = []
         self.withdrawn = set()
+        # Every challenge answered or withdrawn, by id, with its status.
+        self.settled = {}
         self.challenges_sent = 0
         # Opp's challenge to the player while it waits for an answer.
         incoming = environ.get("INCOMING") or ""
@@ -923,6 +935,7 @@ class Game:
             challenge, self.incoming = self.incoming, None
             if challenge is None:
                 return
+            self.settled[challenge["id"]] = dict(challenge, status="canceled")
             self.push(EVENT_STREAM, {"type": "challengeCanceled", "challenge": dict(challenge, status="canceled")})
         print(f"Opp withdraws challenge {challenge['id']}", flush=True)
 
@@ -1453,12 +1466,13 @@ class Handler(BaseHTTPRequestHandler):
                     game.streams[path].remove(write)
                 game.board_ends.pop(write, None)
 
-    def hold(self, first, withdrawn, settle, abandon):
+    def hold(self, first, withdrawn, settle, abandon, cut_after=None):
         """Holds a long poll open as lila holds a seek or a challenge's
         keepAliveStream: first (if any), then an empty line now and then for
         PAIR_AFTER seconds, unless withdrawn() turns true first. settle(gone)
         then gives the last lines before the end, gone saying whether it was
-        withdrawn; abandon() runs instead if the app hung up."""
+        withdrawn; abandon() runs instead if the app hung up, or once the
+        connection is cut cut_after seconds in (if given)."""
         self.send_response(200)
         self.send_header("content-type", "application/x-ndjson")
         self.send_header("transfer-encoding", "chunked")
@@ -1472,8 +1486,14 @@ class Handler(BaseHTTPRequestHandler):
             if first is not None:
                 write((json.dumps(first) + "\n").encode())
             deadline = time.monotonic() + self.game.pair_after
+            cut_at = None if cut_after is None else time.monotonic() + cut_after
             while time.monotonic() < deadline and not withdrawn():
                 time.sleep(0.25)
+                if cut_at is not None and time.monotonic() >= cut_at:
+                    print(f"{self.path} cut", flush=True)
+                    self.hang_up()
+                    abandon()
+                    return None
                 write(b"\n")
             for line in settle(withdrawn()):
                 write((json.dumps(line) + "\n").encode())
@@ -1560,12 +1580,17 @@ class Handler(BaseHTTPRequestHandler):
         def answer(withdrawn):
             drop()
             if withdrawn:
+                with game.lock:
+                    game.settled[challenge["id"]] = dict(challenge, status="canceled")
                 return [{"done": "canceled"}]
             print(f"{user} answers {challenge['id']}: {game.challenge_answer}", flush=True)
             if game.challenge_answer == "accept":
+                with game.lock:
+                    game.settled[challenge["id"]] = dict(challenge, status="accepted")
                 game.start("friend", game_id=challenge["id"], color=challenge["finalColor"])
                 return [{"done": "accepted"}]
             with game.lock:
+                game.settled[challenge["id"]] = dict(challenge, status="declined")
                 game.push(EVENT_STREAM, {"type": "challengeDeclined", "challenge": dict(
                     challenge, status="declined", declineReason="I'm not accepting challenges at the moment.",
                     declineReasonKey="generic")})
@@ -1592,7 +1617,9 @@ class Handler(BaseHTTPRequestHandler):
             print(f"challenge {challenge['id']} left open", flush=True)
             threading.Timer(max(0.0, answer_at - time.monotonic()),
                             lambda: challenge["id"] in game.withdrawn or answer(False)).start()
-        return not self.hold(challenge, lambda: challenge["id"] in game.withdrawn, answer, left)
+        with game.lock:
+            cut_after, game.challenge_cut_after = game.challenge_cut_after, None
+        return not self.hold(challenge, lambda: challenge["id"] in game.withdrawn, answer, left, cut_after)
 
     def answer_incoming(self, challenge_id, answer, form):
         """The player's accept or decline of Opp's challenge."""
@@ -1602,6 +1629,7 @@ class Handler(BaseHTTPRequestHandler):
             refused = challenge is not None and answer == "accept" and not game.can_start()
             if challenge is not None and not refused:
                 game.incoming = None
+                game.settled[challenge_id] = dict(challenge, status="accepted" if answer == "accept" else "declined")
         if challenge is None:
             return self.reply(404, {"error": "Not found"})
         if refused:
@@ -1733,9 +1761,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(404, {"error": "Not found"})
                 game.withdrawn.add(parts[3])
                 game.outgoing.remove(sent[0])
+                game.settled[parts[3]] = dict(sent[0], status="canceled")
                 game.push(EVENT_STREAM, {"type": "challengeCanceled", "challenge": dict(sent[0], status="canceled")})
             print(f"challenge {parts[3]} canceled", flush=True)
             return self.reply(200, {"ok": True})
+        if self.command == "GET" and len(parts) == 5 and parts[1:3] == ["api", "challenge"] and parts[4] == "show":
+            with game.lock:
+                waiting = [challenge for challenge in game.outgoing if challenge["id"] == parts[3]]
+                if game.incoming and game.incoming["id"] == parts[3]:
+                    waiting.append(game.incoming)
+                shown = waiting[0] if waiting else game.settled.get(parts[3])
+            return self.reply(200, shown) if shown else self.reply(404, {"error": "Not found"})
         if (self.command == "POST" and len(parts) == 5 and parts[1:3] == ["api", "challenge"]
                 and parts[4] in ("accept", "decline")):
             return self.answer_incoming(parts[3], parts[4], urllib.parse.parse_qs(body.decode()))
