@@ -4517,6 +4517,40 @@ seek with DELETE /api/board/seek only once Lichess has answered it, so one
 whose answer was lost stays in lila's pool until lila sees the hang-up;
 withdrawing that one too is a backend change.
 
+Round 328 put a friend challenge whose answer was lost through the
+emulator. With CREATE_FAILS=lost the stand-in hangs up the challenge's
+POST before an answer and the friend accepts it after PAIR_AFTER, as one
+can on Lichess, which keeps a real-time challenge about 20 s after its
+request's stream stops. New game said "The connection to Lichess failed.
+Try again." and the game, waiting on the player's first move, never
+opened: the backend learns no challenge id before the answer, so it
+reports a plain ChallengeCreateFailed and keeps nothing on Home. New game
+now remembers a real-time challenge whose failure names no wait, as it
+remembers a seek whose answer was lost (round 327): a start within 20 s
+against the player typed (Lichess names are case-blind), on the
+challenge's speed, rating and colour where Lichess gives them, and not a
+lobby or event pairing, opens once through main.qml, with the hold. An
+accept announced before the failure opens on the failure itself, and the
+hold after a reply covers it. A new challenge or another account forgets
+it; a correspondence challenge is not remembered and its game waits on
+Home as any other. In the emulator the game opened 2.16 s after Send
+challenge, and for a challenge answered 504 by the gateway
+(CREATE_FAILS=gateway) 2.17 s after; the holds ran 1,010 and 1,042 ms.
+
+tst_app_message_routing.qml gains
+test_aChallengeWhoseAnswerWasLostOpensTheFriendsAccept, with rows for an
+accept after the failure, before it and once the player went Home, and for
+another player, other terms, a lobby pairing, a start past the window, a
+refusal naming a wait and a correspondence challenge, and
+test_aNewChallengeForgetsTheLostOne; tst_unasked_board.qml gains
+test_aLostChallengesAcceptHoldsTheTap for both orders. Before the fix the
+three opening rows, the window row and the new-challenge test fail.
+Dropping the hold after a reply, matching the name case for case, letting
+a lobby pairing match or dropping the wait check each fails a row. An open
+link whose answer is lost needs nothing: nobody has its link, so no game
+can start from it. The stand-in has no open links, so the emulator did not
+run one.
+
 Full suite with round 327: 4,739 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 

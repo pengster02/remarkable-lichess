@@ -1235,6 +1235,17 @@ Rectangle {
         if (SeekMemory.takeClosedSeekMatch(msg)) root.openGame(msg.game_id, true)
     }
 
+    // The friend's accept of a real-time challenge whose answer was lost
+    // (SeekMemory.lostChallenge), on the same terms as a closed seek's match.
+    function openLostChallengeMatch(msg) {
+        if (msg.board_supported === false) return
+        var item = screenLoader.item
+        if (item && item.hasOwnProperty("seekPreferences") &&
+                (item.waiting || item.pendingAction.length > 0 || item.showingShare)) return
+        if (String(screenLoader.source).endsWith("BoardScreen.qml")) return
+        if (SeekMemory.takeLostChallengeMatch(msg)) root.openGame(msg.game_id, true)
+    }
+
     // An arena, Swiss or simul pairs the next game while the last result
     // shows, and a player who does not move in time loses it (lila
     // Game.timeForFirstMove). Lichess takes its players from the finished
@@ -1824,6 +1835,7 @@ Rectangle {
                 }
                 if (newStart) {
                     root.openClosedSeekMatch(msg)
+                    root.openLostChallengeMatch(msg)
                     root.followEventPairing(msg)
                 }
                 if (msg.type === "GameStarted") root.holdTapsIfBoardTookOver(accountScreen)
@@ -1943,9 +1955,11 @@ Rectangle {
                 if (replyScreen && replyScreen.handleMessage) {
                     replyScreen.handleMessage(msg)
                 }
-                // A friend's accept, or a seek Lichess paired before saying
-                // it was posted: a board under a finger meant for New game.
-                if (msg.type === "ChallengeResolved" || msg.type === "SeekCreated")
+                // A friend's accept, also one announced before a challenge's
+                // answer was lost, or a seek Lichess paired before saying it
+                // was posted: a board under a finger meant for New game.
+                if (msg.type === "ChallengeResolved" || msg.type === "SeekCreated" ||
+                        msg.type === "ChallengeCreateFailed")
                     root.holdTapsIfBoardTookOver(replyScreen)
             } else if (msg.type === "GameExportCooldown") {
                 gameExportCooldown.extend(msg.retry_after_ms)

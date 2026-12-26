@@ -12012,6 +12012,92 @@ TestCase {
         compare(SeekMemory.closedSeek, null)
     }
 
+    function friendStart(gameId, speed, extra) {
+        return Object.assign({type: "GameStarted", game_id: gameId, from_realtime_lobby: false,
+                              board_supported: true, speed: speed, rated: false,
+                              home_game: {game_id: gameId, opponent_name: "Opponent", is_my_turn: true}}, extra || {})
+    }
+
+    function test_aChallengeWhoseAnswerWasLostOpensTheFriendsAccept_data() {
+        return [
+            {tag: "accepted after the failure", opens: true},
+            {tag: "accepted before the failure", before: true, opens: true},
+            {tag: "accepted once the player went Home", home: true, opens: true},
+            {tag: "another player", start: {home_game: {game_id: "friend01", opponent_name: "Someone"}}, opens: false},
+            {tag: "other terms", start: {rated: true}, opens: false},
+            {tag: "a lobby pairing", start: {from_lobby: true, from_realtime_lobby: true}, opens: false},
+            {tag: "after the window", late: true, opens: false},
+            {tag: "refused with a wait", wait: true, opens: false},
+            {tag: "by correspondence", days: true, opens: false}
+        ]
+    }
+
+    // A real-time challenge whose answer was lost may still have reached
+    // Lichess, which keeps it about 20 s after the request's stream stops
+    // (round 328). The friend's accept starts a game waiting on the first
+    // move, so a start against that player on the challenge's terms opens,
+    // whether it came before the failure or soon after; once, and not for
+    // another player, other terms, a refusal naming a wait or a
+    // correspondence challenge, which waits on Home as any other game.
+    function test_aChallengeWhoseAnswerWasLostOpensTheFriendsAccept(data) {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        findChild(seek, "usernameField").text = "opponent"
+        seek.selectMode("challenge")
+        if (data.days) seek.correspondence = true
+        var speed = data.days ? "correspondence" : seek.speedKey(seek.clockMinutes, seek.clockIncrement)
+        seek.submitChallenge()
+        var request = seek.matchRequestId
+        compare(seek.pendingAction, "challenge")
+        var sent = endpoint.sentMessages.length
+        if (data.before) endpoint.reply(friendStart("friend01", speed, data.start))
+        verify(String(screen.source).endsWith("SeekScreen.qml"))
+        endpoint.reply(data.wait
+            ? {type: "ChallengeCreateFailed", request_id: request, retry_after_ms: 60000,
+               message: "Lichess is limiting challenges. Try again in 60s."}
+            : {type: "ChallengeCreateFailed", request_id: request, message: "The connection to Lichess failed. Try again."})
+        if (!data.before) {
+            if (data.home) {
+                app.navigateTo("HomeScreen.qml")
+                verify(String(screen.source).endsWith("HomeScreen.qml"))
+            }
+            if (data.late) SeekMemory.lostChallenge.until = Date.now() - 1
+            endpoint.reply(friendStart("friend01", speed, data.start))
+        }
+        var resumed = endpoint.sentMessages.slice(sent).filter(function(message) { return message.type === "ResumeGame" })
+        if (!data.opens) {
+            verify(!String(screen.source).endsWith("BoardScreen.qml"))
+            compare(resumed, [])
+            return
+        }
+        verify(String(screen.source).endsWith("BoardScreen.qml"))
+        compare(app.selectedGameId, "friend01")
+        compare(resumed, [{type: "ResumeGame", game_id: "friend01"}])
+        // Taken once: a later start against the same player is a new game.
+        compare(SeekMemory.lostChallenge, null)
+        app.navigateTo("HomeScreen.qml")
+        endpoint.reply(friendStart("friend02", speed))
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+    }
+
+    // A new challenge replaces the lost one: the old one's accept no longer
+    // opens a board over the new request.
+    function test_aNewChallengeForgetsTheLostOne() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        findChild(seek, "usernameField").text = "opponent"
+        seek.selectMode("challenge")
+        seek.submitChallenge()
+        endpoint.reply({type: "ChallengeCreateFailed", request_id: seek.matchRequestId,
+                        message: "The connection to Lichess failed. Try again."})
+        verify(SeekMemory.lostChallenge !== null)
+        seek.submitChallenge()
+        compare(SeekMemory.lostChallenge, null)
+        compare(seek.pendingAction, "challenge")
+    }
+
     // A post with no answer stops holding New game back once its lifetime
     // runs out; the hold's message goes then, not at the next tap.
     function test_theHoldMessageGoesWhenTheHoldEnds() {

@@ -122,6 +122,45 @@ function takeClosedSeekMatch(game, now) {
     return true
 }
 
+// A real-time challenge whose answer was lost, {terms, until}: Lichess
+// keeps a challenge for about 20 s after its request's stream stops, so the
+// friend may still accept it, and the game then waits on the first move.
+// A start against that player on the challenge's terms within
+// closedSeekWindowMs opens, as a closed seek's late match does.
+var lostChallenge = null
+
+// Whether a start fits a challenge's terms: not a lobby or event pairing,
+// against the player challenged (Lichess names are case-blind), and the
+// challenge's clock speed, rated and color where Lichess gives them.
+function lostChallengeMatches(terms, game) {
+    var summary = game.home_game
+    var opponent = summary && typeof summary.opponent_name === "string" ? summary.opponent_name : ""
+    return !!terms && game.from_lobby !== true && game.from_realtime_lobby !== true && !game.paired_event &&
+        opponent.length > 0 && opponent.toLowerCase() === terms.opponent.toLowerCase() &&
+        (typeof game.rated !== "boolean" || game.rated === terms.rated) &&
+        (!game.color || terms.color === "random" || game.color === terms.color) &&
+        (!game.speed || game.speed === terms.speed)
+}
+
+function rememberLostChallenge(terms, now) {
+    lostChallenge = terms
+        ? {terms: Object.assign({}, terms), until: (now === undefined ? Date.now() : now) + closedSeekWindowMs}
+        : null
+}
+
+// Taken once, like the closed seek.
+function takeLostChallengeMatch(game, now) {
+    if (!lostChallenge) return false
+    var at = now === undefined ? Date.now() : now
+    if (at > lostChallenge.until || at < lostChallenge.until - closedSeekWindowMs) {
+        lostChallenge = null
+        return false
+    }
+    if (!lostChallengeMatches(lostChallenge.terms, game)) return false
+    lostChallenge = null
+    return true
+}
+
 function rememberPostingSeek(requestId, days, now) {
     posting = posting.filter(function(known) { return known.requestId !== requestId })
         .concat([{requestId: requestId, days: days, sentAt: now === undefined ? Date.now() : now}])
@@ -213,4 +252,5 @@ function reset() {
     failedPost = null
     queued = null
     closedSeek = null
+    lostChallenge = null
 }

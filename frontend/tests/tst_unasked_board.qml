@@ -205,6 +205,40 @@ TestCase {
         verify(guardRunning())
     }
 
+    function test_aLostChallengesAcceptHoldsTheTap_data() {
+        return [{tag: "accepted after the failure", before: false}, {tag: "accepted before it", before: true}]
+    }
+
+    // A challenge whose answer was lost: the friend's accept opens its board
+    // on the failure, or on the game's start soon after (round 328).
+    function test_aLostChallengesAcceptHoldsTheTap(data) {
+        openApp()
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        findChild(seek, "usernameField").text = "opponent"
+        seek.selectMode("challenge")
+        seek.submitChallenge()
+        var start = {type: "GameStarted", game_id: "lost01", from_realtime_lobby: false, board_supported: true,
+                     speed: seek.speedKey(seek.clockMinutes, seek.clockIncrement), rated: false,
+                     home_game: {game_id: "lost01", opponent_name: "Opponent", is_my_turn: true}}
+        if (data.before) endpoint.reply(start)
+        verify(onScreen("SeekScreen.qml"))
+        endpoint.reply({type: "ChallengeCreateFailed", request_id: seek.matchRequestId,
+                        message: "The connection to Lichess failed. Try again."})
+        if (!data.before) {
+            verify(onScreen("SeekScreen.qml"))
+            endpoint.reply(start)
+        }
+        verify(onScreen("BoardScreen.qml"))
+        verify(guardRunning())
+        drawnBoard("lost01")
+        fingerTap(centre(square("e2")))
+        compare(screen.item.selectedSquare, "", "a piece is not picked up")
+        guardEnds()
+        fingerTap(centre(square("e2")))
+        compare(screen.item.selectedSquare, "e2")
+    }
+
     function test_aFriendsAcceptWhileNewGameWaitsHoldsTheTap() {
         openApp()
         app.navigateTo("SeekScreen.qml")

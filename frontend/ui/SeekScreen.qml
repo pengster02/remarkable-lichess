@@ -44,6 +44,11 @@ Rectangle {
     // Account events can arrive before the challenge ID. Saving only the first
     // could miss the match, and an account-wide cache would outlive this request.
     property var directGameStartIds: []
+    // Those starts themselves, and a real-time challenge's terms
+    // {opponent, rated, color, speed}: a challenge whose answer was lost
+    // opens its friend's accept (SeekMemory.lostChallenge).
+    property var directGameStarts: []
+    property var challengeTerms: null
     property string challengeConnectionError: ""
     property int matchRequestId: 0
     property string seekMatchBeforeAckId: ""
@@ -673,6 +678,8 @@ Rectangle {
         waiting = false
         waitingChallengeGameId = ""
         directGameStartIds = []
+        directGameStarts = []
+        challengeTerms = null
         challengeConnectionError = ""
         matchRequestId = 0
         seekMatchBeforeAckId = ""
@@ -851,6 +858,9 @@ Rectangle {
         waitingLabel = "Sending challenge…"
         formError = ""
         waitingChallengeByCorrespondence = correspondenceActive
+        challengeTerms = correspondenceActive ? null
+            : {opponent: username, rated: rated, color: selectedColor, speed: speedKey(clockMinutes, clockIncrement)}
+        SeekMemory.rememberLostChallenge(null)
         pendingAction = "challenge"
         backendSender(Object.assign({
             type: "CreateChallenge",
@@ -1714,8 +1724,22 @@ Rectangle {
             seekScreen.waitingLabel = "Challenge sent, waiting for a reply…"
         } else if (msg.type === "ChallengeCreateFailed") {
             if (seekScreen.pendingAction !== "challenge" || msg.request_id !== seekScreen.matchRequestId) return
+            // A real-time challenge whose answer was lost may still have
+            // reached Lichess, which keeps it about 20 s after the request's
+            // stream stops: the friend's accept then starts a game waiting on
+            // the first move. One already announced opens now; a later one,
+            // through main.qml. A refusal naming a wait was not sent.
+            var lost = msg.retry_after_ms > 0 ? null : seekScreen.challengeTerms
+            var accepted = lost ? seekScreen.directGameStarts.filter(function(start) {
+                return start.board_supported !== false && SeekMemory.lostChallengeMatches(lost, start)
+            }) : []
             seekScreen.pendingAction = ""
             seekScreen.clearWaiting()
+            if (accepted.length > 0) {
+                seekScreen.openGame(accepted[0].game_id)
+                return
+            }
+            if (lost) SeekMemory.rememberLostChallenge(lost)
             seekScreen.showSetupError(msg.retry_after_ms > 0 ? "" : msg.message || "Lichess could not create the challenge.",
                                       playerChallengeSection, true)
         } else if (msg.type === "ChallengeResolved") {
@@ -1773,9 +1797,12 @@ Rectangle {
             if (seekScreen.trackingDirectChallenge) {
                 if (msg.board_supported === false || !msg.game_id) return
                 if (seekScreen.waitingChallengeGameId && msg.game_id !== seekScreen.waitingChallengeGameId) return
-                if (seekScreen.challengeConnectionError) seekScreen.finishChallenge(msg.game_id)
-                else if (seekScreen.directGameStartIds.indexOf(msg.game_id) === -1)
+                if (seekScreen.challengeConnectionError) {
+                    seekScreen.finishChallenge(msg.game_id)
+                } else if (seekScreen.directGameStartIds.indexOf(msg.game_id) === -1) {
                     seekScreen.directGameStartIds.push(msg.game_id)
+                    seekScreen.directGameStarts.push(msg)
+                }
                 return
             }
             var matchingLink = seekScreen.pendingAction.length === 0 && !seekScreen.waiting &&
