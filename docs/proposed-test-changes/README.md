@@ -4,9 +4,11 @@ These patches change files that judge the work, so they wait for the
 owner's approval rather than going in directly. Each applies to the branch
 as it stands, and any or all of them can go in, in any order. Two of them
 change `tst_home_moved_cards.qml`, and two `tst_monkey.qml`, each pair in
-different places, as do `touch-bounds-point-handlers.patch` and
-`departure-claim-layout.patch` in `tst_touch_bounds.qml`; each pair was
-applied both ways round and gives the same file:
+different places. `touch-bounds-point-handlers.patch`,
+`departure-claim-layout.patch` and `game-actions-layout.patch` all change
+`tst_touch_bounds.qml`, and the last two also `tst_text_bounds.qml`, each
+in different places. Each pair was applied both ways round, and those three
+in every order, and gives the same files:
 
 ```bash
 git apply docs/proposed-test-changes/qr-code-retry-grabs.patch
@@ -46,6 +48,10 @@ git apply docs/proposed-test-changes/double-tap-drawn-gap.patch
 
 ```bash
 git apply docs/proposed-test-changes/departure-claim-layout.patch
+```
+
+```bash
+git apply docs/proposed-test-changes/game-actions-layout.patch
 ```
 
 - `qr-code-retry-grabs.patch` (`frontend/tests/tst_qr_code.qml`): the
@@ -187,5 +193,27 @@ git apply docs/proposed-test-changes/departure-claim-layout.patch
   button. The patched files pass whole on Qt 6.4.2 and 6.12.1: 597 rows in
   `tst_text_bounds.qml` and 314 in `tst_touch_bounds.qml`, with the
   point-handler patch or without it.
+
+- `game-actions-layout.patch` (`frontend/tests/tst_text_bounds.qml`,
+  `frontend/tests/tst_touch_bounds.qml`): adds nine more states of Game
+  actions to the screens these probes open: the opponent's draw and takeback
+  offers, your own offers, Abort and Berserk before the first move, a
+  threefold claim, an opponent who can't checkmate (round 364's note), a
+  challenge with no abort (its note in place of Resign), everything offered at
+  once, the finished game's Rematch rows, and a correspondence game's Explore
+  position. It only adds lines. "live board, Actions" opens a plain game, so
+  none of those rows was measured before. Seven changes passed all 4,857 tests
+  of the current suite on Qt 6.4.2: the two notes set not to wrap, "Draw offer
+  sent" in a pale grey, and the decline-takeback, cancel-takeback, Rematch and
+  Explore position buttons 60 px high. The patched rows fail each and name it:
+  the notes run 544 px and 299 px past their width, the grey reads 1.92:1 on
+  paper, and the buttons are 5.8 mm at 264 PPI. The two note states mark the
+  draw row as what they opened: at 954x1696 turned onto landscape the notes
+  fall past Game actions' first page, and the overlap rows measure only what
+  is shown; the cut rows still measure the notes. The new rows pass on the app
+  as it is. With all three patches applied the files pass whole on Qt 6.4.2
+  and 6.12.1, 741 rows in `tst_text_bounds.qml` and 422 in
+  `tst_touch_bounds.qml`; with this patch alone they pass 693 and 398 rows on
+  6.4.2.
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

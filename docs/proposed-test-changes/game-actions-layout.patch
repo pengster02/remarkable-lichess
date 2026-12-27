@@ -1,0 +1,100 @@
+diff --git a/frontend/tests/tst_text_bounds.qml b/frontend/tests/tst_text_bounds.qml
+--- a/frontend/tests/tst_text_bounds.qml
++++ b/frontend/tests/tst_text_bounds.qml
+@@ -453,6 +453,30 @@ TestCase {
+         "live board, offers": function() { signIn()
+             board({draw_offered_by_opponent: true, takeback_offered_by_opponent: true}) },
+         "live board, Explore": function() { signIn(); board(correspondence).startExploring() },
++        "live board, Actions, opponent's offers": function() { signIn()
++            board({draw_offered_by_opponent: true, takeback_offered_by_opponent: true}).showGameActions = true },
++        "live board, Actions, your offers": function() { signIn()
++            board({draw_offered_by_you: true, takeback_offered_by_you: true}).showGameActions = true },
++        "live board, Actions, abort and berserk": function() { signIn()
++            board({fen: start, position_history: [start], move_history: [], last_move: null, can_abort: true,
++                   can_berserk: true, can_give_time: true}).showGameActions = true },
++        "live board, Actions, threefold": function() { signIn()
++            board({can_offer_draw: true, draw_claim: "threefold"}).showGameActions = true },
++        "live board, Actions, opponent cannot mate": function() { signIn()
++            board({fen: "4k3/8/8/8/8/8/4Q3/4K3 w - - 0 60", legal_moves: [{from: "e1", to: "d1", promotion: null}],
++                   can_offer_draw: true, can_offer_takeback: true, can_give_time: true}).showGameActions = true },
++        "live board, Actions, resign unavailable": function() { signIn()
++            board({resign_unavailable: true, can_offer_draw: true}).showGameActions = true },
++        "live board, Actions, everything offered": function() { signIn()
++            board({can_offer_draw: true, can_offer_takeback: true, can_give_time: true,
++                   draw_offered_by_opponent: true, takeback_offered_by_opponent: true}).showGameActions = true },
++        "live board, Actions, game over": function() { signIn(); board()
++            endpoint.finishGame("bounds", "white", "Resignation",
++                {rematch: {username: "MMMMMMMMMMMMMMMMMMMM", new_opponent: true, limit_seconds: 10800,
++                           increment_seconds: 180, rated: true}})
++            screen.item.showGameActions = true },
++        "live board, Actions, correspondence": function() { signIn()
++            board(Object.assign({can_offer_draw: true, can_give_time: true}, correspondence)).showGameActions = true },
+         "Review": function() { review() },
+         "Review, menu": function() { review().showReviewOptions = true },
+         "Review, Explore": function() { review().beginExploration() },
+@@ -483,6 +507,15 @@ TestCase {
+         "live board, result": ["BoardScreen.qml", "gameOverSummary"],
+         "live board, offers": ["BoardScreen.qml", "offerAcceptButton"],
+         "live board, Explore": ["BoardScreen.qml", "boardBackToGameButton"],
++        "live board, Actions, opponent's offers": ["BoardScreen.qml", "declineDrawButton"],
++        "live board, Actions, your offers": ["BoardScreen.qml", "cancelTakebackButton"],
++        "live board, Actions, abort and berserk": ["BoardScreen.qml", "giveTimeAction"],
++        "live board, Actions, threefold": ["BoardScreen.qml", "drawOfferAction"],
++        "live board, Actions, opponent cannot mate": ["BoardScreen.qml", "drawOfferAction"],
++        "live board, Actions, resign unavailable": ["BoardScreen.qml", "drawOfferAction"],
++        "live board, Actions, everything offered": ["BoardScreen.qml", "acceptTakebackButton"],
++        "live board, Actions, game over": ["BoardScreen.qml", "rematchActionButton"],
++        "live board, Actions, correspondence": ["BoardScreen.qml", "exploreGameButton"],
+         "Review": ["GameReviewScreen.qml", "reviewOpeningName"],
+         "Review, menu": ["GameReviewScreen.qml", "reviewMenuDetails"],
+         "Review, Explore": ["GameReviewScreen.qml", "reviewExploreOrigin"],
+diff --git a/frontend/tests/tst_touch_bounds.qml b/frontend/tests/tst_touch_bounds.qml
+--- a/frontend/tests/tst_touch_bounds.qml
++++ b/frontend/tests/tst_touch_bounds.qml
+@@ -306,6 +306,30 @@ TestCase {
+         "live board, offers": function() { signIn()
+             board({draw_offered_by_opponent: true, takeback_offered_by_opponent: true}) },
+         "live board, Explore": function() { signIn(); board(correspondence).startExploring() },
++        "live board, Actions, opponent's offers": function() { signIn()
++            board({draw_offered_by_opponent: true, takeback_offered_by_opponent: true}).showGameActions = true },
++        "live board, Actions, your offers": function() { signIn()
++            board({draw_offered_by_you: true, takeback_offered_by_you: true}).showGameActions = true },
++        "live board, Actions, abort and berserk": function() { signIn()
++            board({fen: start, position_history: [start], move_history: [], last_move: null, can_abort: true,
++                   can_berserk: true, can_give_time: true}).showGameActions = true },
++        "live board, Actions, threefold": function() { signIn()
++            board({can_offer_draw: true, draw_claim: "threefold"}).showGameActions = true },
++        "live board, Actions, opponent cannot mate": function() { signIn()
++            board({fen: "4k3/8/8/8/8/8/4Q3/4K3 w - - 0 60", legal_moves: [{from: "e1", to: "d1", promotion: null}],
++                   can_offer_draw: true, can_offer_takeback: true, can_give_time: true}).showGameActions = true },
++        "live board, Actions, resign unavailable": function() { signIn()
++            board({resign_unavailable: true, can_offer_draw: true}).showGameActions = true },
++        "live board, Actions, everything offered": function() { signIn()
++            board({can_offer_draw: true, can_offer_takeback: true, can_give_time: true,
++                   draw_offered_by_opponent: true, takeback_offered_by_opponent: true}).showGameActions = true },
++        "live board, Actions, game over": function() { signIn(); board()
++            endpoint.finishGame("bounds", "white", "Resignation",
++                {rematch: {username: "MMMMMMMMMMMMMMMMMMMM", new_opponent: true, limit_seconds: 10800,
++                           increment_seconds: 180, rated: true}})
++            screen.item.showGameActions = true },
++        "live board, Actions, correspondence": function() { signIn()
++            board(Object.assign({can_offer_draw: true, can_give_time: true}, correspondence)).showGameActions = true },
+         "Review": function() { review() },
+         "Review, menu": function() { review().showReviewOptions = true },
+         "Review, Explore": function() { review().beginExploration() },
+@@ -336,6 +360,15 @@ TestCase {
+         "live board, result": ["BoardScreen.qml", "gameOverHomeButton"],
+         "live board, offers": ["BoardScreen.qml", "offerAcceptButton"],
+         "live board, Explore": ["BoardScreen.qml", "boardBackToGameButton"],
++        "live board, Actions, opponent's offers": ["BoardScreen.qml", "declineDrawButton"],
++        "live board, Actions, your offers": ["BoardScreen.qml", "cancelTakebackButton"],
++        "live board, Actions, abort and berserk": ["BoardScreen.qml", "giveTimeAction"],
++        "live board, Actions, threefold": ["BoardScreen.qml", "drawOfferAction"],
++        "live board, Actions, opponent cannot mate": ["BoardScreen.qml", "drawOfferAction"],
++        "live board, Actions, resign unavailable": ["BoardScreen.qml", "drawOfferAction"],
++        "live board, Actions, everything offered": ["BoardScreen.qml", "acceptTakebackButton"],
++        "live board, Actions, game over": ["BoardScreen.qml", "rematchActionButton"],
++        "live board, Actions, correspondence": ["BoardScreen.qml", "exploreGameButton"],
+         "Review": ["GameReviewScreen.qml", "reviewNextButton"],
+         "Review, menu": ["GameReviewScreen.qml", "reviewShowArrowsToggle"],
+         "Review, Explore": ["GameReviewScreen.qml", "stopExplorationButton"],

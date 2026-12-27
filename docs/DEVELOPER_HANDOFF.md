@@ -5464,6 +5464,27 @@ lines and applies with `touch-bounds-point-handlers.patch` in either order
 to the same file, and the patched files pass whole on Qt 6.4.2 and 6.12.1
 (597 and 314 rows).
 
+Round 369 opened Game actions in the states no layout probe reached: the
+opponent's offers, your own offers, Abort and Berserk before the first
+move, a threefold claim, an opponent who can't checkmate, a challenge with
+no abort, everything offered at once, a finished game with Rematch and New
+opponent, and a correspondence game. On all six canvases, on paper and in
+dark mode, no text was cut, drawn over another, too pale or under the
+caption size, and no control was outlined too faintly, reached past its
+ancestor, missed a tap or was narrower than a finger, so the app needed no
+change. The gap was in the tests: the whole suite still passed, 4,857 of
+4,857 on Qt 6.4.2, with round 364's note and the no-abort note set not to
+wrap, "Draw offer sent" in a grey that reads 1.92:1, and the
+decline-takeback, cancel-takeback, Rematch and Explore position buttons 60
+px high. A run with round 368's two changes in (its note unwrapped, its
+claim button 60 px high) passed whole too, as that round's patch notes
+say. The nine states wait as
+`docs/proposed-test-changes/game-actions-layout.patch`, whose rows fail
+each of the seven changes, naming it, and pass on the app as it is. It
+applies with the two other patches to the probe files in every order, to
+the same files, which pass whole on Qt 6.4.2 and 6.12.1 (741 and 422
+rows).
+
 Full suite with round 366: 4,857 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
@@ -9908,7 +9929,7 @@ and an opponent's rematch offer should stay on its board's card and come
 to the bar once Review opens. Note there whether Lichess announces the
 offer's withdrawal, which lila seldom does (round 348).
 
-Ten changes to files that judge the work wait for the owner, as patches
+Eleven changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
 All were checked here; none is applied:
 - `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
@@ -9982,6 +10003,14 @@ All were checked here; none is applied:
   only adds lines. A note that does not wrap, and a claim button 60 px
   high, passed every current test; patched, both fail, and the app as it
   is passes, alone and with `touch-bounds-point-handlers.patch`.
+- `game-actions-layout.patch`, for the suite (round 369): the same probes
+  also open Game actions with offers either way, Abort and Berserk, a
+  threefold claim, an opponent who can't checkmate, a challenge with no
+  abort, everything offered at once, a finished game and a correspondence
+  game. It only adds lines. Seven changes to those rows (two notes that do
+  not wrap, a pale "Draw offer sent", four buttons 60 px high) passed
+  every current test; patched, each fails, and the app as it is passes,
+  with or without the other two patches to the same files.
 
 Three fixes found here belong outside this app's frontend (rounds 307
 and 313).
