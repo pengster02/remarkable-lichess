@@ -5287,8 +5287,31 @@ backend): the challenge to that name was refused with the new line and the
 name stayed in the field. The app log held only the two known glyph
 warnings.
 
-Full suite with round 360: 4,829 passed on Qt 6.4.2 and on 6.12.1;
-qmllint, with the settings under "Run locally", reports nothing.
+Round 361 read lila's Board API refusals of a game action (`PlayApi`,
+`BotPlayer`). All are sentences the board can show as they come ("This
+game can no longer be aborted", "This is not the time to claim draw")
+except Berserk's: 400 "Cannot berserk", whatever the cause. The backend
+already offers Berserk only where lila's `Game.berserkable` and the
+arena's own rule would allow it, so the usual cause is an opponent's reply
+that crossed the request, after which both players have moved. The board
+now says "Too late to Berserk: both players have moved." when its moves
+show that, and "Lichess didn't allow Berserk in this game." otherwise
+(`gameActionRefusalText`); any other refusal keeps Lichess's words.
+tst_app_message_routing.qml gains `test_aBerserkRefusedSaysWhy` (two rows)
+and `test_anotherRefusedActionKeepsLichessWords` (added tests; the first
+fails on the round 360 board). A scratch stand-in that holds a Berserk
+request in flight for `BERSERK_IN_FLIGHT` seconds before lila's check ran
+it in the emulator (packaged app, real backend, an arena game, Opp
+replying after 6 s): Confirm Berserk showed "Working…", Opp's reply
+landed, the stand-in answered "Cannot berserk" and the board said it was
+too late. A first try in which the stand-in dropped the request showed
+"The connection to Lichess failed. Try again.", gone with the next
+position as a notice bound to it is. The app log held only the two known
+glyph warnings.
+
+Full suite with round 361: 4,832 passed on Qt 6.4.2 (with round 360,
+4,829 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
+"Run locally", reports nothing.
 
 ## Run locally
 

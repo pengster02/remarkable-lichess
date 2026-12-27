@@ -628,6 +628,15 @@ Rectangle {
     // game::session::GameSession.move_history) -- only re-rendered when it
     // actually changes, same as everything else here.
     property var moveHistory: []
+    // Lichess refuses a Berserk past its time in bare words: lila's
+    // Game.berserkable lets it be had only until both players have moved
+    // (PlayApi: "Cannot berserk"), so a reply that crossed the request is
+    // the usual cause. Other refusals are Lichess's own sentences.
+    function gameActionRefusalText(msg) {
+        if (msg.action !== "Berserk" || !/^Cannot berserk\.?$/i.test(msg.message || "")) return msg.message
+        return boardScreen.moveHistory.length >= 2 ? "Too late to Berserk: both players have moved."
+                                                   : "Lichess didn't allow Berserk in this game."
+    }
     property var positionHistory: []
     property var captureHistory: null
     property bool moveHistoryIncomplete: false
@@ -4918,7 +4927,8 @@ Rectangle {
                 // A lost draw answer that a board shows went is no failure.
                 var lostDraw = msg.outcome_unknown === true ? boardScreen.lostDrawAction(pendingAction) : ""
                 if (!(msg.retry_after_ms > 0) && !toldLater && !boardScreen.lostDrawWent(lostDraw))
-                    boardScreen.boardNotice = {text: msg.message, positionBound: true, lostDraw: lostDraw}
+                    boardScreen.boardNotice = {text: boardScreen.gameActionRefusalText(msg), positionBound: true,
+                                               lostDraw: lostDraw}
             } else if (msg.action === "Berserk") {
                 boardScreen.canBerserk = false
                 boardScreen.boardNotice = {text: "Berserk activated", positionBound: true, confirmation: true}

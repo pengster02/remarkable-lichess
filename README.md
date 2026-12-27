@@ -263,10 +263,11 @@ Settings already saved on the tablet are never replaced.
   challenge's no-abort rule keeps Resign closed until both players have moved
 - The opponent's chat line and one-tap preset messages, once per game (not in
   arena, Swiss or simul games, which have the event's chat)
-- Berserk in eligible arena games; after an arena or Swiss game the board
-  opens the next pairing, as Lichess does. One paired while Review, History,
-  Settings, New game or another game's board shows is offered in the top bar
-  ("Arena game started · Play"), as its first move has a deadline
+- Berserk in eligible arena games (one Lichess refuses because the opponent's
+  reply crossed it says it came too late); after an arena or Swiss game the
+  board opens the next pairing, as Lichess does. One paired while Review,
+  History, Settings, New game or another game's board shows is offered in the
+  top bar ("Arena game started · Play"), as its first move has a deadline
 - Reconnect and game-over handling
 - Rematch (same terms, colors swapped) and New opponent for seek games, from
   the result card

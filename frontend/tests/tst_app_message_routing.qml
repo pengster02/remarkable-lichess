@@ -8153,6 +8153,59 @@ TestCase {
         compare(board.boardNotice === null ? "" : board.boardNotice.text, "Berserk activated")
     }
 
+    // lila refuses a Berserk once both players have moved, in bare words
+    // ("Cannot berserk"): a reply that crossed the request is the usual
+    // cause, and the board says so; with a move still to come it says only
+    // that Lichess did not allow it.
+    function test_aBerserkRefusedSaysWhy_data() {
+        return [{tag: "reply crossed", replied: true, text: "Too late to Berserk: both players have moved."},
+                {tag: "before a reply", replied: false, text: "Lichess didn't allow Berserk in this game."}]
+    }
+
+    function test_aBerserkRefusedSaysWhy(data) {
+        var afterE4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+        var afterE5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        app.openGame("arena")
+        var snapshot = boardState("arena")
+        snapshot.game_stream_connected = true
+        snapshot.fen = afterE4
+        snapshot.turn = "black"
+        snapshot.position_history = [startFen, afterE4]
+        snapshot.move_history = ["e4"]
+        snapshot.can_berserk = true
+        endpoint.reply(snapshot)
+        var board = screen.item
+        verify(board.canBerserk)
+        board.requestGameAction({type: "Berserk"}, "Berserk")
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        compare(request.type, "Berserk")
+        if (data.replied) {
+            endpoint.reply(Object.assign({}, snapshot, {
+                fen: afterE5, turn: "white", position_history: [startFen, afterE4, afterE5],
+                move_history: ["e4", "e5"], can_berserk: false}))
+            compare(board.moveHistory.length, 2)
+        }
+        endpoint.reply({type: "GameActionFailed", game_id: "arena", action: "Berserk",
+                        request_id: request.request_id, message: "Cannot berserk"})
+        compare(board.boardNotice.text, data.text)
+        verify(board.topStatusText().indexOf(data.text) >= 0, board.topStatusText())
+    }
+
+    // Any other refused action keeps Lichess's own words.
+    function test_anotherRefusedActionKeepsLichessWords() {
+        app.openGame("arena")
+        var snapshot = boardState("arena")
+        snapshot.game_stream_connected = true
+        snapshot.can_berserk = true
+        endpoint.reply(snapshot)
+        var board = screen.item
+        board.requestGameAction({type: "Berserk"}, "Berserk")
+        var request = endpoint.sentMessages[endpoint.sentMessages.length - 1]
+        endpoint.reply({type: "GameActionFailed", game_id: "arena", action: "Berserk",
+                        request_id: request.request_id, message: "Not your game"})
+        compare(board.boardNotice.text, "Not your game")
+    }
+
     // Each game action Lichess gates is in Actions only where the board
     // says it may be used: a missing or false field leaves it out.
     function test_eachGatedActionShowsOnlyWhereLichessAllowsIt_data() {
