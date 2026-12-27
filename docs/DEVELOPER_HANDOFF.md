@@ -5430,9 +5430,8 @@ result. The stand-in sends a departure while the game can still be aborted
 (its `claimable` leaves the abort window aside), which lila does not: its
 round tick sends one only while `forceResignableNow` holds.
 
-Full suite with round 366: 4,857 passed on Qt 6.4.2 (with round 364, 4,848
-passed on 6.4.2 and on 6.12.1); qmllint, with the settings under "Run
-locally", reports nothing.
+Full suite with round 366: 4,857 passed on Qt 6.4.2 and on 6.12.1;
+qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally
 
