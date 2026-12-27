@@ -5378,9 +5378,8 @@ queen against king: Game actions showed the claim and the note, and both
 the claim and Resign ended the game with "Draw claimed: insufficient
 material". The app logs held only the two known glyph warnings.
 
-Full suite with round 364: 4,848 passed on Qt 6.4.2 (with round 363,
-4,840 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
-"Run locally", reports nothing.
+Full suite with round 364: 4,848 passed on Qt 6.4.2 and on 6.12.1; qmllint,
+with the settings under "Run locally", reports nothing.
 
 ## Run locally
 
