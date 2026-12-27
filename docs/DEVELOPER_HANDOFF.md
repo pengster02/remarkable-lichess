@@ -5287,9 +5287,8 @@ backend): the challenge to that name was refused with the new line and the
 name stayed in the field. The app log held only the two known glyph
 warnings.
 
-Full suite with round 360: 4,829 passed on Qt 6.4.2 (with round 359,
-4,828 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
-"Run locally", reports nothing.
+Full suite with round 360: 4,829 passed on Qt 6.4.2 and on 6.12.1;
+qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally
 
