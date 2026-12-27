@@ -5430,6 +5430,15 @@ result. The stand-in sends a departure while the game can still be aborted
 (its `claimable` leaves the abort window aside), which lila does not: its
 round tick sends one only while `forceResignableNow` holds.
 
+Round 367 backtested round 366. The stock monkey (`scripts/monkey.sh`) ran
+at a04f09e with a fresh harvest of 1,646 replies of 90 types, among them
+round 366's departures and its noEarlyDraw position. Seeds 3671–3674 on Qt
+6.12.1 and 3675–3678 on 6.4.2 each took about 2,960 steps and passed, with
+no binding loop and no script error. History already words the game round
+366 ends, a `timeout` with no winner, as a draw that says who left (the
+backend's history rows and their tests), and a flag that falls on a player
+without mating material is worded from Lichess's result, not by the board.
+
 Full suite with round 366: 4,857 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
