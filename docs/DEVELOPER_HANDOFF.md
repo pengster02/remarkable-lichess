@@ -5351,8 +5351,36 @@ answered, and the notice went with the next position; a second run showed
 "Move rejected: The game is over.". The app logs held only the two known
 glyph warnings.
 
-Full suite with round 363: 4,840 passed on Qt 6.4.2 and on 6.12.1; qmllint,
-with the settings under "Run locally", reports nothing.
+Round 364 followed lila's `RoundGame.cannotLose`: a player whose opponent
+cannot mate them (scalachess `InsufficientMatingMaterial` on the
+opponent's colour, whoever is to move) who resigns, or asks for a draw
+lila would let them offer, ends the game as `insufficientMaterialClaim`, a
+draw (`RoundAsyncActor`'s Resign, `Drawer.yes` after the threefold and
+accepted-offer cases). The board offered "Offer draw" and "Resign" there
+as usual, and the game ended as a draw either way.
+`BoardScreen.lacksMatingMaterial` reads the rule off the last position
+Lichess confirmed (`liveFen`): a lone king, king and one knight against
+king and queens only, or king and bishops while the board has no bishops
+on both colours and the other side no knight or pawn. It agreed with
+python-chess's `has_insufficient_material`, the same rule, on all 40,000
+colour checks of 20,000 random sparse positions. Where
+`opponentCannotMate` holds, the draw action reads "Claim a draw"
+(critical, confirmed as a claim, the same request), and a note under
+Resign says "Your opponent can't checkmate you, so claiming a draw or
+resigning ends the game in a draw." ("... so resigning ends ..." where
+Lichess takes no draw request). tst_board_prompts.qml gains
+`test_drawAndResignSayLichessDrawsWhenTheOpponentCannotMate` (eight
+positions, four of each kind, the claim's request and the resign-only
+note; an added test, failing in every row on the round 363 board). The
+backend needs no change: it takes the result from the stream. A scratch
+stand-in that draws as lila does here ran it in the emulator from king and
+queen against king: Game actions showed the claim and the note, and both
+the claim and Resign ended the game with "Draw claimed: insufficient
+material". The app logs held only the two known glyph warnings.
+
+Full suite with round 364: 4,848 passed on Qt 6.4.2 (with round 363,
+4,840 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
+"Run locally", reports nothing.
 
 ## Run locally
 

@@ -247,6 +247,44 @@ Rectangle {
     property bool canOfferDraw: false
     // "threefold" while the draw action claims instead of offering (backend draw_claim).
     property string drawClaim: ""
+    // lila (RoundGame.cannotLose) ends the game as "Draw claimed · Insufficient
+    // material" when a player the opponent cannot mate resigns, or asks for a
+    // draw it would let them offer (RoundAsyncActor's Resign, Drawer.yes),
+    // whoever is to move. Read off the last position Lichess confirmed.
+    readonly property bool opponentCannotMate: boardScreen.liveFen.length > 0 &&
+        boardScreen.lacksMatingMaterial(boardScreen.liveFen, boardScreen.yourColor !== "white")
+    // scalachess InsufficientMatingMaterial(board, colour): a lone king; king
+    // and one knight against king and queens only; or king and bishops while
+    // the board has no bishops on both colours and the other side no knight
+    // or pawn.
+    function lacksMatingMaterial(fen, white) {
+        var own = "", other = "", light = false, dark = false
+        var ranks = (fen || "").split(" ")[0].split("/")
+        for (var rank = 0; rank < ranks.length; ++rank) {
+            var file = 0
+            for (var i = 0; i < ranks[rank].length; ++i) {
+                var piece = ranks[rank][i]
+                if (/[1-8]/.test(piece)) {
+                    file += Number(piece)
+                    continue
+                }
+                if (!/[pnbrqk]/i.test(piece)) continue
+                // a8 is a light square.
+                if (piece.toLowerCase() === "b") {
+                    if ((file + rank) % 2 === 0) light = true
+                    else dark = true
+                }
+                if (piece.toLowerCase() !== "k") {
+                    if ((piece === piece.toUpperCase()) === white) own += piece.toLowerCase()
+                    else other += piece.toLowerCase()
+                }
+                ++file
+            }
+        }
+        if (own.length === 0) return true
+        if (own === "n") return /^q*$/.test(other)
+        return /^b+$/.test(own) && !(light && dark) && !/[np]/.test(other)
+    }
     property bool canOfferTakeback: false
     // After a proposal Lichess saw declined it takes no other for a while
     // (lila TakebackState). The backend hides the action, says how long in
@@ -3299,14 +3337,16 @@ Rectangle {
             id: drawOfferAction
             objectName: "drawOfferAction"
             width: parent.width
-            // Lichess's draw request ends a threefold position at once.
+            // Lichess's draw request ends a threefold position at once, and
+            // one where the opponent cannot mate the player.
             readonly property bool claimsThreefold: boardScreen.drawClaim === "threefold"
-            actionText: claimsThreefold ? "Claim threefold repetition" : "Offer draw"
-            confirmText: claimsThreefold ? "Confirm draw claim" : "Confirm draw offer"
-            cancelText: claimsThreefold ? "Keep playing" : "Cancel"
-            busyText: claimsThreefold ? "Claiming draw…" : "Offering draw…"
+            readonly property bool claimsDraw: claimsThreefold || boardScreen.opponentCannotMate
+            actionText: claimsThreefold ? "Claim threefold repetition" : claimsDraw ? "Claim a draw" : "Offer draw"
+            confirmText: claimsDraw ? "Confirm draw claim" : "Confirm draw offer"
+            cancelText: claimsDraw ? "Keep playing" : "Cancel"
+            busyText: claimsDraw ? "Claiming draw…" : "Offering draw…"
             busy: boardScreen.pendingGameAction === "Draw"
-            critical: claimsThreefold
+            critical: claimsDraw
             enabled: !boardScreen.gameActionCoolingDown
             visible: boardScreen.offerActionsAvailable && boardScreen.canOfferDraw &&
                 !boardScreen.drawOfferedByOpponent
@@ -3577,6 +3617,18 @@ Rectangle {
             width: parent.width
             visible: boardScreen.gameplayAvailable && !boardScreen.canAbort && boardScreen.resignUnavailable
             text: "This challenge allows no abort: Resign opens once both players have moved."
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
+        }
+        Text {
+            objectName: "cannotLoseNotice"
+            width: parent.width
+            visible: resignAction.visible && boardScreen.opponentCannotMate
+            text: drawOfferAction.visible
+                ? "Your opponent can't checkmate you, so claiming a draw or resigning ends the game in a draw."
+                : "Your opponent can't checkmate you, so resigning ends the game in a draw."
             wrapMode: Text.WordWrap
             font.family: theme.fontFamily
             font.pixelSize: theme.fontSmall

@@ -832,6 +832,61 @@ TestCase {
         compare(findChild(control, "confirmActionPrimary").text, "Offer draw")
     }
 
+    // lila (RoundGame.cannotLose) ends the game as a drawn insufficient
+    // material claim when a player the opponent cannot mate resigns or asks
+    // for a draw (scalachess InsufficientMatingMaterial on the opponent).
+    function test_drawAndResignSayLichessDrawsWhenTheOpponentCannotMate_data() {
+        return [
+            {tag: "lone king", fen: "8/8/8/4k3/8/8/4K3/7Q w - - 0 60", color: "white", draws: true},
+            {tag: "knight against queen", fen: "8/8/8/4k3/3n4/8/4K3/7Q w - - 0 60", color: "white", draws: true},
+            {tag: "bishop against rook", fen: "8/8/2b5/4k3/8/8/4K3/7R b - - 0 60", color: "white", draws: true},
+            {tag: "as Black", fen: "8/8/8/4k3/8/8/4K3/8 b - - 0 60", color: "black", draws: true},
+            {tag: "knight against rook", fen: "8/8/8/4k3/3n4/8/4K3/7R w - - 0 60", color: "white", draws: false},
+            {tag: "bishops on both colours", fen: "8/8/2b5/4k3/8/8/4K3/4B3 w - - 0 60", color: "white", draws: false},
+            {tag: "a pawn left", fen: "8/8/8/4k3/8/8/p3K3/7Q w - - 0 60", color: "white", draws: false},
+            {tag: "your own lone king", fen: "8/8/8/4k3/8/8/4K3/7q w - - 0 60", color: "white", draws: false}
+        ]
+    }
+
+    function test_drawAndResignSayLichessDrawsWhenTheOpponentCannotMate(data) {
+        var snapshot = state([data.fen], [], data.fen.split(" ")[1] === "w" ? "white" : "black")
+        snapshot.your_color = data.color
+        snapshot.position_id = 7
+        snapshot.can_offer_draw = true
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        var control = findChild(board, "drawOfferAction")
+        var button = findChild(control, "confirmActionPrimary")
+        var notice = findChild(board, "cannotLoseNotice")
+        verify(control.visible && findChild(board, "resignAction").visible)
+        compare(button.text, data.draws ? "Claim a draw" : "Offer draw")
+        compare(control.critical, data.draws)
+        compare(notice.visible, data.draws)
+        if (!data.draws) return
+        compare(notice.text, "Your opponent can't checkmate you, so claiming a draw or resigning ends the game in a draw.")
+        verify(waitForRendering(notice) && notice.truncated === false)
+        button.clicked()
+        compare(button.text, "Confirm draw claim")
+        var count = endpoint.sentMessages.length
+        button.clicked()
+        compare(endpoint.sentMessages.length, count + 1)
+        compare(endpoint.sentMessages[count].type, "DrawAction")
+        compare(endpoint.sentMessages[count].offer_intent, "offer")
+        compare(button.text, "Claiming draw…")
+
+        // Where Lichess takes no draw request, resigning still draws.
+        snapshot.can_offer_draw = false
+        snapshot.white_time_ms = 299000
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", action: "Draw",
+                        request_id: endpoint.sentMessages[count].request_id, message: "Offer changed."})
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        verify(!findChild(board, "drawOfferAction").visible)
+        notice = findChild(board, "cannotLoseNotice")
+        verify(notice.visible)
+        compare(notice.text, "Your opponent can't checkmate you, so resigning ends the game in a draw.")
+    }
+
     function test_offerButtonsSendTheDisplayedIntent_data() {
         return [
             {tag: "offer draw", action: "Draw", intent: "offer", flag: "can_offer_draw",

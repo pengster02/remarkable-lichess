@@ -259,8 +259,10 @@ Settings already saved on the tablet are never replaced.
 - Player titles, provisional ratings, and one-shot presence/profile metadata
 - Draw and takeback offers (takebacks also against Stockfish, which Lichess
   applies at once; a declined takeback is said on the status line), abort,
-  resign, opponent-left claims, time gifts; a
-  challenge's no-abort rule keeps Resign closed until both players have moved
+  resign, opponent-left claims, time gifts; a challenge's no-abort rule keeps
+  Resign closed until both players have moved; where the opponent can't
+  checkmate the player, Game actions offers "Claim a draw" and says that a
+  claim or a resignation ends the game in a draw, as Lichess scores both
 - The opponent's chat line and one-tap preset messages, once per game (not in
   arena, Swiss or simul games, which have the event's chat)
 - Berserk in eligible arena games (one Lichess refuses because the opponent's
