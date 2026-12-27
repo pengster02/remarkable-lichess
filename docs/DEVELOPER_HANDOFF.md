@@ -5330,9 +5330,8 @@ answers seeks with lila's 403 (`ALREADY_PLAYING`) ran it in the emulator
 opponent showed the sentence under the action, naming "GM Opp". The app
 log held only its usual start lines.
 
-Full suite with round 362: 4,835 passed on Qt 6.4.2 (with round 361,
-4,832 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
-"Run locally", reports nothing.
+Full suite with round 362: 4,835 passed on Qt 6.4.2 and on 6.12.1; qmllint,
+with the settings under "Run locally", reports nothing.
 
 ## Run locally
 
