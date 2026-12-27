@@ -11578,6 +11578,24 @@ TestCase {
         verify(!findChild(screen.item, "failedSeekNotice").visible)
     }
 
+    // lila's bare refusal of a correspondence seek for too many games in
+    // progress reaches Home in the app's words, with the way on.
+    function test_aSeekRefusedForTooManyGamesAfterLeavingNewGameSaysWhyOnHome() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        findChild(app, "topBarBackButton").clicked()
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        endpoint.reply({type: "SeekFailed", request_id: request, message: "Already playing too many games"})
+        var failed = findChild(screen.item, "failedSeekNotice")
+        verify(failed.visible)
+        compare(failed.text, "This account is playing as many games as Lichess allows. Finish one first. " +
+                "Post it again from New game.")
+    }
+
     // An older post whose hold ran out, failing while New game sends
     // another, is not New game's to show: Home says it was not posted.
     function test_anOlderPostFailingWhileNewGameSendsAnotherSaysSoOnHome() {

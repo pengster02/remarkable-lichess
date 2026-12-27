@@ -4043,10 +4043,50 @@ TestCase {
         seek.selectedColor = "white"
         compare(seek.formError, "")
 
+        // lila names the side as scalachess's Color enum prints it: "Black".
+        seek.submitSeek()
+        seek.handleMessage({type: "SeekFailed", request_id: lastSent().request_id,
+                            message: "You must also play some games as Black"})
+        compare(seek.formError, "Lichess asks you to play some games as Black too. Choose Black or Random.")
+        seek.selectedColor = "black"
+        compare(seek.formError, "")
+
         // Any other refusal is shown as Lichess gave it.
         seek.submitSeek()
         seek.handleMessage({type: "SeekFailed", request_id: lastSent().request_id,
                             message: "You must also play some games as purple"})
         compare(seek.formError, "You must also play some games as purple")
+    }
+
+    // A seek by days sends no side (Lichess picks it), so the colour
+    // refusal goes with it; a real-time clock again does not bring it back.
+    function test_colorRefusalGoesWithADaysSeek() {
+        seek.selectedColor = "white"
+        seek.submitSeek()
+        seek.handleMessage({type: "SeekFailed", request_id: lastSent().request_id,
+                            message: "You must also play some games as Black"})
+        compare(seek.formError, "Lichess asks you to play some games as Black too. Choose Black or Random.")
+        chooseDays()
+        verify(seek.correspondenceActive)
+        compare(seek.formError, "")
+        seek.choosePreset(10, 0)
+        verify(!seek.correspondenceActive)
+        compare(seek.selectedColor, "white")
+        compare(seek.formError, "")
+    }
+
+    // lila refuses a correspondence seek while the account plays as many
+    // games as it allows, in bare words: New game says what they mean.
+    function test_aSeekRefusedForTooManyGamesSaysWhy() {
+        chooseDays()
+        seek.submitSeek()
+        verify(lastSent().days > 0)
+        seek.handleMessage({type: "SeekFailed", request_id: lastSent().request_id,
+                            message: "Already playing too many games"})
+        compare(seek.pendingAction, "")
+        compare(seek.formError, "This account is playing as many games as Lichess allows. Finish one first.")
+        var error = findChild(seek, "seekErrorText")
+        verify(waitForRendering(seek))
+        verify(error.visible && !error.truncated && error.lineCount <= 3)
     }
 }

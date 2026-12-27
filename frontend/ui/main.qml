@@ -1994,7 +1994,7 @@ Rectangle {
                         SeekMemory.rememberFailedPost(failedPost.days, msg.retry_after_ms > 0
                             ? (msg.wait_reason === "unavailable" ? "Lichess game creation was temporarily unavailable."
                                                                  : "Lichess was limiting game creation.")
-                            : msg.message)
+                            : SeekMemory.seekRefusalText(msg.message))
                     }
                 }
                 if (msg.type === "ChallengesLoadFailed" && challengeListCooldown.extend(msg.retry_after_ms)) {

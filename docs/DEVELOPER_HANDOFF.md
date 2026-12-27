@@ -5209,17 +5209,18 @@ refuses a board seek whose chosen side (New game offers one only for
 real-time seeks) goes against the account's colour balance
 (`BoardApiHookStream.mustPlayAsColor`: `colorIt` past 2 either way, about
 three games more as one side) with 400 "You must also play some games as
-black". New game showed that sentence as it came, its colour in lower case
-and with no way on, and keeps the chosen side for the next try. It now
-says "Lichess asks you to play some games as Black too. Choose Black or
-Random.", and the notice goes once Black or Random is chosen. A scratch
-copy of the stand-in that refuses a seek against `MUST_PLAY_AS` ran it in
-the emulator (packaged app, real backend): White was refused with that
-line, Random cleared it, and Find an opponent then posted the seek and the
-board opened. tst_seek_screen.qml gains
-`test_colorBalanceRefusalNamesTheWayOn` (an added test; it fails on the
-round 356 New game). The full suite passes on Qt 6.4.2 (4,825 tests),
-qmllint is clean, and the app log held only the two known glyph warnings.
+Black" (the side as scalachess's `Color` enum prints it, capitalised;
+round 359). New game showed that sentence as it came, with no way on, and
+keeps the chosen side for the next try. It now says "Lichess asks you to
+play some games as Black too. Choose Black or Random.", and the notice
+goes once Black or Random is chosen. A scratch copy of the stand-in that
+refuses a seek against `MUST_PLAY_AS` ran it in the emulator (packaged
+app, real backend): White was refused with that line, Random cleared it,
+and Find an opponent then posted the seek and the board opened.
+tst_seek_screen.qml gains `test_colorBalanceRefusalNamesTheWayOn` (an
+added test; it fails on the round 356 New game). The full suite passes on
+Qt 6.4.2 (4,825 tests), qmllint is clean, and the app log held only the
+two known glyph warnings.
 
 Round 358 traced the one failure in round 357's full suite on Qt 6.12.1,
 `tst_double_tap.qml`'s `test_aLostSyncIsDroppedWhileTapsComeQuickly`,
@@ -5240,8 +5241,34 @@ patched test, on "not swallowed". Each of the file's 46 test functions,
 run alone with the cache off on 6.12.1, passed but this one, and no other
 test file drives the guard with set event times.
 
-Full suite with round 357: 4,825 passed on Qt 6.4.2; on 6.12.1, 4,824
-passed and the double-tap test of round 358 failed (it passes alone);
+Round 359 checked lila's recent commits and Board API routes against the
+app. Every Board API command is already called by the backend, and the new
+commits are internal (logging, user API limits, `abortedBy` in the export
+JSON, which the backend's parser ignores). Two refusals needed work. lila
+writes round 357's side as scalachess's `Color` enum prints it,
+capitalised ("You must also play some games as Black"); the app's match is
+case-blind, and tst_seek_screen.qml's
+`test_colorBalanceRefusalNamesTheWayOn` now sends that text too (a mutant
+without the case-blind flag fails it; the test as it stood passed against
+it). lila also refuses a correspondence seek while the account plays as
+many games as it allows (`Processor.createSeekIfAllowed`, `maxPlaying`,
+200 today) with 400 "Already playing too many games". New game and Home's
+"Seek not posted" notice showed those bare words; both now say "This
+account is playing as many games as Lichess allows. Finish one first."
+(`SeekMemory.seekRefusalText`, no count named). And the colour notice now
+also goes once the seek is by days, where Lichess picks the side, and does
+not come back with a real-time clock. Added tests (each fails on the round
+358 UI): tst_seek_screen.qml's `test_aSeekRefusedForTooManyGamesSaysWhy`
+and `test_colorRefusalGoesWithADaysSeek`, and
+tst_app_message_routing.qml's
+`test_aSeekRefusedForTooManyGamesAfterLeavingNewGameSaysWhyOnHome`. A
+scratch stand-in that refuses with lila's texts (`MUST_PLAY_AS`,
+`TOO_MANY_GAMES`) ran it in the emulator (packaged app, real backend):
+White was refused with the new line, Days cleared it, and the days seek
+was refused with the too-many-games line. The app log held only the two
+known glyph warnings.
+
+Full suite with round 359: 4,828 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally

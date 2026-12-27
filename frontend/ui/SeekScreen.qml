@@ -359,15 +359,14 @@ Rectangle {
     }
     onSelectedColorChanged: {
         rememberChoices()
-        // The colour refusal goes once its side or Random is chosen.
-        if ((formError === colorBalanceText("white") && selectedColor !== "black") ||
-                (formError === colorBalanceText("black") && selectedColor !== "white")) formError = ""
+        dropAnsweredColorRefusal()
     }
     onComputerLevelChanged: rememberChoices()
     onCustomClockChanged: rememberChoices()
     onClockMinutesChanged: rememberChoices()
     onClockIncrementChanged: rememberChoices()
     onCorrespondenceChanged: rememberChoices()
+    onCorrespondenceActiveChanged: dropAnsweredColorRefusal()
     onClockDaysChanged: rememberChoices()
     onRatingRangeDeltaChanged: rememberChoices()
 
@@ -901,6 +900,13 @@ Rectangle {
         return match ? match[1].toLowerCase() : ""
     }
 
+    // The colour refusal goes once its side or Random is chosen, or once the
+    // seek is by days, where Lichess picks the side.
+    function dropAnsweredColorRefusal() {
+        var refused = formError === colorBalanceText("white") ? "black"
+            : formError === colorBalanceText("black") ? "white" : ""
+        if (refused && (correspondenceActive || selectedColor !== refused)) formError = ""
+    }
     function colorBalanceText(side) {
         var name = side === "white" ? "White" : "Black"
         return "Lichess asks you to play some games as " + name + " too. Choose " + name + " or Random."
@@ -1719,7 +1725,7 @@ Rectangle {
             var balanceSide = seekScreen.colorBalanceSide(msg.message)
             seekScreen.showSetupError(msg.retry_after_ms > 0 ? ""
                                       : balanceSide ? seekScreen.colorBalanceText(balanceSide)
-                                      : msg.message || "Lichess could not find an opponent.",
+                                      : SeekMemory.seekRefusalText(msg.message) || "Lichess could not find an opponent.",
                                       findOpponentButton, true)
         } else if (msg.type === "CorrespondenceSeekPosted") {
             if (seekScreen.postingSeekDays === 0 || msg.request_id !== seekScreen.matchRequestId) {

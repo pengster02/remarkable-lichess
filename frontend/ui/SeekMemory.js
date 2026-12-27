@@ -195,6 +195,16 @@ function postingHoldRemainingMs(now) {
     }, 0)
 }
 
+// lila refuses a correspondence seek while the account plays as many games
+// as it allows (Processor.createSeekIfAllowed: maxPlaying, 200 today) with
+// these bare words. The app's own words name no count, so a change at
+// Lichess leaves them true.
+function seekRefusalText(message) {
+    return /^Already playing too many games\.?$/i.test(message || "")
+        ? "This account is playing as many games as Lichess allows. Finish one first."
+        : message
+}
+
 function rememberFailedPost(days, message) {
     failedPost = {days: days, message: message || ""}
 }
