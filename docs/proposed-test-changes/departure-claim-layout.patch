@@ -1,0 +1,75 @@
+diff --git a/frontend/tests/tst_text_bounds.qml b/frontend/tests/tst_text_bounds.qml
+--- a/frontend/tests/tst_text_bounds.qml
++++ b/frontend/tests/tst_text_bounds.qml
+@@ -366,6 +366,12 @@
+         return screen.item
+     }
+ 
++    function departed(fen, seconds) {
++        return {fen: fen, turn: "black", legal_moves: [], position_history: [start, fen],
++                move_history: ["e4"], last_move: null, game_stream_connected: true, position_id: 7,
++                opponent_departure: {claim_win_in_seconds: seconds || 0}}
++    }
++
+     function historyGames() {
+         return [{game_id: "game0001", opponent_name: "MMMMMMMMMMMMMMMMMMMM", opponent_rating: 2999, result: "win",
+                  speed: "classical", rated: true, variant: "fromPosition", clock_initial_seconds: 10350, clock_increment_seconds: 180,
+@@ -448,6 +454,12 @@
+         "live board": function() { signIn(); board() },
+         "live board, Actions": function() { signIn(); board().showGameActions = true },
+         "live board, Moves": function() { signIn(); board().showMoves = true },
++        "live board, Actions, opponent left": function() { signIn()
++            board(departed("8/8/8/4k3/8/8/P3K3/7q b - - 0 60")).showGameActions = true },
++        "live board, Actions, opponent left, cannot mate": function() { signIn()
++            board(departed("8/8/8/4k3/8/8/4K3/7q b - - 0 60")).showGameActions = true },
++        "live board, Actions, opponent left, counting down": function() { signIn()
++            board(departed("8/8/8/4k3/8/8/4K3/7q b - - 0 60", 12)).showGameActions = true },
+         "live board, result": function() { signIn(); board()
+             endpoint.finishGame("bounds", "white", "Resignation") },
+         "live board, offers": function() { signIn()
+@@ -480,6 +492,9 @@
+         "live board": ["BoardScreen.qml", "playerNameText"],
+         "live board, Actions": ["BoardScreen.qml", "gameActionsDescription"],
+         "live board, Moves": ["BoardScreen.qml", "historyCloseButton"],
++        "live board, Actions, opponent left": ["BoardScreen.qml", "claimDrawAction"],
++        "live board, Actions, opponent left, cannot mate": ["BoardScreen.qml", "cannotMateNotice"],
++        "live board, Actions, opponent left, counting down": ["BoardScreen.qml", "cannotMateNotice"],
+         "live board, result": ["BoardScreen.qml", "gameOverSummary"],
+         "live board, offers": ["BoardScreen.qml", "offerAcceptButton"],
+         "live board, Explore": ["BoardScreen.qml", "boardBackToGameButton"],
+diff --git a/frontend/tests/tst_touch_bounds.qml b/frontend/tests/tst_touch_bounds.qml
+--- a/frontend/tests/tst_touch_bounds.qml
++++ b/frontend/tests/tst_touch_bounds.qml
+@@ -221,6 +221,12 @@
+         return screen.item
+     }
+ 
++    function departed(fen, seconds) {
++        return {fen: fen, turn: "black", legal_moves: [], position_history: [start, fen],
++                move_history: ["e4"], last_move: null, game_stream_connected: true, position_id: 7,
++                opponent_departure: {claim_win_in_seconds: seconds || 0}}
++    }
++
+     function historyGames() {
+         return [{game_id: "game0001", opponent_name: "MagnusFan", opponent_rating: 2241, result: "win",
+                  speed: "rapid", rated: true},
+@@ -300,6 +306,10 @@
+         "Settings": function() { signIn(); app.navigateTo("SettingsScreen.qml") },
+         "live board": function() { signIn(); board() },
+         "live board, Actions": function() { signIn(); board().showGameActions = true },
++        "live board, Actions, opponent left": function() { signIn()
++            board(departed("8/8/8/4k3/8/8/P3K3/7q b - - 0 60")).showGameActions = true },
++        "live board, Actions, opponent left, cannot mate": function() { signIn()
++            board(departed("8/8/8/4k3/8/8/4K3/7q b - - 0 60")).showGameActions = true },
+         "live board, Moves": function() { signIn(); board().showMoves = true },
+         "live board, result": function() { signIn(); board()
+             endpoint.finishGame("bounds", "white", "Resignation") },
+@@ -332,6 +342,8 @@
+         "Settings": ["SettingsScreen.qml", "settingsToggleTapArea"],
+         "live board": ["BoardScreen.qml", "boardFrame"],
+         "live board, Actions": ["BoardScreen.qml", "closeGameActionsButton"],
++        "live board, Actions, opponent left": ["BoardScreen.qml", "claimDrawAction"],
++        "live board, Actions, opponent left, cannot mate": ["BoardScreen.qml", "claimVictoryButton"],
+         "live board, Moves": ["BoardScreen.qml", "historyCloseButton"],
+         "live board, result": ["BoardScreen.qml", "gameOverHomeButton"],
+         "live board, offers": ["BoardScreen.qml", "offerAcceptButton"],

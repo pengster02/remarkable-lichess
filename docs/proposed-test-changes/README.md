@@ -4,8 +4,9 @@ These patches change files that judge the work, so they wait for the
 owner's approval rather than going in directly. Each applies to the branch
 as it stands, and any or all of them can go in, in any order. Two of them
 change `tst_home_moved_cards.qml`, and two `tst_monkey.qml`, each pair in
-different places; each pair was applied both ways round and gives the same
-file:
+different places, as do `touch-bounds-point-handlers.patch` and
+`departure-claim-layout.patch` in `tst_touch_bounds.qml`; each pair was
+applied both ways round and gives the same file:
 
 ```bash
 git apply docs/proposed-test-changes/qr-code-retry-grabs.patch
@@ -41,6 +42,10 @@ git apply docs/proposed-test-changes/touch-bounds-point-handlers.patch
 
 ```bash
 git apply docs/proposed-test-changes/double-tap-drawn-gap.patch
+```
+
+```bash
+git apply docs/proposed-test-changes/departure-claim-layout.patch
 ```
 
 - `qr-code-retry-grabs.patch` (`frontend/tests/tst_qr_code.qml`): the
@@ -164,5 +169,23 @@ git apply docs/proposed-test-changes/double-tap-drawn-gap.patch
   test passed those 4 runs, and the whole file passed on both versions.
   A guard that counted presses up to a second after the draw as made
   before it still fails the patched test, on "not swallowed".
+
+- `departure-claim-layout.patch` (`frontend/tests/tst_text_bounds.qml`,
+  `frontend/tests/tst_touch_bounds.qml`): adds three states of Game actions
+  with an opponent who left to the screens these probes open: a claim the
+  player can win (the claim button and the separate "Claim draw" row), one
+  where the player can't checkmate (round 366's "Claim a draw" and its
+  note), and the same while the claim still counts down. It only adds lines.
+  No probe reached those rows before: "live board, Actions" opens with the
+  opponent present. Round 366's own test checks that the note is not elided,
+  which a note that does not wrap also passes; with the note set not to wrap
+  it passed, while the patched overflow rows failed it, 479 px past its
+  width, on portrait and landscape. With the claim button 60 px high the
+  patched finger-width rows failed it (5.8 mm at 264 PPI) and the existing
+  rows passed. The new rows pass on the app as it is, alone and with
+  `touch-bounds-point-handlers.patch`, whose tap rows then reach the claim
+  button. The patched files pass whole on Qt 6.4.2 and 6.12.1: 597 rows in
+  `tst_text_bounds.qml` and 314 in `tst_touch_bounds.qml`, with the
+  point-handler patch or without it.
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

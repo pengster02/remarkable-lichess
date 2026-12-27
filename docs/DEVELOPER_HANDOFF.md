@@ -5439,6 +5439,31 @@ no binding loop and no script error. History already words the game round
 backend's history rows and their tests), and a flag that falls on a player
 without mating material is worded from Lichess's result, not by the board.
 
+Round 368 read lila's other drawn endings against the board. The backend
+names a draw's cause in `Game.drawReason`'s order (insufficient material,
+fifty moves, threefold, agreement), as lila's game page does; it knows
+`insufficientMaterialClaim`; it keeps lila's twenty plies between a
+player's draw offers (`playerHasOfferedDrawRecently`) and forces past
+noGiveTime as `Round.apiAddTime` does; and a drawn `timeout` reads "Draw ·
+Black left the game", lila's "Black left the game • Draw". lila ends a
+threefold position by itself for a player with "auto threefold" on, its
+default, so the board's "Claim threefold repetition" shows only where
+neither player has it. None of that needed a change. No layout probe
+opened Game actions with an opponent who left: `tst_text_bounds.qml` and
+`tst_touch_bounds.qml` open it with the opponent present, so the claim
+button, the "Claim draw" row and round 366's note were never measured. A
+scratch copy of both files with three such states (a claim the player can
+win, one that draws, and one still counting down) passed every row on all
+six canvases, on paper and in dark mode. A note set not to wrap, 479 px
+past its width, failed them and passed every current test, round 366's own
+included, which checks only that the note is not elided; a claim button 60
+px high failed the finger-width rows alone. Adding those states to the two
+files was refused here, so they wait as
+`docs/proposed-test-changes/departure-claim-layout.patch`. It only adds
+lines and applies with `touch-bounds-point-handlers.patch` in either order
+to the same file, and the patched files pass whole on Qt 6.4.2 and 6.12.1
+(597 and 314 rows).
+
 Full suite with round 366: 4,857 passed on Qt 6.4.2 and on 6.12.1;
 qmllint, with the settings under "Run locally", reports nothing.
 
@@ -9883,7 +9908,7 @@ and an opponent's rematch offer should stay on its board's card and come
 to the bar once Review opens. Note there whether Lichess announces the
 offer's withdrawal, which lila seldom does (round 348).
 
-Nine changes to files that judge the work wait for the owner, as patches
+Ten changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
 All were checked here; none is applied:
 - `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
@@ -9950,6 +9975,13 @@ All were checked here; none is applied:
   of 4 runs alone with the QML disk cache off on 6.12.1 and 6.4.2.
   Patched, those 4 passed, the file passes on both, and a guard that
   counts presses up to a second after the draw as before it still fails.
+- `departure-claim-layout.patch`, for the suite (round 368): the cut,
+  overlap, contrast, outline, caption, touch-bounds and finger-width
+  probes also open Game actions with an opponent who left, so they reach
+  the claim button, the separate "Claim draw" row and round 366's note. It
+  only adds lines. A note that does not wrap, and a claim button 60 px
+  high, passed every current test; patched, both fail, and the app as it
+  is passes, alone and with `touch-bounds-point-handlers.patch`.
 
 Three fixes found here belong outside this app's frontend (rounds 307
 and 313).
