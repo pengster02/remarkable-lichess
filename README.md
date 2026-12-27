@@ -676,25 +676,27 @@ ends, as on a real wake. The scenarios:
   counts as withdrawn, one whose game has started is left to it, since a
   cancel would abort that game, even before the account stream says so
   (Lichess is asked where it stands first), and New game's wait for one
-  withdrawn says so), a token without challenge permission (rematch offers
-  still listed from the stream, after a reload too, and dropped after Lichess
-  forgets them), real-time and correspondence seeks (a real-time one
-  cancelled, or left unended, is withdrawn at once with DELETE
-  /api/board/seek, which a pool could otherwise still pair until lila noticed
-  the hang-up, and the next waits for that cancel, which withdraws any seek of
-  the account, and is not posted if left while it waits; a sign-out or switch
-  revokes the old token once its own withdrawals are answered, not held by a
-  seek the next sign-in opens), and game creation that waits out maintenance
-  and rate limits (counting the time the tablet slept), even across a reload
-  or answered after a sign-out (a challenge's limit is its account's own, and
-  a correspondence seek is outside the real-time seek limit), a seek whose
-  chosen colour Lichess refuses to keep the account's sides even (New game
-  names the side or Random to choose instead), a correspondence seek
-  refused while the account plays as many games as Lichess allows, and a
-  seek refused for a playban or a game on, shown in Lichess's words with the
-  sign-in kept, or for a seek still open from another app, or the tablet's
-  own just cancelled one Lichess is still closing (lila's one seek per
-  account, a 429 that holds neither the next seek nor a computer game).
+  withdrawn says so), a challenge to a name with no active Lichess account
+  (said in a sentence, the name kept to correct), a token without challenge
+  permission (rematch offers still listed from the stream, after a reload too,
+  and dropped after Lichess forgets them), real-time and correspondence seeks
+  (a real-time one cancelled, or left unended, is withdrawn at once with
+  DELETE /api/board/seek, which a pool could otherwise still pair until lila
+  noticed the hang-up, and the next waits for that cancel, which withdraws any
+  seek of the account, and is not posted if left while it waits; a sign-out or
+  switch revokes the old token once its own withdrawals are answered, not held
+  by a seek the next sign-in opens), and game creation that waits out
+  maintenance and rate limits (counting the time the tablet slept), even
+  across a reload or answered after a sign-out (a challenge's limit is its
+  account's own, and a correspondence seek is outside the real-time seek
+  limit), a seek whose chosen colour Lichess refuses to keep the account's
+  sides even (New game names the side or Random to choose instead), a
+  correspondence seek refused while the account plays as many games as Lichess
+  allows, and a seek refused for a playban or a game on, shown in Lichess's
+  words with the sign-in kept, or for a seek still open from another app, or
+  the tablet's own just cancelled one Lichess is still closing (lila's one
+  seek per account, a 429 that holds neither the next seek nor a computer
+  game).
 - History and review: history paging and filters (a filtered page lila cut a
   row short goes on to older games), a game drawn on time named from its final
   position and one drawn by repetition from its moves, a provisional opponent

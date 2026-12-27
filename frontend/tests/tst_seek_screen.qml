@@ -4075,6 +4075,29 @@ TestCase {
         compare(seek.formError, "")
     }
 
+    // lila refuses a challenge to a name with no enabled account behind it
+    // in bare words: New game names the player in a sentence and the way on,
+    // and keeps the name to correct. Other refusals stay Lichess's own.
+    function test_aChallengeToAnUnknownNameSaysWhy() {
+        seek.selectMode("challenge")
+        var field = findChild(seek, "usernameField")
+        field.text = "nobody_here"
+        seek.submitChallenge()
+        compare(lastSent().type, "CreateChallenge")
+        seek.handleMessage({type: "ChallengeCreateFailed", request_id: lastSent().request_id,
+                            message: "No such user: nobody_here"})
+        compare(seek.pendingAction, "")
+        compare(seek.formError, "Lichess has no active account named nobody_here. Check the username.")
+        compare(field.text, "nobody_here")
+        var error = findChild(seek, "seekErrorText")
+        verify(waitForRendering(seek))
+        verify(error.visible && !error.truncated && error.lineCount <= 3)
+        seek.submitChallenge()
+        seek.handleMessage({type: "ChallengeCreateFailed", request_id: lastSent().request_id,
+                            message: "nobody_here does not accept challenges."})
+        compare(seek.formError, "nobody_here does not accept challenges.")
+    }
+
     // lila refuses a correspondence seek while the account plays as many
     // games as it allows, in bare words: New game says what they mean.
     function test_aSeekRefusedForTooManyGamesSaysWhy() {

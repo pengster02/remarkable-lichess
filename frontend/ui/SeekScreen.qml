@@ -1767,7 +1767,8 @@ Rectangle {
                 return
             }
             if (lost) SeekMemory.rememberLostChallenge(lost)
-            seekScreen.showSetupError(msg.retry_after_ms > 0 ? "" : msg.message || "Lichess could not create the challenge.",
+            seekScreen.showSetupError(msg.retry_after_ms > 0 ? ""
+                                      : SeekMemory.challengeRefusalText(msg.message) || "Lichess could not create the challenge.",
                                       playerChallengeSection, true)
         } else if (msg.type === "ChallengeResolved") {
             if (!seekScreen.waiting || msg.game_id !== seekScreen.waitingChallengeGameId ||

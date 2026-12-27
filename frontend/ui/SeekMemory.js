@@ -205,6 +205,14 @@ function seekRefusalText(message) {
         : message
 }
 
+// lila refuses a challenge to a name with no enabled account behind it, none
+// or a closed one, with "No such user: NAME" (Challenge.apiCreate). New game
+// says it in a sentence, with the way on.
+function challengeRefusalText(message) {
+    var unknown = /^No such user: (.+?)\.?$/i.exec(message || "")
+    return unknown ? "Lichess has no active account named " + unknown[1] + ". Check the username." : message
+}
+
 function rememberFailedPost(days, message) {
     failedPost = {days: days, message: message || ""}
 }

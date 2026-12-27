@@ -5268,8 +5268,28 @@ White was refused with the new line, Days cleared it, and the days seek
 was refused with the too-many-games line. The app log held only the two
 known glyph warnings.
 
-Full suite with round 359: 4,828 passed on Qt 6.4.2 and on 6.12.1;
-qmllint, with the settings under "Run locally", reports nothing.
+Round 360 read the rest of lila's refusals of a challenge to a player
+(`Challenge.apiCreate`, `ChallengeGranter`, `ChallengeApi.accept`). All
+but one are sentences the player can act on ("NAME does not accept
+challenges.", "Your Rapid rating is too far from NAME.", "You cannot
+challenge yourself"), and New game shows them as they come. The one in
+bare words is a name with no enabled account behind it, none or a closed
+one: 400 "No such user: NAME", which the backend passes on as it does any
+4xx reason. New game now says "Lichess has no active account named NAME.
+Check the username." (`SeekMemory.challengeRefusalText`) and keeps the
+name in its field to correct; a challenge's failure shows only on New
+game, so Home has no copy of it. tst_seek_screen.qml gains
+`test_aChallengeToAnUnknownNameSaysWhy` (an added test, which also checks
+that another refusal stays Lichess's own; it fails on the round 359 New
+game). A scratch stand-in that refuses a challenge to a name in
+`UNKNOWN_USERS` as lila does ran it in the emulator (packaged app, real
+backend): the challenge to that name was refused with the new line and the
+name stayed in the field. The app log held only the two known glyph
+warnings.
+
+Full suite with round 360: 4,829 passed on Qt 6.4.2 (with round 359,
+4,828 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
+"Run locally", reports nothing.
 
 ## Run locally
 
