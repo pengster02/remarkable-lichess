@@ -1,0 +1,20 @@
+diff --git a/frontend/tests/tst_double_tap.qml b/frontend/tests/tst_double_tap.qml
+index 602be12..ba7b16e 100644
+--- a/frontend/tests/tst_double_tap.qml
++++ b/frontend/tests/tst_double_tap.qml
+@@ -972,10 +972,13 @@ TestCase {
+         verify(sweep.running, "frames started it")
+         sweep.triggered()
+         compare(guard.syncsPending, 0)
+-        guard.press(spot.x, spot.y, 1151, true)
++        // 150 ms after the first tap's answer was drawn, however long that
++        // took: a press made before it is swallowed on the screen it opened.
++        var second = 1001 + (guard.tapShownAt - guard.lastTap.wall) + 150
++        guard.press(spot.x, spot.y, second, true)
+         verify(!guard.swallowing)
+         verify(!guard.pressed.carried)
+-        guard.release(spot.x, spot.y, 1152)
++        guard.release(spot.x, spot.y, second + 1)
+         app.navigateTo("GameHistoryScreen.qml")
+         window.afterAnimating()
+         window.afterSynchronizing()

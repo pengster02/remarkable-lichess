@@ -39,6 +39,10 @@ git apply docs/proposed-test-changes/monkey-point-handlers.patch
 git apply docs/proposed-test-changes/touch-bounds-point-handlers.patch
 ```
 
+```bash
+git apply docs/proposed-test-changes/double-tap-drawn-gap.patch
+```
+
 - `qr-code-retry-grabs.patch` (`frontend/tests/tst_qr_code.qml`): the
   pixel helper grabs the code again until a grab is right, for up to two
   seconds, and reports the last grab's mismatches if none is. Qt 6.12's
@@ -148,5 +152,17 @@ git apply docs/proposed-test-changes/touch-bounds-point-handlers.patch
   patched one fails the 39 that show a Back button, naming it, and the
   patched file passes all 290 rows on both versions against the app as it
   is.
+- `double-tap-drawn-gap.patch` (`frontend/tests/tst_double_tap.qml`):
+  `test_aLostSyncIsDroppedWhileTapsComeQuickly` dates its second press 150
+  ms after the first tap's answer was drawn, not 150 ms after the first
+  tap's release. The guard swallows a press made before that answer was
+  drawn on the screen it opened, as it should. So the current test passes
+  only while the Settings screen draws within 150 ms of the tap, and fails
+  when it draws later: it failed once in round 357's full suite on Qt
+  6.12.1, and failed 4 of 4 runs alone with the QML disk cache off, on
+  6.12.1 and 6.4.2, where Settings drew 219 ms after the tap. The patched
+  test passed those 4 runs, and the whole file passed on both versions.
+  A guard that counted presses up to a second after the draw as made
+  before it still fails the patched test, on "not swallowed".
 
 `docs/DEVELOPER_HANDOFF.md` (Highest-value remaining work) has the detail.

@@ -5221,7 +5221,25 @@ board opened. tst_seek_screen.qml gains
 round 356 New game). The full suite passes on Qt 6.4.2 (4,825 tests),
 qmllint is clean, and the app log held only the two known glyph warnings.
 
-Full suite with round 356: 4,824 passed on Qt 6.4.2 and on 6.12.1;
+Round 358 traced the one failure in round 357's full suite on Qt 6.12.1,
+`tst_double_tap.qml`'s `test_aLostSyncIsDroppedWhileTapsComeQuickly`,
+which passed 5 of 5 runs alone and three whole-file runs. The test taps
+Settings on Home, then presses on History's spot 150 ms of event time
+after the release. The guard swallows a press made before the first tap's
+answer was drawn, on the screen that answer opened, so the test holds only
+while Settings draws within 150 ms of the tap. Run alone with the QML disk
+cache off (`QML_DISABLE_DISK_CACHE=1`), Settings drew 219 ms after the
+tap, and the test failed 4 of 4 runs on 6.12.1 and 6.4.2. The guard does
+what it should there: the press really came before the answer. The test is
+the owner's, so the change waits as
+`docs/proposed-test-changes/double-tap-drawn-gap.patch`: it dates the
+second press 150 ms after the measured draw. Patched, the same 4 runs
+passed, the whole file passed on both versions, and a guard that counts
+presses up to a second after the draw as made before it still fails the
+patched test, on "not swallowed".
+
+Full suite with round 357: 4,825 passed on Qt 6.4.2; on 6.12.1, 4,824
+passed and the double-tap test of round 358 failed (it passes alone);
 qmllint, with the settings under "Run locally", reports nothing.
 
 ## Run locally
@@ -9664,7 +9682,7 @@ and an opponent's rematch offer should stay on its board's card and come
 to the bar once Review opens. Note there whether Lichess announces the
 offer's withdrawal, which lila seldom does (round 348).
 
-Eight changes to files that judge the work wait for the owner, as patches
+Nine changes to files that judge the work wait for the owner, as patches
 in `docs/proposed-test-changes/` (see its README for how to apply them).
 All were checked here; none is applied:
 - `qr-code-retry-grabs.patch`, for the one known suite flake: the QR pixel
@@ -9722,6 +9740,15 @@ All were checked here; none is applied:
   it leaves out as a backdrop. A touch area laid over the Back button
   passed all 74 rows; patched, the 39 with a Back button fail, and the
   file passes 290 of 290 on Qt 6.4.2 and 6.12.1.
+- `double-tap-drawn-gap.patch`, for a suite flake (round 358):
+  `test_aLostSyncIsDroppedWhileTapsComeQuickly` dates its second press
+  150 ms after the first tap's answer was drawn, not 150 ms after the
+  first tap's release. The guard rightly swallows a press made before that
+  answer was drawn, so the current test fails whenever Settings takes more
+  than 150 ms to draw: once in round 357's full suite on Qt 6.12.1, and 4
+  of 4 runs alone with the QML disk cache off on 6.12.1 and 6.4.2.
+  Patched, those 4 passed, the file passes on both, and a guard that
+  counts presses up to a second after the draw as before it still fails.
 
 Three fixes found here belong outside this app's frontend (rounds 307
 and 313).
