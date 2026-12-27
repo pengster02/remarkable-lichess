@@ -253,6 +253,13 @@ Rectangle {
     // whoever is to move. Read off the last position Lichess confirmed.
     readonly property bool opponentCannotMate: boardScreen.liveFen.length > 0 &&
         boardScreen.lacksMatingMaterial(boardScreen.liveFen, boardScreen.yourColor !== "white")
+    // The other way round, a claim on an opponent who left (RoundAsyncActor's
+    // ResignForce) is scored a draw when the claimer has no mating material,
+    // and lila answers that win claim with "You cannot claim victory in this
+    // game" though the game has ended. Its draw claim ends it the same way
+    // (rageQuit with no winner) and answers that it did.
+    readonly property bool cannotMateOpponent: boardScreen.liveFen.length > 0 &&
+        boardScreen.lacksMatingMaterial(boardScreen.liveFen, boardScreen.yourColor === "white")
     // scalachess InsufficientMatingMaterial(board, colour): a lone king; king
     // and one knight against king and queens only; or king and bishops while
     // the board has no bishops on both colours and the other side no knight
@@ -686,7 +693,13 @@ Rectangle {
     // Game.berserkable lets it be had only until both players have moved
     // (PlayApi: "Cannot berserk"), so a reply that crossed the request is
     // the usual cause. Other refusals are Lichess's own sentences.
-    function gameActionRefusalText(msg) {
+    function gameActionRefusalText(msg, request) {
+        // A claim the board sent as one that can only draw: Lichess has drawn
+        // the game, or the opponent came back first. No win either way, and
+        // a drawn end replaces this.
+        if (msg.action === "ClaimVictory" && request && request.cannotMate === true &&
+                /^You cannot claim victory/i.test(msg.message || ""))
+            return "Lichess gives no win here: you can't checkmate with the pieces you have left."
         if (msg.action !== "Berserk" || !/^Cannot berserk\.?$/i.test(msg.message || "")) return msg.message
         return boardScreen.moveHistory.length >= 2 ? "Too late to Berserk: both players have moved."
                                                    : "Lichess didn't allow Berserk in this game."
@@ -1458,7 +1471,8 @@ Rectangle {
         if (boardScreen.offerActionsAvailable && boardScreen.drawOfferedByOpponent) return "Draw offer"
         if (boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByOpponent) return "Takeback offer"
         // Names what the button now does: the status line points to it.
-        if (boardScreen.opponentGone) return boardScreen.canClaimDeparture ? "Claim victory" : "Opponent left"
+        if (boardScreen.opponentGone) return !boardScreen.canClaimDeparture ? "Opponent left"
+            : boardScreen.cannotMateOpponent ? "Claim draw" : "Claim victory"
         if (boardScreen.offerActionsAvailable && boardScreen.drawOfferedByYou) return "Draw pending"
         if (boardScreen.offerActionsAvailable && boardScreen.takebackOfferedByYou) return "Takeback pending"
         return "Actions"
@@ -1599,7 +1613,8 @@ Rectangle {
         if (boardScreen.opponentGone && boardScreen.turn !== boardScreen.yourColor) {
             // lila always counts down, but the protocol leaves the count optional.
             return boardScreen.canClaimDeparture
-                ? "Opponent left · you can claim victory"
+                ? (boardScreen.cannotMateOpponent ? "Opponent left · you can claim a draw"
+                                                  : "Opponent left · you can claim victory")
                 : boardScreen.claimWinInSeconds > 0
                 ? "Opponent left · claim in ~" + boardScreen.claimWinInSeconds + "s"
                 : "Opponent left"
@@ -3448,17 +3463,34 @@ Rectangle {
         AppButton {
             objectName: "claimVictoryButton"
             width: parent.width
-            text: "Claim victory" +
+            text: (boardScreen.cannotMateOpponent ? "Claim a draw" : "Claim victory") +
                 (boardScreen.claimWinInSeconds > 0
                     ? " (~" + boardScreen.claimWinInSeconds + "s)"
                     : "")
             highlighted: true
             visible: boardScreen.opponentGone
             enabled: boardScreen.canClaimDeparture && !boardScreen.gameActionCoolingDown
+            // Without mating material the claim can only draw. The draw
+            // claim says so; the win claim, which a noEarlyDraw game before
+            // ply 60 leaves as the only one, draws too.
             onClicked: {
-                if (boardScreen.canClaimDeparture)
-                    boardScreen.requestGameAction({type: "ClaimVictory"}, "ClaimVictory")
+                if (!boardScreen.canClaimDeparture) return
+                if (boardScreen.cannotMateOpponent && boardScreen.canClaimDepartureDraw)
+                    boardScreen.requestGameAction({type: "ClaimDraw"}, "ClaimDraw")
+                else
+                    boardScreen.requestGameAction({type: "ClaimVictory"}, "ClaimVictory",
+                                                  {cannotMate: boardScreen.cannotMateOpponent})
             }
+        }
+        Text {
+            objectName: "cannotMateNotice"
+            width: parent.width
+            visible: boardScreen.opponentGone && boardScreen.cannotMateOpponent
+            text: "You can't checkmate with the pieces you have left, so Lichess scores the claim as a draw."
+            wrapMode: Text.WordWrap
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSmall
+            color: theme.textMuted
         }
         ConfirmAction {
             id: claimDrawAction
@@ -3471,7 +3503,8 @@ Rectangle {
             busy: boardScreen.pendingGameAction === "ClaimDraw"
             critical: true
             enabled: !boardScreen.gameActionCoolingDown
-            visible: boardScreen.canClaimDepartureDraw
+            // The claim above draws already.
+            visible: boardScreen.canClaimDepartureDraw && !boardScreen.cannotMateOpponent
             onConfirmed: {
                 if (boardScreen.canClaimDepartureDraw)
                     boardScreen.requestGameAction({type: "ClaimDraw"}, "ClaimDraw")
@@ -4995,8 +5028,8 @@ Rectangle {
                 // A lost draw answer that a board shows went is no failure.
                 var lostDraw = msg.outcome_unknown === true ? boardScreen.lostDrawAction(pendingAction) : ""
                 if (!(msg.retry_after_ms > 0) && !toldLater && !boardScreen.lostDrawWent(lostDraw))
-                    boardScreen.boardNotice = {text: boardScreen.gameActionRefusalText(msg), positionBound: true,
-                                               lostDraw: lostDraw}
+                    boardScreen.boardNotice = {text: boardScreen.gameActionRefusalText(msg, pendingAction),
+                                               positionBound: true, lostDraw: lostDraw}
             } else if (msg.action === "Berserk") {
                 boardScreen.canBerserk = false
                 boardScreen.boardNotice = {text: "Berserk activated", positionBound: true, confirmation: true}

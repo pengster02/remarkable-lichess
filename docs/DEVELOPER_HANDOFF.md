@@ -5397,8 +5397,42 @@ already running as many downloads as Lichess allows is no rate limit,
 where it said two downloads, which lila 199482d8 raised to three (eight if
 verified).
 
-Full suite with round 364: 4,848 passed on Qt 6.4.2 and on 6.12.1; qmllint,
-with the settings under "Run locally", reports nothing.
+Round 366 took round 364 the other way round: a claim on an opponent who
+left, made by a player who can't checkmate. lila's ResignForce then
+finishes the game with no winner when the claimer's own material is
+insufficient (`rageQuit` with the winner dropped by
+`opponentHasInsufficientMaterial`, the claimer being the position's
+opponent, since `mightClaimWin` needs the other side on move), and
+`BotPlayer.claimVictory` answers 400 "You cannot claim victory in this
+game" though the game has ended. The board said "Claim victory" and
+"Opponent left · you can claim victory" regardless. With
+`cannotMateOpponent` (the same rule as round 364, for the player's own
+side) the button reads "Claim a draw", the status line "Opponent left ·
+you can claim a draw", the actions button "Claim draw", and a note under
+the button says Lichess scores the claim as a draw. The button then sends
+the draw claim, which ends the game the same way (`DrawForce`, also
+`rageQuit` with no winner) and is answered as done, and the separate Claim
+draw confirmation goes. Where the game takes no draw claim (noEarlyDraw
+before ply 60) it sends the win claim as before, and Lichess's refusal,
+which the backend reads as the opponent being back, reads "Lichess gives
+no win here: you can't checkmate with the pieces you have left.", true
+whether the opponent came back or the game ended; a drawn end then
+replaces it, as an end clears any notice. Two tests in
+`tst_board_prompts.qml` (additions only) cover 7 positions and both
+refusal cases; 8 of the 9 rows fail on round 365's board (the ninth keeps
+Lichess's words for a player who can mate), and the positions agree with
+python-chess. In the AppLoad emulator, with the stand-in leaving after a
+lone king's first move, the board showed the draw wording and note; the
+claim went as `claim-draw` and the board showed "Draw · Black left the
+game". With noEarlyDraw it went as `claim-victory`, the stand-in finished
+the game drawn and refused the claim, and the board showed the same
+result. The stand-in sends a departure while the game can still be aborted
+(its `claimable` leaves the abort window aside), which lila does not: its
+round tick sends one only while `forceResignableNow` holds.
+
+Full suite with round 366: 4,857 passed on Qt 6.4.2 (with round 364, 4,848
+passed on 6.4.2 and on 6.12.1); qmllint, with the settings under "Run
+locally", reports nothing.
 
 ## Run locally
 

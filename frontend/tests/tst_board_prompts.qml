@@ -887,6 +887,101 @@ TestCase {
         compare(notice.text, "Your opponent can't checkmate you, so resigning ends the game in a draw.")
     }
 
+    // The other way round from the test above: the claim on an opponent who
+    // left (lila's ResignForce) is scored a draw when the claimer has no
+    // mating material. The board words it as the draw it is and sends the
+    // draw claim, which Lichess answers as done.
+    function test_aClaimOnALeftOpponentSaysItDrawsWhenThePlayerCannotMate_data() {
+        return [
+            {tag: "lone king", fen: "8/8/8/4k3/8/8/4K3/7q b - - 0 60", color: "white", draws: true},
+            {tag: "bishop against queen", fen: "8/8/8/4k3/8/8/4K3/2B4q b - - 0 60", color: "white", draws: true},
+            {tag: "knight against queen", fen: "8/8/8/4k3/8/8/4K3/1N5q b - - 0 60", color: "white", draws: true},
+            {tag: "as Black", fen: "8/8/8/4k3/8/8/4K3/7R w - - 0 60", color: "black", draws: true},
+            {tag: "knight against rook", fen: "8/8/8/4k3/8/8/4K3/1N5r b - - 0 60", color: "white", draws: false},
+            {tag: "a pawn left", fen: "8/8/8/4k3/8/8/P3K3/7q b - - 0 60", color: "white", draws: false},
+            {tag: "the opponent's lone king", fen: "8/8/8/4k3/8/8/4K3/7Q b - - 0 60", color: "white", draws: false}
+        ]
+    }
+
+    function test_aClaimOnALeftOpponentSaysItDrawsWhenThePlayerCannotMate(data) {
+        var snapshot = state([data.fen], [], data.fen.split(" ")[1] === "w" ? "white" : "black")
+        snapshot.your_color = data.color
+        snapshot.game_stream_connected = true
+        snapshot.position_id = 7
+        snapshot.opponent_departure = {claim_win_in_seconds: 9}
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        var victory = findChild(board, "claimVictoryButton")
+        var control = findChild(board, "claimDrawAction")
+        var notice = findChild(board, "cannotMateNotice")
+        compare(victory.text, (data.draws ? "Claim a draw" : "Claim victory") + " (~9s)")
+        verify(!victory.enabled)
+        compare(notice.visible, data.draws)
+
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: true, claim_win_in_seconds: 0})
+        compare(board.liveStatusText(), data.draws ? "Opponent left · you can claim a draw"
+                                                   : "Opponent left · you can claim victory")
+        board.showGameActions = false
+        compare(board.gameActionsLabel(), data.draws ? "Claim draw" : "Claim victory")
+        board.showGameActions = true
+        victory = findChild(board, "claimVictoryButton")
+        control = findChild(board, "claimDrawAction")
+        notice = findChild(board, "cannotMateNotice")
+        compare(victory.text, data.draws ? "Claim a draw" : "Claim victory")
+        verify(victory.enabled)
+        compare(control.visible, !data.draws)
+        compare(notice.visible, data.draws)
+        if (data.draws) {
+            compare(notice.text, "You can't checkmate with the pieces you have left, so Lichess scores the claim as a draw.")
+            verify(waitForRendering(notice) && notice.truncated === false)
+        }
+        var count = endpoint.sentMessages.length
+        victory.clicked()
+        compare(endpoint.sentMessages.length, count + 1)
+        compare(endpoint.sentMessages[count].type, data.draws ? "ClaimDraw" : "ClaimVictory")
+        compare(endpoint.sentMessages[count].expected_game_id, "selected")
+        compare(board.pendingActionRequest.action, data.draws ? "ClaimDraw" : "ClaimVictory")
+    }
+
+    // A noEarlyDraw game before ply 60 takes no draw claim, so the board
+    // sends the win claim, which Lichess also scores a draw and then refuses
+    // as "You cannot claim victory in this game". The board says why there
+    // is no win until the drawn end replaces it; a player who could mate
+    // keeps Lichess's words.
+    function test_aWinClaimThatCanOnlyDrawExplainsLichessRefusal_data() {
+        return [
+            {tag: "cannot mate", fen: "8/8/8/4k3/8/8/4K3/7q b - - 0 40",
+                text: "Lichess gives no win here: you can't checkmate with the pieces you have left."},
+            {tag: "can mate", fen: "8/8/8/4k3/8/8/4K3/7Q b - - 0 40",
+                text: "You cannot claim victory in this game"}
+        ]
+    }
+
+    function test_aWinClaimThatCanOnlyDrawExplainsLichessRefusal(data) {
+        var snapshot = state([data.fen], [], "black")
+        snapshot.game_stream_connected = true
+        snapshot.position_id = 7
+        snapshot.opponent_departure = {claim_win_in_seconds: 0, draw_claimable: false}
+        endpoint.reply(snapshot)
+        board.showGameActions = true
+        verify(!findChild(board, "claimDrawAction").visible)
+        var victory = findChild(board, "claimVictoryButton")
+        var count = endpoint.sentMessages.length
+        victory.clicked()
+        compare(endpoint.sentMessages.length, count + 1)
+        var request = endpoint.sentMessages[count]
+        compare(request.type, "ClaimVictory")
+        endpoint.reply({type: "OpponentGone", game_id: "selected", gone: false})
+        endpoint.reply({type: "GameActionFailed", game_id: "selected", request_id: request.request_id,
+                        action: "ClaimVictory", message: "You cannot claim victory in this game"})
+        snapshot.opponent_departure = null
+        endpoint.reply(snapshot)
+        compare(board.statusText, data.text)
+        snapshot.outcome = {result: "draw", reason: "Black left the game"}
+        endpoint.reply(snapshot)
+        compare(board.statusText, "Draw · Black left the game")
+    }
+
     function test_offerButtonsSendTheDisplayedIntent_data() {
         return [
             {tag: "offer draw", action: "Draw", intent: "offer", flag: "can_offer_draw",

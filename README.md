@@ -262,7 +262,9 @@ Settings already saved on the tablet are never replaced.
   resign, opponent-left claims, time gifts; a challenge's no-abort rule keeps
   Resign closed until both players have moved; where the opponent can't
   checkmate the player, Game actions offers "Claim a draw" and says that a
-  claim or a resignation ends the game in a draw, as Lichess scores both
+  claim or a resignation ends the game in a draw, as Lichess scores both; and
+  where the player can't checkmate, the claim on an opponent who left is
+  offered as a draw, which is how Lichess scores it
 - The opponent's chat line and one-tap preset messages, once per game (not in
   arena, Swiss or simul games, which have the event's chat)
 - Berserk in eligible arena games (one Lichess refuses because the opponent's
