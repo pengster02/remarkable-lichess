@@ -5309,9 +5309,8 @@ too late. A first try in which the stand-in dropped the request showed
 position as a notice bound to it is. The app log held only the two known
 glyph warnings.
 
-Full suite with round 361: 4,832 passed on Qt 6.4.2 (with round 360,
-4,829 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
-"Run locally", reports nothing.
+Full suite with round 361: 4,832 passed on Qt 6.4.2 and on 6.12.1; qmllint,
+with the settings under "Run locally", reports nothing.
 
 ## Run locally
 
