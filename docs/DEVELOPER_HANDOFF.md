@@ -5330,8 +5330,30 @@ answers seeks with lila's 403 (`ALREADY_PLAYING`) ran it in the emulator
 opponent showed the sentence under the action, naming "GM Opp". The app
 log held only its usual start lines.
 
-Full suite with round 362: 4,835 passed on Qt 6.4.2 and on 6.12.1; qmllint,
-with the settings under "Run locally", reports nothing.
+Round 363 read how lila answers a Board API move. `BotPlayer` refuses one
+out of turn in a sentence ("Not your turn, or game already over"), but a
+move that passes that check and then loses a race in the round actor (the
+game ended, or the turn passed, as it went) is refused in its log's words,
+naming the game: `GameIsFinishedError`'s "game abcd1234 is finished" and
+`MovePlayer`'s "abcd1234/white game is aborted", "abcd1234/white not your
+turn" and "abcd1234/white move refused for some reason" (`Pov` prints as
+`gameId/colour`). The backend passes them through, and the board showed
+them after "Move rejected: " until the next position.
+`BoardScreen.moveRefusalText` now says "The game is over.", "The game was
+aborted.", "Not your turn." and "Lichess gave no reason."; any other
+reason keeps Lichess's words. tst_app_message_routing.qml gains
+`test_aMoveRefusedInLichessLogWordsSaysWhatTheyMean` (five rows, the last
+a Lichess sentence kept as it came; an added test whose four other rows
+fail on the round 362 board). A scratch stand-in that refuses the first
+move with chosen words (`MOVE_REFUSED_WITH`) ran it in the emulator: e4
+came back with "Move rejected: Not your turn.", e4 again was played and
+answered, and the notice went with the next position; a second run showed
+"Move rejected: The game is over.". The app logs held only the two known
+glyph warnings.
+
+Full suite with round 363: 4,840 passed on Qt 6.4.2 (with round 362,
+4,835 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
+"Run locally", reports nothing.
 
 ## Run locally
 

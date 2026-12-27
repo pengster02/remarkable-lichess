@@ -8607,6 +8607,33 @@ TestCase {
         compare(board.submitMove("e2", "e4", null), !data.retry)
     }
 
+    // lila answers a move that lost a race in its log's words, naming the
+    // game (GameIsFinishedError; MovePlayer's "<game>/<colour> ..."): the
+    // board says what they mean, and keeps Lichess's own sentences.
+    function test_aMoveRefusedInLichessLogWordsSaysWhatTheyMean_data() {
+        return [
+            {tag: "game over", reason: "game abcd1234 is finished", text: "Move rejected: The game is over."},
+            {tag: "aborted", reason: "abcd1234/white game is aborted", text: "Move rejected: The game was aborted."},
+            {tag: "turn passed", reason: "abcd1234/white not your turn", text: "Move rejected: Not your turn."},
+            {tag: "no reason", reason: "abcd1234/black move refused for some reason",
+             text: "Move rejected: Lichess gave no reason."},
+            {tag: "Lichess's sentence", reason: "Not your turn, or game already over",
+             text: "Move rejected: Not your turn, or game already over"}
+        ]
+    }
+
+    function test_aMoveRefusedInLichessLogWordsSaysWhatTheyMean(data) {
+        app.openGame("active")
+        endpoint.reply(boardState("active"))
+        var board = screen.item
+        verify(board.submitMove("e2", "e4", null))
+        var requestId = endpoint.sentMessages[endpoint.sentMessages.length - 1].request_id
+        endpoint.reply({type: "MoveRejected", game_id: "active", request_id: requestId, reason: data.reason})
+        compare(board.fen, startFen)
+        compare(board.boardNotice.text, data.text)
+        compare(board.statusText, data.text)
+    }
+
     function test_correspondenceDeadlineTracksTheConfirmedTurn() {
         app.openGame("corresp1")
         var snapshot = boardState("corresp1")

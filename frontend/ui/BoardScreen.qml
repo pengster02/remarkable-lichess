@@ -628,6 +628,22 @@ Rectangle {
     // game::session::GameSession.move_history) -- only re-rendered when it
     // actually changes, same as everything else here.
     property var moveHistory: []
+    // lila answers a move that lost a race (the game ended, or the turn
+    // passed, as it went) in its log's words, naming the game: "game
+    // abcd1234 is finished" (GameIsFinishedError) and MovePlayer's
+    // "abcd1234/white not your turn". The board says what they mean; any
+    // other reason is Lichess's own sentence and stays as it came.
+    function moveRefusalText(reason) {
+        var text = reason || ""
+        if (/^game \w+ is finished$/i.test(text)) return "The game is over."
+        var pov = /^\w+\/(?:white|black) (game is aborted|not your turn|move refused for some reason)$/i.exec(text)
+        if (!pov) return reason
+        var what = pov[1].toLowerCase()
+        return what === "game is aborted" ? "The game was aborted."
+             : what === "not your turn" ? "Not your turn."
+             : "Lichess gave no reason."
+    }
+
     // Lichess refuses a Berserk past its time in bare words: lila's
     // Game.berserkable lets it be had only until both players have moved
     // (PlayApi: "Cannot berserk"), so a reply that crossed the request is
@@ -4971,7 +4987,8 @@ Rectangle {
             boardScreen.rollbackMovePreview()
             // `held`: the backend refused it itself, so nothing reached Lichess.
             boardScreen.boardNotice = msg.retry_after_ms > 0 || msg.outcome_unknown === true ? null
-                : {text: (msg.held === true ? "Move not sent: " : "Move rejected: ") + msg.reason, positionBound: true}
+                : {text: (msg.held === true ? "Move not sent: " : "Move rejected: ") + boardScreen.moveRefusalText(msg.reason),
+                   positionBound: true}
             // It may have been played: moves wait for the board (lostMoveWatch),
             // unless a board already showed it, passing the turn.
             if (msg.outcome_unknown === true && boardScreen.liveTurn === boardScreen.yourColor)
