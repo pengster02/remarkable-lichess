@@ -5351,9 +5351,8 @@ answered, and the notice went with the next position; a second run showed
 "Move rejected: The game is over.". The app logs held only the two known
 glyph warnings.
 
-Full suite with round 363: 4,840 passed on Qt 6.4.2 (with round 362,
-4,835 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
-"Run locally", reports nothing.
+Full suite with round 363: 4,840 passed on Qt 6.4.2 and on 6.12.1; qmllint,
+with the settings under "Run locally", reports nothing.
 
 ## Run locally
 
