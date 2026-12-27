@@ -693,8 +693,9 @@ ends, as on a real wake. The scenarios:
   limit), a seek whose chosen colour Lichess refuses to keep the account's
   sides even (New game names the side or Random to choose instead), a
   correspondence seek refused while the account plays as many games as Lichess
-  allows, and a seek refused for a playban or a game on, shown in Lichess's
-  words with the sign-in kept, or for a seek still open from another app, or
+  allows, and a seek refused for a playban, shown in Lichess's words, or for a
+  game on (New game names the opponent and says to finish that game first),
+  both with the sign-in kept, or for a seek still open from another app, or
   the tablet's own just cancelled one Lichess is still closing (lila's one
   seek per account, a 429 that holds neither the next seek nor a computer
   game).

@@ -4112,4 +4112,32 @@ TestCase {
         verify(waitForRendering(seek))
         verify(error.visible && !error.truncated && error.lineCount <= 3)
     }
+
+    // lila refuses any seek while a game with a clock against a person is on
+    // the account's move or was just moved (NoCurrentGame), with 403 "You are
+    // already playing NAME", a title before the name, "Anon." for no account.
+    // New game says it in a sentence with the way on, in three lines at most.
+    function test_aSeekRefusedForAGameInProgressSaysWhy_data() {
+        return [
+            {tag: "real-time, titled", days: false, name: "GM Abcdefghijklmnopqrstu",
+             text: "Lichess won't pair you while your game against GM Abcdefghijklmnopqrstu is going on. " +
+                   "Finish it first."},
+            {tag: "days, no account", days: true, name: "Anon.",
+             text: "Lichess won't pair you while your game against an anonymous player is going on. " +
+                   "Finish it first."}
+        ]
+    }
+
+    function test_aSeekRefusedForAGameInProgressSaysWhy(data) {
+        if (data.days) chooseDays()
+        seek.submitSeek()
+        compare(lastSent().days > 0, data.days)
+        seek.handleMessage({type: "SeekFailed", request_id: lastSent().request_id,
+                            message: "You are already playing " + data.name})
+        compare(seek.pendingAction, "")
+        compare(seek.formError, data.text)
+        var error = findChild(seek, "seekErrorText")
+        verify(waitForRendering(seek))
+        verify(error.visible && !error.truncated && error.lineCount <= 3)
+    }
 }

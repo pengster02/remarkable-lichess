@@ -5309,8 +5309,30 @@ too late. A first try in which the stand-in dropped the request showed
 position as a notice bound to it is. The app log held only the two known
 glyph warnings.
 
-Full suite with round 361: 4,832 passed on Qt 6.4.2 and on 6.12.1; qmllint,
-with the settings under "Run locally", reports nothing.
+Round 362 read lila's other refusal of a Board API seek:
+`Setup.boardApiHook` runs inside `NoPlaybanOrCurrent`, whose
+`NoCurrentGame` answers 403 "You are already playing NAME" while the
+account has a game with a clock against a person that is on its move or
+was moved in the last 15 s (`isMyTurnOrJustMoved`), NAME being `Namer`'s
+(a title before the name, "Anon." for no account). The backend passes it
+through with the sign-in kept (appload_router's
+`a_playban_refuses_the_seek_and_keeps_the_sign_in`), and New game and Home
+showed it bare. `SeekMemory.seekRefusalText` now says "Lichess won't pair
+you while your game against NAME is going on. Finish it first." ("an
+anonymous player" for "Anon."). tst_seek_screen.qml gains
+`test_aSeekRefusedForAGameInProgressSaysWhy` (a titled real-time row and
+an anonymous Days row, each fitting the three-line error) and
+tst_app_message_routing.qml
+`test_aSeekRefusedForAGameInProgressAfterLeavingNewGameSaysWhyOnHome`
+(added tests; both fail on the round 361 UI). A scratch stand-in that
+answers seeks with lila's 403 (`ALREADY_PLAYING`) ran it in the emulator
+(packaged app, real backend, a Rapid game on the account's move): Find an
+opponent showed the sentence under the action, naming "GM Opp". The app
+log held only its usual start lines.
+
+Full suite with round 362: 4,835 passed on Qt 6.4.2 (with round 361,
+4,832 passed on 6.4.2 and on 6.12.1); qmllint, with the settings under
+"Run locally", reports nothing.
 
 ## Run locally
 
@@ -5555,7 +5577,8 @@ ends, as on a real wake. The scenarios:
   and rate limits (counting the time the tablet slept), even across a reload
   or answered after a sign-out (a challenge's limit is its account's own, and
   a correspondence seek is outside the real-time seek limit), and a seek
-  refused for a playban or a game on, shown in Lichess's words with the
+  refused for a playban, shown in Lichess's words, or for a game on (New game
+  names the opponent and says to finish that game first), both with the
   sign-in kept, or for a seek still open from another app, or the tablet's own
   just cancelled one Lichess is still closing (lila's one seek per account, a
   429 that holds neither the next seek nor a computer game).

@@ -200,9 +200,17 @@ function postingHoldRemainingMs(now) {
 // these bare words. The app's own words name no count, so a change at
 // Lichess leaves them true.
 function seekRefusalText(message) {
-    return /^Already playing too many games\.?$/i.test(message || "")
-        ? "This account is playing as many games as Lichess allows. Finish one first."
-        : message
+    if (/^Already playing too many games\.?$/i.test(message || ""))
+        return "This account is playing as many games as Lichess allows. Finish one first."
+    // lila's NoCurrentGame (CtrlFilters): no seek while a game with a clock
+    // against a person is on your move or was moved in the last 15 s, with
+    // 403 "You are already playing NAME" (Namer: "Anon." for no account).
+    var playing = /^You are already playing (.+)$/i.exec(message || "")
+    if (playing) {
+        var name = playing[1] === "Anon." ? "an anonymous player" : playing[1].replace(/\.$/, "")
+        return "Lichess won't pair you while your game against " + name + " is going on. Finish it first."
+    }
+    return message
 }
 
 // lila refuses a challenge to a name with no enabled account behind it, none

@@ -11649,6 +11649,24 @@ TestCase {
                 "Post it again from New game.")
     }
 
+    // lila's refusal of a seek while a game is in progress (NoCurrentGame)
+    // reaches Home in the app's words too.
+    function test_aSeekRefusedForAGameInProgressAfterLeavingNewGameSaysWhyOnHome() {
+        app.navigateTo("SeekScreen.qml")
+        var seek = screen.item
+        verify(waitForRendering(seek))
+        seek.chooseCorrespondence()
+        seek.submitSeek()
+        var request = seek.matchRequestId
+        findChild(app, "topBarBackButton").clicked()
+        verify(String(screen.source).endsWith("HomeScreen.qml"))
+        endpoint.reply({type: "SeekFailed", request_id: request, message: "You are already playing Opp"})
+        var failed = findChild(screen.item, "failedSeekNotice")
+        verify(failed.visible)
+        compare(failed.text, "Lichess won't pair you while your game against Opp is going on. Finish it first. " +
+                "Post it again from New game.")
+    }
+
     // An older post whose hold ran out, failing while New game sends
     // another, is not New game's to show: Home says it was not posted.
     function test_anOlderPostFailingWhileNewGameSendsAnotherSaysSoOnHome() {
