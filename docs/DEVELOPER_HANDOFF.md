@@ -5236,7 +5236,9 @@ the owner's, so the change waits as
 second press 150 ms after the measured draw. Patched, the same 4 runs
 passed, the whole file passed on both versions, and a guard that counts
 presses up to a second after the draw as made before it still fails the
-patched test, on "not swallowed".
+patched test, on "not swallowed". Each of the file's 46 test functions,
+run alone with the cache off on 6.12.1, passed but this one, and no other
+test file drives the guard with set event times.
 
 Full suite with round 357: 4,825 passed on Qt 6.4.2; on 6.12.1, 4,824
 passed and the double-tap test of round 358 failed (it passes alone);
