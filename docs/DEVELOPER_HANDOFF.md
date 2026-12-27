@@ -5378,6 +5378,25 @@ queen against king: Game actions showed the claim and the note, and both
 the claim and Resign ended the game with "Draw claimed: insufficient
 material". The app logs held only the two known glyph warnings.
 
+Round 365 backtested round 364 and read lila's changes that touch play
+since 2026-11-21. The stock monkey (`scripts/monkey.sh`) ran at 8cef099
+with a fresh harvest of 1,645 replies of 90 types, round 364's positions
+among them. Seeds 3651–3654 on Qt 6.12.1 and 3655–3658 on 6.4.2 each took
+about 2,960 steps and passed, with no binding loop and no script error.
+None of lila's changes needs a change in the app: `abortedBy` in game JSON
+(History never lists an aborted game, as lila's user export keeps finished
+games only, status Mate or later), spectator chat in `/api/stream/game`
+(unused), request limits by account or address for user APIs (the app
+reads only `/api/users/status`, unchanged), a Board API move against
+Stockfish no longer held 500 ms, and the concurrency limiters' refactor,
+whose refusal still reads "Please only run N request(s) at a time".
+`cannotLose` is used only by `Drawer.yes` and Resign, and the backend
+refuses variant games, so the standard rule of round 364 is the only one
+the board meets. The README's backtest list now says that an account
+already running as many downloads as Lichess allows is no rate limit,
+where it said two downloads, which lila 199482d8 raised to three (eight if
+verified).
+
 Full suite with round 364: 4,848 passed on Qt 6.4.2 and on 6.12.1; qmllint,
 with the settings under "Run locally", reports nothing.
 
